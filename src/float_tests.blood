@@ -1,0 +1,9 @@
+namespace bhb
+
+test "PHP precision rounds halfway to even and switches notation after rounding" {
+    assert float_text(12345678901234.5) == "12345678901234"
+    assert float_text(123456789012345.0) == "1.2345678901234E+14"
+    assert float_text(100000000000005.0) == "1.0000000000000E+14"
+    assert float_text(99999999999999.98) == "1.0E+14"
+    assert float_text(std.f64.from_bits(1)) == "4.9406564584125E-324"
+}

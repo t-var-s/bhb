@@ -1,0 +1,160 @@
+namespace bhb
+
+priv struct State {
+    vars: Vec<Option<Value>>,
+    names: Vec<str>,
+    used: u64,
+    copied: u64 = 0,
+    output: std.bytes.Bytes = std.bytes.Bytes.new(),
+}
+
+priv fn undefined(state: State, slot: u64, line: u64) -> Error {
+    let name = display_name(state.names[slot])
+    Error { line, category: "undefined-variable", message: "$$$name is read before it is assigned" }
+}
+
+priv fn charge_copy(mut state: State, count: u64, line: u64) fails { Error } {
+    state.copied += count
+    if state.copied > COPY_LIMIT {
+        fail Error { line, category: "step-limit", message: "string copies exceed 512 MiB" }
+    }
+}
+
+priv fn read_variable(mut state: State, slot: u64, line: u64) -> Value fails { Error } {
+    let .Some(value) = state.vars[slot] else { fail undefined(state, slot, line) }
+    let bytes = size(value)
+    state.used += bytes
+    check_memory(state.used + state.output.len(), line)?
+    charge_copy(mut state, bytes, line)?
+    value.clone()
+}
+
+priv fn take_operand(mut state: State, mut nodes: Vec<Node>, id: u64) -> Value fails { Error } {
+    let line = nodes[id].line
+    let expr = std.mem.replace(mut nodes[id].expr, Expression.Literal(.Null))
+    match move expr {
+        .Literal(value) => move value,
+        .Variable(slot) => read_variable(mut state, slot, line)?,
+        _ => fail syntax(line, "expected a value"),
+    }
+}
+
+priv fn combine(mut state: State, op: Operator, move left: Value, move right: Value, line: u64) -> Value fails { Error } {
+    let consumed = size(left) + size(right)
+    if op is .Join {
+        let a = into_text(move left)
+        let b = into_text(move right)
+        check_memory(state.used + state.output.len() - consumed + a.len() + 2 * b.len(), line)?
+        charge_copy(mut state, b.len(), line)?
+        a.push_bytes(b)
+        state.used = state.used - consumed + a.len()
+        return .Text(move a)
+    }
+    let a = numeric(left, line)?
+    let b = numeric(right, line)?
+    state.used -= consumed
+    .Numeric(arithmetic(op, a, b, line)?)
+}
+
+priv fn assign(mut state: State, slot: u64, compound: Option<Operator>, move right: Value, line: u64) fails { Error } {
+    let old = std.mem.replace(mut state.vars[slot], Option.None)
+    if compound is .Some(op) {
+        let .Some(left) = move old else { fail undefined(state, slot, line) }
+        let result = combine(mut state, op, move left, move right, line)?
+        state.vars[slot] = .Some(move result)
+    } else {
+        if old is .Some(v) { state.used -= size(v) }
+        state.vars[slot] = .Some(move right)
+    }
+}
+
+priv fn reused_slot(nodes: Vec<Node>, id: u64, left: u64) -> Option<u64> {
+    let .Variable(slot) = nodes[left].expr else { return .None }
+    let .Some(parent) = nodes.get_view(id + 1) else { return .None }
+    if parent.expr is .Assign { slot: target, compound: .None, right } {
+        if right == id && target == slot { return .Some(slot) }
+    }
+    .None
+}
+
+priv fn evaluate_binary(mut state: State, mut nodes: Vec<Node>, id: u64, op: Operator, left: u64, right: u64) -> Value fails { Error } {
+    let line = nodes[id].line
+    if reused_slot(nodes, id, left) is .Some(slot) {
+        if state.vars[slot].is_none() { fail undefined(state, slot, nodes[left].line) }
+        let b = take_operand(mut state, mut nodes, right)?
+        let .Some(a) = std.mem.replace(mut state.vars[slot], Option.None) else {
+            fail undefined(state, slot, nodes[left].line)
+        }
+        return combine(mut state, op, move a, move b, line)?
+    }
+    let a = take_operand(mut state, mut nodes, left)?
+    let b = take_operand(mut state, mut nodes, right)?
+    combine(mut state, op, move a, move b, line)?
+}
+
+priv fn evaluate(mut state: State, mut nodes: Vec<Node>, start: u64, root: u64, discard: bool) -> Value fails { Error } {
+    for id in start..=root {
+        let line = nodes[id].line
+        if nodes[id].expr is .Literal | .Variable { continue }
+        let expr = std.mem.replace(mut nodes[id].expr, Expression.Literal(.Null))
+        let result: Value = match move expr {
+            .Unary { negative, child } => {
+                let v = take_operand(mut state, mut nodes, child)?
+                let n = numeric(v, line)?
+                state.used -= size(v)
+                if negative { .Numeric(arithmetic(.Multiply, .Integer(-1), n, line)?) } else { .Numeric(n) }
+            },
+            .Binary { op, left, right } => evaluate_binary(mut state, mut nodes, id, op, left, right)?,
+            .Assign { slot, compound, right } => {
+                let v = take_operand(mut state, mut nodes, right)?
+                assign(mut state, slot, compound, move v, line)?
+                if discard && id == root { return .Null }
+                read_variable(mut state, slot, line)?
+            },
+            _ => fail syntax(line, "expected an operation"),
+        }
+        nodes[id].expr = .Literal(move result)
+    }
+    take_operand(mut state, mut nodes, root)?
+}
+
+priv fn emit(mut state: State, move value: Value, escaped: bool, line: u64) fails { Error } {
+    let held = size(value)
+    let bytes = into_text(move value)
+    if escaped {
+        escape_html(mut state.output, bytes, state.used, line)?
+    } else {
+        check_memory(state.used + state.output.len() + bytes.len(), line)?
+        state.output.push_bytes(bytes)
+    }
+    state.used -= held
+}
+
+priv fn render(source: [u8]) -> std.bytes.Bytes fails { Error } {
+    let tree = parse(source)?
+    let state = State {
+        vars: Vec.filled(tree.names.len(), .None),
+        names: move tree.names,
+        used: tree.bytes,
+    }
+    let next: u64 = 0
+    for statement in tree.statements {
+        let root = match statement {
+            .Text { start, end, line } => {
+                check_memory(state.used + state.output.len() + (end - start), line)?
+                state.output.push_bytes(source[start..end])
+                continue
+            },
+            .Echo(id) | .Escaped(id) | .Discard(id) => id,
+        }
+        let line = tree.nodes[root].line
+        let result = evaluate(mut state, mut tree.nodes, next, root, statement is .Discard)?
+        next = root + 1
+        if statement is .Discard {
+            state.used -= size(result)
+        } else {
+            emit(mut state, move result, statement is .Escaped, line)?
+        }
+    }
+    move state.output
+}

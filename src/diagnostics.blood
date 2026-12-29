@@ -1,0 +1,84 @@
+namespace bhb
+
+priv fn planned_function(name: str) -> bool {
+    match name {
+        "str_length" | "strlen" | "str_slice" | "substr" | "str_contains" | "str_starts_with" |
+        "str_ends_with" | "str_lower" | "str_upper" | "strtolower" | "strtoupper" |
+        "str_trim" | "str_trim_start" | "str_trim_end" | "trim" | "ltrim" | "rtrim" |
+        "str_replace_all" | "str_replace" | "str_split_by" | "explode" | "number_format" |
+        "html_escape" | "htmlspecialchars" | "url_encode" | "rawurlencode" |
+        "array_count" | "count" | "array_keys" | "array_values" | "array_merge" |
+        "array_slice" | "array_column" | "range" | "array_contains" | "in_array" |
+        "array_has_key" | "array_key_exists" | "array_join" | "implode" | "array_sorted" |
+        "array_sorted_by_key" | "json_encode" | "json_parse" | "json_decode" |
+        "file_get_contents" | "file_put_contents" | "file_exists" | "file_delete" | "unlink" |
+        "time" | "date" | "header" | "http_response_code" | "request_body" => true,
+        _ => false,
+    }
+}
+
+priv fn display_name(name: str) -> str {
+    if name.len() <= 128 { return name.clone() }
+    let end = name.floor_char_boundary(128)
+    let short = name[..end].clone()
+    short.push("…")
+    short
+}
+
+priv fn name_error(s: Scanner, line: u64, name: str, word: str) -> Error {
+    let call = peek(s, 0) == '('
+    match word {
+        "include" | "include_once" | "require" | "require_once" => {
+            unsupported(line, name, peek(s, 0) == '"' || peek(s, 0) == '\'' || call)
+        },
+        "if" | "else" | "elseif" | "endif" | "while" | "endwhile" | "for" | "endfor" |
+        "foreach" | "endforeach" | "break" | "continue" | "match" | "return" | "print" |
+        "try" | "catch" | "finally" | "throw" | "array" | "isset" | "exit" | "die" |
+        "and" | "or" | "xor" | "new" | "unset" | "empty" => unsupported(line, name, true),
+        "function" => unsupported(line, if call { "closures" } else { "declaring functions" }, !call && peek(s, 0) != '&'),
+        "class" | "interface" | "trait" | "enum" | "abstract" | "final" | "readonly" |
+        "clone" | "instanceof" | "extends" | "implements" | "public" | "protected" | "private" |
+        "static" | "const" | "var" | "namespace" | "use" | "global" | "goto" | "yield" |
+        "switch" | "case" | "default" | "endswitch" | "do" | "list" |
+        "declare" | "enddeclare" | "eval" | "extract" | "compact" | "__halt_compiler" |
+        "__file__" | "__dir__" | "__line__" | "fn" => unsupported(line, name, false),
+        "echo" => syntax(line, "unexpected echo"),
+        _ => {
+            if starts(s, "::") || peek(s, 0) == '\\' { return unsupported(line, "qualified names", false) }
+            let display = display_name(name)
+            if !call { return syntax(line, "unknown constant $display") }
+            let message = match word {
+                "sort" => "sort uses references, use array_sorted instead",
+                "ksort" => "ksort uses references, use array_sorted_by_key instead",
+                _ if planned_function(word) => "$name is not implemented yet",
+                _ => "unknown function $display",
+            }
+            Error { line, category: "unknown-function", message }
+        },
+    }
+}
+
+priv fn unexpected(s: Scanner, operand: bool) -> Error {
+    let c = peek(s, 0)
+    if starts(s, "<<<") { return unsupported(s.line, "heredoc and nowdoc", false) }
+    if starts(s, "->") || starts(s, "?->") || starts(s, "::") { return unsupported(s.line, "member access", false) }
+    if starts(s, "++") || starts(s, "--") { return unsupported(s.line, "increment and decrement", true) }
+    if starts(s, "&&") || starts(s, "||") { return unsupported(s.line, "logical operator syntax", true) }
+    if starts(s, "==") || starts(s, "!=") { return unsupported(s.line, "comparison syntax", true) }
+    if starts(s, "**") { return unsupported(s.line, "exponentiation", true) }
+    if starts(s, "??") { return unsupported(s.line, "null coalescing", true) }
+    if starts(s, "=>") { return unsupported(s.line, "array syntax", true) }
+    if starts(s, "<<") || starts(s, ">>") || starts(s, "...") { return unsupported(s.line, "this operator", false) }
+    match c {
+        '[' => unsupported(s.line, "array syntax", true),
+        '&' => unsupported(s.line, "references", false),
+        '!' | '<' | '>' | '?' if !starts(s, "?>") => unsupported(s.line, "this operator", true),
+        '(' if !operand => unsupported(s.line, "dynamic calls", false),
+        '|' | '^' | '~' | '@' | 96 | '\\' | '#' | '{' => unsupported(s.line, "this PHP syntax", false),
+        _ if !operand && matches_word(s, "instanceof") => unsupported(s.line, "instanceof", false),
+        _ if !operand && (matches_word(s, "and") || matches_word(s, "or") || matches_word(s, "xor")) =>
+            unsupported(s.line, "logical operator syntax", true),
+        _ if operand => syntax(s.line, "expected expression"),
+        _ => syntax(s.line, "expected an operator or statement terminator"),
+    }
+}

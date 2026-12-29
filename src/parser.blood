@@ -1,0 +1,198 @@
+namespace bhb
+
+@derive(Copy)
+priv enum Pending {
+    Group,
+    Sign(bool),
+    Infix { op: Operator, left: u64 },
+    Assignment { slot: u64, compound: Option<Operator> },
+}
+
+@derive(Copy)
+priv struct Frame { line: u64, pending: Pending }
+
+priv fn precedence(op: Operator) -> u8 {
+    match op {
+        .Join => 1,
+        .Add | .Subtract => 2,
+        .Multiply | .Divide | .Modulo => 3,
+    }
+}
+
+priv fn reduce(mut tree: Program, frame: Frame, right: u64) -> u64 fails { Error } {
+    let line = frame.line
+    let depth = tree.nodes[right].depth + 1
+    match frame.pending {
+        .Group => fail syntax(line, "unclosed parenthesis"),
+        .Sign(negative) => add_node(mut tree, line, .Unary { negative, child: right }, depth)?,
+        .Infix { op, left } => binary(mut tree, line, op, left, right)?,
+        .Assignment { slot, compound } => add_node(mut tree, line, .Assign { slot, compound, right }, depth)?,
+    }
+}
+
+priv fn constant(mut s: Scanner, used: u64, grouped: bool) -> Value fails { Error } {
+    let line = s.line
+    let name = take_name(mut s, used)?
+    let word = std.text.ascii_lower_str(name)
+    skip(mut s)?
+    if grouped && peek(s, 0) == ')' {
+        match word {
+            "int" | "integer" | "bool" | "boolean" | "string" | "binary" | "float" | "double" |
+            "real" | "object" | "array" | "unset" => fail unsupported(line, "casts", false),
+            _ => (),
+        }
+    }
+    if peek(s, 0) == '(' { fail name_error(s, line, name, word) }
+    if name == "PHP_INT_MAX" { return .Numeric(.Integer(std.i64.MAX)) }
+    match word {
+        "null" => .Null,
+        "true" => .Boolean(true),
+        "false" => .Boolean(false),
+        _ => fail name_error(s, line, name, word),
+    }
+}
+
+priv fn variable_expr(mut s: Scanner, mut tree: Program, mut slots: Map<str, u64>, mut stack: Vec<Frame>) -> Option<u64> fails { Error } {
+    let start = s.line
+    s.at += 1
+    if peek(s, 0) == '$' || peek(s, 0) == '{' { fail unsupported(start, "variable variables", false) }
+    if !name_start(peek(s, 0)) { fail syntax(start, "expected variable name") }
+    let slot = variable(mut tree, mut slots, take_name(mut s, tree.bytes)?, start)?
+    skip(mut s)?
+    let line = s.line
+    let c = peek(s, 0)
+    let compound = operator(c)
+    if (c == '=' && peek(s, 1) != '=' && peek(s, 1) != '>') || (compound.is_some() && peek(s, 1) == '=') {
+        if tree.names[slot] == "this" { fail syntax(start, "cannot assign to $$this") }
+        if tree.names[slot] == "GLOBALS" { fail unsupported(start, "writes to $$GLOBALS", false) }
+        s.at += if compound.is_some() { 2 } else { 1 }
+        stack.push(Frame { line, pending: .Assignment { slot, compound } })
+        return .None
+    }
+    .Some(add_node(mut tree, start, .Variable(slot), 0)?)
+}
+
+priv fn primary(mut s: Scanner, mut tree: Program, mut slots: Map<str, u64>, mut stack: Vec<Frame>) -> Option<u64> fails { Error } {
+    let line = s.line
+    let c = peek(s, 0)
+    if c == '(' {
+        stack.push(Frame { line, pending: .Group })
+        s.at += 1
+        return .None
+    }
+    if (c == '+' || c == '-') && peek(s, 1) != c && !starts(s, "->") {
+        stack.push(Frame { line, pending: .Sign(c == '-') })
+        s.at += 1
+        return .None
+    }
+    if c == '$' { return variable_expr(mut s, mut tree, mut slots, mut stack)? }
+    if (c == 'b' || c == 'B') && (peek(s, 1) == '"' || peek(s, 1) == '\'') {
+        fail unsupported(line, "binary string prefixes", false)
+    }
+    if c == '"' || c == '\'' { return .Some(string_literal(mut s, mut tree, mut slots)?) }
+    let value = if digit(c) || (c == '.' && digit(peek(s, 1))) {
+        Value.Numeric(number(mut s, tree.bytes)?)
+    } else if name_start(c) {
+        constant(mut s, tree.bytes, !stack.is_empty() && stack[stack.len() - 1].pending is .Group)?
+    } else { fail unexpected(s, true) }
+    .Some(add_node(mut tree, line, .Literal(move value), 0)?)
+}
+
+priv fn expression(mut s: Scanner, mut tree: Program, mut slots: Map<str, u64>) -> u64 fails { Error } {
+    let stack: Vec<Frame> = []
+    let current: Option<u64> = .None
+    loop {
+        skip(mut s)?
+        let line = s.line
+        let .Some(id) = current else {
+            current = primary(mut s, mut tree, mut slots, mut stack)?
+            check_depth(stack.len(), line)?
+            continue
+        }
+        let c = peek(s, 0)
+        let end = s.at == s.src.len() || c == ';' || c == ',' || starts(s, "?>")
+        let incoming = operator(c)
+        if !end && c != ')' && (incoming.is_none() || peek(s, 1) == '=' || peek(s, 1) == c && c != '.' ||
+            starts(s, "->") || starts(s, "...") || c == '.' && digit(peek(s, 1))) {
+            fail unexpected(s, false)
+        }
+        let right = id
+        while !stack.is_empty() {
+            let frame = stack[stack.len() - 1]
+            if frame.pending is .Group { break }
+            if incoming is .Some(next) {
+                if frame.pending is .Assignment { break }
+                if frame.pending is .Infix { op, .. } {
+                    if precedence(op) < precedence(next) { break }
+                }
+            }
+            stack.truncate(stack.len() - 1)
+            right = reduce(mut tree, frame, right)?
+        }
+        if incoming is .Some(op) {
+            stack.push(Frame { line, pending: .Infix { op, left: right } })
+            s.at += 1
+            current = .None
+        } else if c == ')' {
+            if stack.is_empty() { fail syntax(line, "unmatched closing parenthesis") }
+            stack.truncate(stack.len() - 1)
+            s.at += 1
+            current = .Some(right)
+        } else {
+            if !stack.is_empty() { fail syntax(stack[stack.len() - 1].line, "unclosed parenthesis") }
+            return right
+        }
+    }
+}
+
+priv fn code(mut s: Scanner, mut tree: Program, mut slots: Map<str, u64>, escaped: bool) fails { Error } {
+    if escaped {
+        let root = expression(mut s, mut tree, mut slots)?
+        add_statement(mut tree, s.line, .Escaped(root))?
+        if peek(s, 0) == ';' { s.at += 1 }
+        skip(mut s)?
+        if s.at != s.src.len() && !starts(s, "?>") { fail syntax(s.line, "expected end of echo tag") }
+        return
+    }
+    loop {
+        skip(mut s)?
+        if s.at == s.src.len() || starts(s, "?>") { return }
+        if peek(s, 0) == ';' {
+            s.at += 1
+            continue
+        }
+        let echo = matches_word(s, "echo")
+        if echo { s.at += 4 }
+        loop {
+            let root = expression(mut s, mut tree, mut slots)?
+            add_statement(mut tree, s.line, if echo { .Echo(root) } else { .Discard(root) })?
+            if !echo || peek(s, 0) != ',' { break }
+            s.at += 1
+        }
+        if starts(s, "?>") { return }
+        if peek(s, 0) != ';' { fail syntax(s.line, "expected semicolon") }
+        s.at += 1
+    }
+}
+
+priv fn parse(source: [u8]) -> Program fails { Error } {
+    let s = Scanner { src: source }
+    let tree = Program { bytes: source.len() }
+    let slots: Map<str, u64> = Map.new()
+    while s.at < source.len() {
+        let start = s.at
+        let line = s.line
+        while s.at < source.len() && !at_tag(s) { let _ = advance(mut s) }
+        if s.at > start { add_statement(mut tree, line, .Text { start, end: s.at, line })? }
+        if s.at == source.len() { break }
+        let escaped = peek(s, 2) == '='
+        s.at += if escaped { 3 } else { 5 }
+        code(mut s, mut tree, mut slots, escaped)?
+        if starts(s, "?>") {
+            s.at += 2
+            if starts(s, "\r\n") { s.at += 1 }
+            if peek(s, 0) == '\n' || peek(s, 0) == '\r' { let _ = advance(mut s) }
+        }
+    }
+    tree
+}

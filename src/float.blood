@@ -1,0 +1,62 @@
+namespace bhb
+
+// std/text/float.blood rounds scientific ties away from zero. PHP rounds to even.
+priv fn halfway(x: f64, exponent: i64) -> bool {
+    let bits = x.to_bits()
+    let power = ((bits >> 52) & 2047).to_i64()
+    let mantissa = (bits & 0x000f_ffff_ffff_ffff) | (1u64 << 52)
+    if power - 1075 + mantissa.trailing_zeros().to_i64() != exponent - 14 { return false }
+    let factor = mantissa
+    let scale = exponent - 13
+    while scale > 0 {
+        if factor % 5 != 0 { return false }
+        factor /= 5
+        scale -= 1
+    }
+    true
+}
+
+priv fn float_text(value: f64) -> str {
+    let bits = value.to_bits()
+    let negative = (bits >> 63) != 0
+    let x = if negative { -value } else { value }
+    let out = if negative { "-" } else { "" }
+    if x == 0.0 { return "${out}0" }
+    if ((bits >> 52) & 2047) == 2047 {
+        if (bits & 0x000f_ffff_ffff_ffff) != 0 { return "NAN" }
+        return "${out}INF"
+    }
+    let sci = std.text.fmt_f64_sci(x, 13)
+    let exponent = std.num.parse_i64(sci[16..]) ?? 0
+    let digits = sci[0..1].clone()
+    digits.push(sci[2..14])
+    let last = sci.byte(14)
+    let round_down = last % 2 == 1 && halfway(x, exponent)
+    if round_down {
+        digits.push_u64((last - '1').to_u64())
+    } else { digits.push(sci[14..15]) }
+    let end = digits.len()
+    let keep_tie_zeros = round_down && exponent == 14
+    if !keep_tie_zeros {
+        while end > 1 && digits.byte(end - 1) == '0' { end -= 1 }
+    }
+    if exponent < -4 || exponent >= 14 {
+        out.push(digits[0..1])
+        out.push(".")
+        if end == 1 { out.push("0") } else { out.push(digits[1..end]) }
+        out.push(if exponent < 0 { "E" } else { "E+" })
+        out.push_i64(exponent)
+    } else if exponent < 0 {
+        out.push("0.")
+        for _ in 1..(-exponent).to_u64() { out.push("0") }
+        out.push(digits[..end])
+    } else {
+        let point = exponent.to_u64() + 1
+        out.push(digits[..point])
+        if point < end {
+            out.push(".")
+            out.push(digits[point..end])
+        }
+    }
+    out
+}

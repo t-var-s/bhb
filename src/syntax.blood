@@ -1,0 +1,88 @@
+namespace bhb
+
+// references/implementations.md, Safety mechanics
+priv const MEMORY_LIMIT: u64 = 134_217_728
+priv const DEPTH_LIMIT: u64 = 4096
+priv const COPY_LIMIT: u64 = 536_870_912
+
+priv struct Error { line: u64, category: str, message: str }
+
+priv fn syntax(line: u64, move message: str) -> Error {
+    Error { line, category: "syntax-error", message }
+}
+
+priv fn unsupported(line: u64, feature: str, planned: bool) -> Error {
+    let message = if planned { "$feature is not implemented yet" } else { "BHB does not support $feature" }
+    Error { line, category: "unsupported-feature", message }
+}
+
+priv fn check_memory(total: u64, line: u64) fails { Error } {
+    if total > MEMORY_LIMIT {
+        fail Error { line, category: "memory-limit", message: "estimated memory exceeds 128 MiB" }
+    }
+}
+
+priv fn check_depth(depth: u64, line: u64) fails { Error } {
+    if depth > DEPTH_LIMIT {
+        fail Error { line, category: "depth-limit", message: "expression nesting exceeds $DEPTH_LIMIT" }
+    }
+}
+
+@derive(Copy)
+priv enum Operator { Add, Subtract, Multiply, Divide, Modulo, Join }
+
+priv enum Expression {
+    Literal(Value),
+    Variable(u64),
+    Unary { negative: bool, child: u64 },
+    Binary { op: Operator, left: u64, right: u64 },
+    Assign { slot: u64, compound: Option<Operator>, right: u64 },
+}
+
+priv struct Node { line: u64, expr: Expression, depth: u64 }
+
+@derive(Copy)
+priv enum Statement {
+    Text { start: u64, end: u64, line: u64 },
+    Echo(u64),
+    Escaped(u64),
+    Discard(u64),
+}
+
+// references/implementations.md, Interpreter shape
+priv struct Program {
+    nodes: Vec<Node> = [],
+    statements: Vec<Statement> = [],
+    names: Vec<str> = [],
+    bytes: u64,
+}
+
+priv fn add_node(mut tree: Program, line: u64, move expr: Expression, depth: u64) -> u64 fails { Error } {
+    check_depth(depth, line)?
+    tree.bytes += 96
+    check_memory(tree.bytes, line)?
+    let id = tree.nodes.len()
+    tree.nodes.push(Node { line, expr, depth })
+    id
+}
+
+priv fn add_statement(mut tree: Program, line: u64, statement: Statement) fails { Error } {
+    tree.bytes += 32
+    check_memory(tree.bytes, line)?
+    tree.statements.push(statement)
+}
+
+priv fn variable(mut tree: Program, mut slots: Map<str, u64>, move name: str, line: u64) -> u64 fails { Error } {
+    if slots.get_view(name) is .Some(id) { return id }
+    tree.bytes += 192 + name.len() * 2
+    check_memory(tree.bytes, line)?
+    let id = tree.names.len()
+    slots.insert(name.clone(), id)
+    tree.names.push(move name)
+    id
+}
+
+priv fn binary(mut tree: Program, line: u64, op: Operator, left: u64, right: u64) -> u64 fails { Error } {
+    let depth = 1 + std.num.max(tree.nodes[left].depth, tree.nodes[right].depth)
+    add_node(mut tree, line, .Binary { op, left, right }, depth)?
+}

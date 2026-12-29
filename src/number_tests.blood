@@ -1,0 +1,12 @@
+namespace bhb
+
+test "integer literals respect the signed boundary in each radix" {
+    let binary = Scanner { src: "0b1010_0110" }
+    let octal = Scanner { src: "0O7_77" }
+    let hex = Scanner { src: "0x8000_0000_0000_0000" }
+    let decimal_input = Scanner { src: "9_223_372_036_854_775_807" }
+    assert number(mut binary, 0)? is .Integer(166)
+    assert number(mut octal, 0)? is .Integer(511)
+    assert number(mut hex, 0)? is .Float(_)
+    assert number(mut decimal_input, 0)? is .Integer(9223372036854775807)
+}

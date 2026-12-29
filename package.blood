@@ -1,0 +1,6 @@
+Package {
+    name: "bhb"
+    entry: "bhb.main"
+    src: "src"
+    caps: [.Env, .Fs, .Stdio]
+}

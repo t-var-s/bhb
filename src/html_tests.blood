@@ -1,0 +1,7 @@
+namespace bhb
+
+test "ENT_SUBSTITUTE consumes malformed tails up to the next valid starter" {
+    let out = std.bytes.Bytes.new()
+    escape_html(mut out, [226, 255, 128, 237, 160, 128, 194, 194, 162, 240, 159], 0, 1)?
+    assert out.to_str()? == "���¢�"
+}

@@ -1,0 +1,74 @@
+namespace bhb
+
+priv fn digits(mut s: Scanner, radix: u8, mut out: std.bytes.Bytes, used: u64) -> u64 fails { Error } {
+    let start = s.at
+    while std.num.digit_value(peek(s, 0)) < radix {
+        check_memory(used + out.len() + 1, s.line)?
+        out.push_byte(peek(s, 0))
+        s.at += 1
+        if peek(s, 0) == '_' {
+            s.at += 1
+            if std.num.digit_value(peek(s, 0)) >= radix { fail syntax(s.line, "expected digit after separator") }
+        }
+    }
+    s.at - start
+}
+
+priv fn radix_number(bytes: [u8], radix: u8, line: u64) -> Number fails { Error } {
+    let n: i64 = 0
+    let base = radix.to_i64()
+    for c in bytes {
+        let d = std.num.digit_value(c).to_i64()
+        if d >= base { fail syntax(line, "invalid base-$radix digit") }
+        if n > (std.i64.MAX - d) / base { return .Float(radix_float(bytes, radix, line)?) }
+        n = n * base + d
+    }
+    .Integer(n)
+}
+
+// PHP Zend/zend_strtod.c, zend_bin_strtod and zend_oct_strtod.
+priv fn radix_float(bytes: [u8], radix: u8, line: u64) -> f64 fails { Error } {
+    let x: f64 = 0.0
+    for c in bytes {
+        let d = std.num.digit_value(c)
+        if d >= radix { fail syntax(line, "invalid base-$radix digit") }
+        if radix == 16 {
+            x = x * 16.0 + d.to_f64()
+        } else {
+            x = x * radix.to_f64() + c.to_f64() - 48.0
+        }
+    }
+    x
+}
+
+priv fn number(mut s: Scanner, used: u64) -> Number fails { Error } {
+    let buf = std.bytes.Bytes.new()
+    let leading_zero = peek(s, 0) == '0'
+    if leading_zero {
+        let base: u8 = match std.text.ascii_lower(peek(s, 1)) {
+            'b' => 2, 'o' => 8, 'x' => 16, _ => 0,
+        }
+        if base != 0 {
+            s.at += 2
+            if digits(mut s, base, mut buf, used)? == 0 { fail syntax(s.line, "expected base-$base digit") }
+            return radix_number(buf, base, s.line)?
+        }
+    }
+    let _ = digits(mut s, 10, mut buf, used)?
+    let point = peek(s, 0) == '.'
+    if point {
+        buf.push_byte('.')
+        s.at += 1
+        let _ = digits(mut s, 10, mut buf, used)?
+    }
+    if std.text.ascii_lower(peek(s, 0)) == 'e' {
+        buf.push_byte('e')
+        s.at += 1
+        if peek(s, 0) == '-' || peek(s, 0) == '+' { buf.push_byte(advance(mut s)) }
+        if digits(mut s, 10, mut buf, used)? == 0 { fail syntax(s.line, "expected exponent") }
+    } else if leading_zero && !point {
+        return radix_number(buf, 8, s.line)?
+    }
+    let .Some(n) = decimal(buf) else { fail syntax(s.line, "invalid number") }
+    n
+}

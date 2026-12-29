@@ -1,0 +1,38 @@
+namespace bhb
+
+priv fn report(message: str, status: u8) -> u8 needs { std.sys.Stdio } {
+    std.sys.Stdio.write_err_bytes_no_sigpipe("$message\n") catch {
+        std.sys.IoError { .. } => return status
+    }
+    status
+}
+
+priv fn read_source(path: str) -> std.bytes.Bytes needs { std.sys.Fs } fails { Error, std.sys.IoError } {
+    let fd = std.sys.Fs.open(path, .ReadNonBlock)?
+    defer std.sys.Fs.close_quiet(move fd)
+    std.sys.Fs.read_regular_bounded_fd(fd, MEMORY_LIMIT) catch {
+        e => {
+            let stat = std.sys.Fs.stat_fd(fd)?
+            if stat.kind is .File { check_memory(stat.len, 1)? }
+            fail e
+        },
+    }
+}
+
+priv fn command() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    let args = std.os.args()
+    if args.len() != 2 || args[0] != "run" { return report("bhb: usage: bhb run FILE", 2) }
+    let path = args[1]
+    let name = (std.path.file_name(path) ?? "input").replace("\n", "\\n").replace("\r", "\\r").replace(":", "\\x3a")
+    let output = try {
+        let source = read_source(path)?
+        render(source)?
+    } catch {
+        std.sys.IoError { .. } => return report("bhb: cannot read $name", 2),
+        Error { line, category, message } => return report("$name:$line: $category: $message", 1)
+    }
+    std.sys.Stdio.write_out_no_sigpipe(output) catch {
+        std.sys.IoError { .. } => return report("bhb: cannot write standard output", 2)
+    }
+    0
+}

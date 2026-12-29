@@ -1,0 +1,111 @@
+namespace bhb
+
+@derive(Copy)
+priv enum Number { Integer(i64), Float(f64) }
+
+priv enum Value { Null, Boolean(bool), Numeric(Number), Text { bytes: std.bytes.Bytes } }
+
+priv fn size(value: Value) -> u64 {
+    if value is .Text(s) { s.len() } else { 0 }
+}
+
+priv fn into_text(move value: Value) -> std.bytes.Bytes {
+    let b = std.bytes.Bytes.new()
+    match move value {
+        .Null => (),
+        .Boolean(v) => { if v { b.push_byte('1') } },
+        .Numeric(num) => match num {
+            .Integer(n) => b.push_i64(n),
+            .Float(x) => b.push_str(float_text(x)),
+        },
+        .Text { bytes } => return move bytes,
+    }
+    b
+}
+
+priv fn type_error(line: u64, move message: str) -> Error {
+    Error { line, category: "type-error", message }
+}
+
+priv fn numeric(value: Value, line: u64) -> Number fails { Error } {
+    match value {
+        .Null => .Integer(0),
+        .Boolean(v) => .Integer(if v { 1 } else { 0 }),
+        .Numeric(n) => n,
+        .Text(s) => {
+            let bytes = s.view_of()
+            let start: u64 = 0
+            let end = bytes.len()
+            while start < end && numeric_space(bytes[start]) { start += 1 }
+            while start < end && numeric_space(bytes[end - 1]) { end -= 1 }
+            let .Some(n) = decimal(bytes[start..end]) else {
+                fail type_error(line, "arithmetic requires a numeric string")
+            }
+            n
+        },
+    }
+}
+
+priv fn decimal(bytes: [u8]) -> Option<Number> {
+    let start: u64 = if bytes.len() > 0 && (bytes[0] == '+' || bytes[0] == '-') { 1 } else { 0 }
+    if start == bytes.len() || (!digit(bytes[start]) && bytes[start] != '.') { return .None }
+    let integer: Option<i64> = try std.num.parse_i64_bytes(bytes)
+    if integer is .Some(n) { return .Some(.Integer(n)) }
+    if (try std.num.parse_f64_bytes(bytes)) is .Ok(x) { return .Some(.Float(x)) }
+    .None
+}
+
+priv fn as_float(n: Number) -> f64 {
+    match n { .Integer(i) => i.to_f64(), .Float(x) => x }
+}
+
+priv fn exact_integer(n: Number, line: u64) -> i64 fails { Error } {
+    match n {
+        .Integer(i) => i,
+        .Float(x) => {
+            if x >= -9223372036854775808.0 && x < 9223372036854775808.0 && x.to_i64().to_f64() == x {
+                return x.to_i64()
+            }
+            fail type_error(line, "modulo requires integer operands")
+        },
+    }
+}
+
+priv fn zero_error(line: u64) -> Error {
+    Error { line, category: "division-by-zero", message: "division or modulo by zero" }
+}
+
+priv fn arithmetic(op: Operator, a: Number, b: Number, line: u64) -> Number fails { Error } {
+    if op is .Modulo {
+        let x = exact_integer(a, line)?
+        let y = exact_integer(b, line)?
+        if y == 0 { fail zero_error(line) }
+        return .Integer(if y == -1 { 0 } else { x % y })
+    }
+    if a is .Integer(x) {
+        if b is .Integer(y) {
+            match op {
+                .Add => if (try x.checked_add(y)) is .Ok(i) { return .Integer(i) },
+                .Subtract => if (try x.checked_sub(y)) is .Ok(i) { return .Integer(i) },
+                .Multiply => if (try x.checked_mul(y)) is .Ok(i) { return .Integer(i) },
+                .Divide => {
+                    if y == 0 { fail zero_error(line) }
+                    if !(x == std.i64.MIN && y == -1) && x % y == 0 { return .Integer(x / y) }
+                },
+                _ => (),
+            }
+        }
+    }
+    let x = as_float(a)
+    let y = as_float(b)
+    match op {
+        .Add => .Float(x + y),
+        .Subtract => .Float(x - y),
+        .Multiply => .Float(x * y),
+        .Divide => {
+            if y == 0.0 { fail zero_error(line) }
+            .Float(x / y)
+        },
+        _ => fail type_error(line, "invalid arithmetic operator"),
+    }
+}

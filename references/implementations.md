@@ -449,7 +449,7 @@ A later run of the same benchmark added PHP-8F: PHP-8 with PRAGMA checkpoint_ful
 
 With matching flushes PHP is about 1.4 to 1.5 times as fast as BHB one request at a time, instead of about 26 times. At concurrency 8 it stays five to six times as fast.
 
-Clients that open a new connection for every request can run out of local ports after about 16,000 requests on macOS. It looks like a failed request but never reaches the server. A separate stress run of about 50,000 mixed requests, over a third of them concurrent updates, had no other failures and passed integrity_check.
+Clients that open a new connection for every request can run out of local ports after about 16,000 requests on macOS. It looks like a failed request but never reaches the server. Separate stress runs totalling 63,205 answered requests, 25,259 of them concurrent updates, had no other failures and passed integrity_check.
 
 #### Request costs before and after reader reuse
 

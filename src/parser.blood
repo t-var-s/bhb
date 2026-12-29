@@ -2,7 +2,7 @@ namespace bhb
 
 @derive(Copy)
 priv enum Pending {
-    Group, Index, Array, Call(Builtin), Prefix(Operator), Infix(Operator),
+    Group, Index, Array, Pdo(Method), Call(Builtin), Prefix(Operator), Infix(Operator),
     Assignment(Operator), Then, Otherwise, Subject, Pattern, Arm,
 }
 
@@ -14,6 +14,7 @@ priv struct Frame {
     key: u64 = NONE,
     jump: u64 = NONE,
     fallback: u64 = NONE,
+    simple_fields: bool = true,
     ends: Vec<u64> = [],
     matches: Vec<u64> = [],
 }
@@ -122,6 +123,21 @@ priv fn start_arm(mut s: Scanner, mut tree: Program, mut f: Frame) fails { Error
     }
 }
 
+priv fn insert_literal(mut tree: Program, mut f: Frame, value: u64, line: u64) fails { Error } {
+    if f.key != NONE && f.ends.len() < 4 && f.simple_fields {
+        if tree.nodes[f.key].op is .Literal(.Text { id, .. }) {
+            let bytes = tree.literals[id].view_of()
+            if !bytes.is_empty() && name_start(bytes[0]) && !f.ends.contains(id) {
+                f.ends.push(id)
+                let _ = emit(mut tree, line, .Field { array: f.left, name: id, value })?
+                return
+            }
+        }
+    }
+    f.simple_fields = false
+    let _ = emit(mut tree, line, .Insert { array: f.left, key: f.key, value })?
+}
+
 priv fn expression(mut s: Scanner, mut tree: Program, mut slots: std.SecureMap<str, u64>) -> u64 fails { Error } {
     let stack: Vec<Frame> = []
     let current = NONE
@@ -141,6 +157,12 @@ priv fn expression(mut s: Scanner, mut tree: Program, mut slots: std.SecureMap<s
                     if kind is .Index {
                         current = add_node(mut tree, line, .Index { base: f.left, key: NONE, quiet: false }, tree.nodes[f.left].depth + 1)?
                     }
+                    s.at += 1
+                    continue
+                }
+                if c == ')' && kind is .Pdo(method) {
+                    let f = stack.pop() ?? Frame { line, kind: .Group }
+                    current = pdo_node(mut tree, method, f.left, NONE, line)?
                     s.at += 1
                     continue
                 }
@@ -189,7 +211,18 @@ priv fn expression(mut s: Scanner, mut tree: Program, mut slots: std.SecureMap<s
                 let name = take_name(mut s, tree.bytes)?
                 let word = std.text.ascii_lower_str(name)
                 skip(mut s)?
-                if peek(s, 0) == '(' {
+                if word == "new" && matches_word(s, "pdo") {
+                    s.at += 3
+                    skip(mut s)?
+                    expect(mut s, '(')?
+                    tree.has_database = true
+                    stack.push(Frame { line, kind: .Pdo(.Connect) })
+                } else if word == "pdo" && starts(s, "::") {
+                    s.at += 2
+                    skip(mut s)?
+                    if take_name(mut s, tree.bytes)? != "FETCH_ASSOC" { fail unsupported(line, "this fetch mode, use PDO::FETCH_ASSOC", false) }
+                    current = emit(mut tree, line, .Literal(.Numeric(.Integer(2))))?
+                } else if peek(s, 0) == '(' {
                     let kind: Pending = if word == "match" { .Subject }
                         else if builtin(word) is .Some(fun) { .Call(fun) }
                         else { fail name_error(s, line, name, word) }
@@ -213,7 +246,18 @@ priv fn expression(mut s: Scanner, mut tree: Program, mut slots: std.SecureMap<s
             s.at += 2
             continue
         }
-        if starts(s, "->") || starts(s, "?->") || starts(s, "**") || starts(s, "...") || starts(s, "<<") || starts(s, ">>") { fail unexpected(s, false) }
+        if starts(s, "->") {
+            s.at += 2
+            skip(mut s)?
+            if !name_start(peek(s, 0)) { fail unsupported(line, "dynamic method names", false) }
+            let method = pdo_method(std.text.ascii_lower_str(take_name(mut s, tree.bytes)?), line)?
+            skip(mut s)?
+            expect(mut s, '(')?
+            stack.push(Frame { line, kind: .Pdo(method), left: current })
+            current = NONE
+            continue
+        }
+        if starts(s, "?->") || starts(s, "**") || starts(s, "...") || starts(s, "<<") || starts(s, ">>") { fail unexpected(s, false) }
         let (op, rank, width) = infix(s)
         while !stack.is_empty() {
             let at = stack.len() - 1
@@ -263,6 +307,14 @@ priv fn expression(mut s: Scanner, mut tree: Program, mut slots: std.SecureMap<s
         let id = current
         current = NONE
         match f.kind {
+            .Pdo(method) => {
+                if c == ',' {
+                    s.at += 1
+                    skip(mut s)?
+                }
+                if peek(s, 0) != ')' { fail unsupported(line, "extra PDO arguments", false) }
+                current = pdo_node(mut tree, method, f.left, id, line)?
+            },
             .Group if c == ')' => current = id,
             .Index if c == ']' => {
                 current = add_node(mut tree, line, .Index { base: f.left, key: id, quiet: false }, tree.nodes[f.left].depth + 1)?
@@ -273,7 +325,7 @@ priv fn expression(mut s: Scanner, mut tree: Program, mut slots: std.SecureMap<s
                 s.at += 1
             },
             .Array if c == ',' || c == ']' => {
-                let _ = emit(mut tree, line, .Insert { array: f.left, key: f.key, value: id })?
+                insert_literal(mut tree, mut f, id, line)?
                 if c == ']' { current = f.left }
                 else {
                     f.key = NONE

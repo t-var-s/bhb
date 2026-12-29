@@ -1,0 +1,144 @@
+namespace bhb
+
+@derive(Copy)
+priv enum Method { Connect, Prepare, Begin, Commit, Rollback, LastId, Execute, Fetch, FetchAll, RowCount }
+
+priv struct Connection { name: str, writer: u64 = NONE }
+priv struct Query {
+    connection: u64,
+    sql: str,
+    names: std.SecureMap<str, u64>,
+    count: u64 = 0,
+    write: bool = false,
+    params: Value = .Missing,
+    rows: Value = .Missing,
+    cursor: u64 = 0,
+    changes: i64 = 0,
+}
+
+priv fn pdo_method(name: str, line: u64) -> Method fails { Error } {
+    match name {
+        "prepare" => .Prepare, "begintransaction" => .Begin, "commit" => .Commit,
+        "rollback" => .Rollback, "lastinsertid" => .LastId, "execute" => .Execute,
+        "fetch" => .Fetch, "fetchall" => .FetchAll, "rowcount" => .RowCount,
+        "bindvalue" | "bindparam" => fail unsupported(line, "$name, pass parameters to execute instead", false),
+        "setattribute" => fail unsupported(line, "setAttribute, pass PDO::FETCH_ASSOC to fetch or fetchAll", false),
+        _ => fail unsupported(line, "method ${display_name(name)}, use prepare and execute", false),
+    }
+}
+
+priv fn pdo_node(mut tree: Program, method: Method, receiver: u64, arg: u64, line: u64) -> u64 fails { Error } {
+    if method is .Fetch | .FetchAll {
+        if arg == NONE || !(tree.nodes[arg].op is .Literal(.Numeric(.Integer(2)))) {
+            fail unsupported(line, "default fetch mode, pass PDO::FETCH_ASSOC", false)
+        }
+    } else if !(method is .Execute) && (method is .Connect | .Prepare) == (arg == NONE) {
+        fail type_error(line, "wrong argument count for PDO")
+    }
+    let depth = if receiver == NONE { 1 } else { tree.nodes[receiver].depth + 1 }
+    add_node(mut tree, line, .Pdo { method, receiver, arg }, depth)?
+}
+
+priv fn sql_error(line: u64, move message: str, code: bsqlite.Error = .Usage) -> Error {
+    Error { line, category: "database-error", message, database: .Some(code) }
+}
+
+priv fn database_error(db: bsqlite.Database, e: bsqlite.Error, line: u64) -> Error {
+    if e is .Constraint && db.last_constraint_kind() is .Some(kind) {
+        let label = match kind {
+            .ForeignKey => "FOREIGN KEY", .NotNull => "NOT NULL", .Unique => "UNIQUE",
+            .PrimaryKey | .RowId => "PRIMARY KEY", .Check => "CHECK", .Trigger => "trigger", .DataType => "datatype",
+        }
+        return sql_error(line, "$label constraint failed", e)
+    }
+    sql_error(line, bsqlite.error_text(e), e)
+}
+
+priv fn fetch_rows(mut st: State, id: u64, all: bool, line: u64) -> Value fails { Error } {
+    let rows = st.statements[id].rows
+    let at = st.statements[id].cursor
+    if rows is .Array(a) {
+        let n = st.arrays[a].values.len()
+        if all {
+            st.statements[id].rows = .Missing
+            if at == 0 { return rows }
+            let rest = new_array(mut st, line)?
+            for i in at..n {
+                let v = st.arrays[a].values[i]
+                let _ = put(mut st, rest, .Missing, v, line)?
+            }
+            return .Array(rest)
+        }
+        if at < n {
+            st.statements[id].cursor += 1
+            return std.mem.replace(mut st.arrays[a].values[at], Value.Missing)
+        }
+    }
+    if all { return .Array(new_array(mut st, line)?) }
+    .Boolean(false)
+}
+
+priv fn database_deadline(st: State, line: u64) fails { Error } {
+    if st.started != 0 && std.perf.now_ns() - st.started >= 24_000_000_000 {
+        fail Error { line, category: "time-limit", message: "database request exceeded 24 seconds" }
+    }
+}
+
+priv fn database_call(mut st: State, mut writers: Vec<Writer>, root: str,
+    method: Method, obj: Value, arg: Value, line: u64) -> Value
+    needs { std.sys.Fs, std.sys.Clock, std.os.Libc, Directory } fails { Error } {
+    database_deadline(st, line)?
+    if method is .Connect {
+        let .Text { id, .. } = arg else { fail type_error(line, "expected sqlite:NAME") }
+        if st.strings[id].len() > 4103 { fail bad_database_path(line) }
+        let dsn = st.strings[id].to_str() ?? fail bad_database_path(line)
+        if !dsn.starts_with("sqlite:") { fail unsupported(line, "this DSN, use sqlite:NAME", false) }
+        let name = dsn[7..].clone()
+        let _ = database_identity(root, name, line)?
+        let index = st.connections.len()
+        let cost = name.len() + 128
+        charge(mut st, cost, line)?
+        st.database_bytes += cost
+        st.connections.push(Connection { name })
+        return .Connection(index)
+    }
+    if method is .Fetch | .FetchAll | .RowCount | .Execute {
+        let .Statement(id) = obj else { fail type_error(line, "expected PDOStatement") }
+        if method is .RowCount { return .Numeric(.Integer(st.statements[id].changes)) }
+        if method is .Fetch | .FetchAll { return fetch_rows(mut st, id, method is .FetchAll, line)? }
+        let bound = if arg is .Missing { st.statements[id].params } else { share(mut st, arg) }
+        let params = bindings(st, st.statements[id], bound, line)?
+        st.statements[id].params = bound
+        query_database(mut st, mut writers, root, id, params, false, line)?
+        return .Boolean(true)
+    }
+    let .Connection(conn) = obj else { fail type_error(line, "expected PDO") }
+    if method is .Prepare {
+        let .Text { id, source: true } = arg else {
+            fail Error { line, category: "sql-not-from-source", message: "write SQL in the template and pass dynamic values as parameters to execute" }
+        }
+        let cost = 512 + st.strings[id].len() * 2
+        charge(mut st, cost, line)?
+        let sql = st.strings[id].to_str() ?? fail sql_error(line, "SQL must be UTF-8")
+        let q = Query { connection: conn, sql, names: std.SecureMap.with_key(st.seed) }
+        scan_sql(mut q, line)?
+        let extra = q.count * 128
+        charge(mut st, extra, line)?
+        st.database_bytes += cost + extra
+        let index = st.statements.len()
+        st.statements.push(move q)
+        query_database(mut st, mut writers, root, index, [], true, line)?
+        return .Statement(index)
+    }
+    if method is .LastId {
+        let writer = st.connections[conn].writer
+        let n = if writer == NONE { 0i64 } else { writers[writer].db.last_insert_rowid() }
+        return input_text(mut st, "$n")?
+    }
+    if !(method is .Begin) && st.connections[conn].writer == NONE { fail sql_error(line, "no active transaction", .Transaction) }
+    let writer = ensure_writer(mut st, mut writers, root, conn, line)?
+    let sql = match method { .Begin => "BEGIN IMMEDIATE", .Commit => "COMMIT", _ => "ROLLBACK" }
+    writers[writer].db.set_clock_wall_ns(std.sys.Clock.wall().ns)
+    let _ = writers[writer].db.exec(sql) catch { e => fail database_error(writers[writer].db, e, line) }
+    .Boolean(true)
+}

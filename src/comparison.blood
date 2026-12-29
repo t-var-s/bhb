@@ -25,6 +25,7 @@ priv fn overflow_integer(bytes: [u8]) -> bool {
 priv fn scalar_order(st: State, a: Value, b: Value, strict: bool, line: u64) -> i64 fails { Error } {
     if strict {
         return match (a, b) {
+            (.Connection(x), .Connection(y)) | (.Statement(x), .Statement(y)) => sign(x.to_i64(), y.to_i64()),
             (.Null, .Null) => 0,
             (.Boolean(x), .Boolean(y)) => if x == y { 0 } else { 1 },
             (.Numeric(.Integer(x)), .Numeric(.Integer(y))) => sign(x, y),
@@ -40,6 +41,7 @@ priv fn scalar_order(st: State, a: Value, b: Value, strict: bool, line: u64) -> 
         if x == truth(st, b) { return 0 }
         return if x { 1 } else { -1 }
     }
+    if a is .Connection | .Statement || b is .Connection | .Statement { fail type_error(line, "use === to compare handles") }
     if a is .Array(_) { return 1 }
     if b is .Array(_) { return -1 }
     if a is .Numeric(.Float(x)) && x.is_nan() || b is .Numeric(.Float(y)) && y.is_nan() { return 2 }

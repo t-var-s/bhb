@@ -1,0 +1,99 @@
+namespace bhb
+
+priv fn scan_sql(mut q: Query, line: u64) fails { Error } {
+    let sql = q.sql
+    if sql.contains("\x00") { fail sql_error(line, "NUL in SQL") }
+    let i = 0u64
+    let first = true
+    let depth = 0u64
+    let cte = false
+    while i < sql.len() {
+        let c = sql.byte(i)
+        i += 1
+        if c == '-' && i < sql.len() && sql.byte(i) == '-' {
+            while i < sql.len() && sql.byte(i) != '\n' { i += 1 }
+        } else if c == '/' && i < sql.len() && sql.byte(i) == '*' {
+            i += 1
+            while i + 1 < sql.len() && !(sql.byte(i) == '*' && sql.byte(i + 1) == '/') { i += 1 }
+            i += 2
+        } else if c == '\'' || c == '"' || c == '`' || c == '[' {
+            let end = if c == '[' { ']' } else { c }
+            while i < sql.len() {
+                i += 1
+                if sql.byte(i - 1) == end {
+                    if i == sql.len() || sql.byte(i) != end || end == ']' { break }
+                    i += 1
+                }
+            }
+        } else if c == '(' {
+            depth += 1
+            if depth > 128 { fail sql_error(line, "SQL nesting exceeds 128") }
+        } else if c == ')' && depth > 0 { depth -= 1 }
+        else if c == '?' {
+            if i < sql.len() && digit(sql.byte(i)) { fail unsupported(line, "numbered placeholders, use ? or :name", false) }
+            q.count += 1
+        } else if c == ':' || c == '@' || c == '$' {
+            let start = i
+            while i < sql.len() && (name_start(sql.byte(i)) || digit(sql.byte(i))) { i += 1 }
+            if c != ':' || start == i { fail unsupported(line, "this parameter syntax, use :name", false) }
+            let name = sql[start..i].clone()
+            if q.names.get_cloned(name).is_none() {
+                q.names.insert(move name, q.count)
+                q.count += 1
+            }
+        } else if name_start(c) {
+            let start = i - 1
+            while i < sql.len() && (name_start(sql.byte(i)) || digit(sql.byte(i))) { i += 1 }
+            if first || cte && depth == 0 {
+                let word = std.text.ascii_lower_str(sql[start..i].clone())
+                if first && word == "with" { cte = true; first = false; continue }
+                if cte && word != "insert" && word != "update" && word != "delete" && word != "replace" && word != "select" && word != "values" { continue }
+                cte = false
+                if word == "pragma" || word == "attach" || word == "detach" {
+                    fail unsupported(line, "connection settings or attached databases", false)
+                }
+                q.write = word != "select" && word != "values"
+                first = false
+            }
+        }
+        if q.count > 32766 { fail sql_error(line, "too many SQL parameters") }
+    }
+}
+
+priv fn bindings(st: State, q: Query, arg: Value, line: u64) -> Vec<bsqlite.OwnedVal> fails { Error } {
+    room(st, q.count * 128, line)?
+    let values: Vec<bsqlite.OwnedVal> = []
+    let seen = Vec.filled(q.count, false)
+    for _ in 0..q.count { values.push(.Null) }
+    let mismatch = "parameter count or name does not match the SQL placeholders"
+    if arg is .Missing && q.count == 0 { return values }
+    if arg is .Missing { fail sql_error(line, mismatch) }
+    let .Array(id) = arg else { fail type_error(line, "execute expects an array") }
+    let a = st.arrays[id]
+    if a.count != q.count { fail sql_error(line, mismatch) }
+    let cost = q.count * 128
+    for i in 0..a.values.len() {
+        let v = a.values[i]
+        if v is .Missing { continue }
+        let slot = match key_at(a, i) {
+            .Numeric(.Integer(n)) if n >= 0 => n.to_u64(),
+            .Text { id: k, .. } => {
+                let key = st.strings[k].to_str() ?? fail sql_error(line, mismatch)
+                let name = if key.starts_with(":") { key[1..].clone() } else { key.clone() }
+                q.names.get_cloned(name) ?? NONE
+            },
+            _ => NONE,
+        }
+        if slot >= q.count || seen[slot] { fail sql_error(line, mismatch) }
+        seen[slot] = true
+        if v is .Null { continue }
+        if v is .Array { fail type_error(line, "SQL parameters must be scalars or null") }
+        cost += joined_size(st, v) * 3
+        room(st, cost, line)?
+        let b = std.bytes.Bytes.new()
+        append_text(mut b, st.strings, v, line)?
+        let text = b.to_str() ?? fail sql_error(line, "SQL text parameters must be valid UTF-8")
+        values[slot] = bsqlite.OwnedVal.text(text)
+    }
+    values
+}

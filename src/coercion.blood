@@ -19,7 +19,7 @@ priv fn integer_arg(st: State, v: Value, line: u64) -> i64 fails { Error } {
 }
 
 priv fn boolean_arg(st: State, v: Value, line: u64) -> bool fails { Error } {
-    if v is .Null | .Array(_) { fail type_error(line, "expected a boolean") }
+    if v is .Null | .Array(_) | .Connection | .Statement { fail type_error(line, "expected a boolean") }
     truth(st, v)
 }
 

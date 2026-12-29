@@ -1,0 +1,102 @@
+namespace bhb
+
+test "PDO accepts only the associative fetch mode and prepared statements" {
+    provide { std.sys.Host, std.os.Libc, std.sys.FsSys, Directory } {
+        check_error(r#"<?php $s->fetch();"#, "unsupported-feature")
+        check_error(r#"<?php $s->fetchAll(PDO::FETCH_BOTH);"#, "unsupported-feature")
+        check_error(r#"<?php $s->bindParam(1,$v);"#, "unsupported-feature")
+        check_error(r#"<?php $d->query('SELECT 1');"#, "unsupported-feature")
+        check_error(r#"<?php $s=new PDO('sqlite::memory:');"#, "path-outside-data-directory")
+        check_error(r#"<?php $s=new PDO('sqlite:file:foo?mode=memory');"#, "path-outside-data-directory")
+        check_error(r#"<?php $s=new PDO('sqlite:../escape');"#, "path-outside-data-directory")
+        check_error(r#"<?php $s=1;$s->EXECUTE();"#, "type-error")
+    }
+}
+
+test "source flags survive selections and collection without trusting computed strings" {
+    provide { std.sys.Host, std.os.Libc, std.sys.FsSys, Directory } {
+        let src = r#"<?php
+            $literal='SELECT ';$str=str_trim('1');$ok=$literal;$ok.='1';
+            $bad=$literal;$bad.='';$bad.=$str;
+            $arr=['SELECT 1'=>$str];foreach($arr as $k=>$v){}
+            $x=[$bad,$k,$v,"$literal$str",$literal . 1, true?$str:'1',null??$str,match(1){1=>$str},json_parse('"1"'),array_values(['1'])[0]];
+            for($i=0;$i<2;$i++)$tmp=['z'];
+        "#
+        let tree = compile_test(src)?
+        let st = run_program(src, tree, 0)?
+        assert st.vars[2] is .Text { source: true, .. }
+        let .Array(id) = st.vars[7] else { fail syntax(1, "expected array") }
+        for item in st.arrays[id].values { assert item is .Text { source: false, .. } }
+    }
+}
+
+test "SQL parameters follow first appearance and ignore quoted and commented text" {
+    provide { std.sys.Host, std.os.Libc, std.sys.FsSys, Directory } {
+        let src = r#"<?php $args=[':b'=>true,'a'=>42,'c'=>false,'n'=>null];"#
+        let tree = compile_test(src)?
+        let st = execute(src, tree)?
+        let sql = "SELECT :a AS x, :b AS y, :a AS z, :c AS c, :n AS n, ':no?' AS x /* :ignore */ -- ?"
+        let q = Query { connection: 0, sql, names: std.SecureMap.with_key(st.seed) }
+        scan_sql(mut q, 1)?
+        assert q.count == 4 && !q.write
+        let params = bindings(st, q, st.vars[0], 1)?
+        assert params[0] is .Text(b) && std.bytes.cmp(b.view_of(), "42") is .Equal
+        assert params[1] is .Text(b) && std.bytes.cmp(b.view_of(), "1") is .Equal
+        assert params[2] is .Text(b) && b.is_empty()
+        assert params[3] is .Null
+        let db = bsqlite.Database.open_memory_rw_with_key(st.seed)?
+        defer db.close()
+        st.statements.push(move q)
+        run_query(mut st, mut db, 0, params, false, 1)?
+        let row = fetch_rows(mut st, 0, false, 1)?
+        let .Array(a) = row else { fail syntax(1, "expected a row") }
+        assert st.arrays[a].count == 5
+        let first = st.arrays[a].values[0]
+        assert first is .Text { id, source: false } && std.bytes.cmp(st.strings[id], ":no?") is .Equal
+        assert fetch_rows(mut st, 0, false, 1)? is .Boolean(false)
+    }
+}
+
+test "foreign key failures carry a database code without script exceptions" {
+    provide { std.sys.Host, std.os.Libc, std.sys.FsSys, Directory } {
+        let tree = compile_test("")?
+        let st = execute("", tree)?
+        let db = bsqlite.Database.open_memory_rw_with_key(st.seed)?
+        defer db.close()
+        let _ = db.exec("PRAGMA foreign_keys=ON; CREATE TABLE p(id INTEGER PRIMARY KEY); CREATE TABLE c(i REFERENCES p(id))")?
+        st.statements.push(Query { connection: 0, sql: "INSERT INTO c VALUES(5)", write: true, names: std.SecureMap.with_key(st.seed) })
+        let result = try run_query(mut st, mut db, 0, [], false, 1)
+        assert result is .Err(e) && e.database is .Some(.Constraint) && e.message == "FOREIGN KEY constraint failed"
+    }
+}
+
+test "collector traces statement cursors and bindings held through arrays" {
+    provide { std.sys.Host, std.os.Libc, std.sys.FsSys, Directory } {
+        let src = r#"<?php $a=[];$discard=["a" . 1];$params=["b" . 2];$rows=[["v"=>"c" . 3]];"#
+        let tree = compile_test(src)?
+        let st = execute(src, tree)?
+        let .Array(a) = st.vars[0] else { fail syntax(1, "expected array") }
+        let _ = put(mut st, a, .Missing, .Statement(0), 1)?
+        st.statements.push(Query { connection: 0, sql: "", names: std.SecureMap.with_key(st.seed), params: st.vars[2], rows: st.vars[3] })
+        for i in 1..4 { st.vars[i] = .Missing }
+        collect(mut st, tree, 0, 0, 1)?
+        let .Array(p) = st.statements[0].params else { fail syntax(1, "missing parameters") }
+        assert st.arrays[p].values[0] is .Text { id, source: false } && std.bytes.cmp(st.strings[id], "b2") is .Equal
+        let .Array(row) = fetch_rows(mut st, 0, false, 1)? else { fail syntax(1, "missing result") }
+        assert st.arrays[row].values[0] is .Text { id, source: false } && std.bytes.cmp(st.strings[id], "c3") is .Equal
+        assert truth(st, .Statement(0)) && truth(st, .Connection(0))
+        assert scalar_order(st, .Statement(0), .Statement(0), true, 1)? == 0
+        assert scalar_order(st, .Connection(0), .Statement(0), true, 1)? != 0
+        assert (try normalize(st, .Statement(0), 1)) is .Err(_)
+        assert (try numeric(st, .Connection(0), 1)) is .Err(_)
+        st.vars[0] = .Missing
+        collect(mut st, tree, 0, 0, 1)?
+        assert st.statements[0].connection == NONE && st.arrays.is_empty()
+    }
+}
+
+test "literal fields fall back to normal insertion for duplicates, numeric keys and larger maps" {
+    provide { std.sys.Host, std.os.Libc, std.sys.FsSys, Directory } {
+        check_template(r#"<?php $a=['a'=>1,'b'=>2,'a'=>3,'0'=>4,'d'=>5,'e'=>6];echo json_encode($a),$a['e'];"#, r#"{"a":3,"b":2,"0":4,"d":5,"e":6}6"#)?
+    }
+}

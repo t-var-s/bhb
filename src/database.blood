@@ -1,0 +1,154 @@
+namespace bhb
+
+priv extern service Directory {
+    fn enter(fd: i32) -> i32 fails { std.os.Errno } = "fchdir";
+}
+
+priv linear struct Writer { db: bsqlite.Database, dir: std.os.DirFd }
+
+priv fn enter(dir: std.os.DirFd, line: u64) needs { Directory } fails { Error } {
+    let _ = Directory.enter(dir.raw_fd()) catch { std.os.Errno { .. } => fail bad_database_path(line) }
+}
+
+@derive(Copy)
+priv struct Location { parent: std.sys.FileId, file: Option<std.sys.FileId> }
+
+priv fn bad_database_path(line: u64) -> Error {
+    Error { line, category: "path-outside-data-directory", message: "use a relative SQLite name inside the data directory without links or URI options" }
+}
+
+priv fn database_folder(root: str, name: str, line: u64) -> std.os.DirFd needs { std.os.Libc } fails { Error } {
+    if name.is_empty() || name.len() > 4096 || name.contains(":") || name.contains("?") || name.contains("\x00") {
+        fail bad_database_path(line)
+    }
+    let parts = name.split("/")
+    for part in parts {
+        if part.is_empty() || part == ".." || part == "." { fail bad_database_path(line) }
+    }
+    let dir = std.os.DirFd.open_dir(root) catch {
+        std.os.Errno { .. } => fail sql_error(line, "cannot open data directory, create it or use --data DIR")
+    }
+    if parts.is_empty() { std.os.DirFd.close_quiet(move dir); fail bad_database_path(line) }
+    for i in 0..(parts.len() - 1) {
+        let next = dir.open_dir_at_nofollow(parts[i]) catch {
+            std.os.Errno { .. } => { std.os.DirFd.close_quiet(move dir); fail bad_database_path(line) }
+        }
+        std.os.DirFd.close_quiet(move dir)
+        dir = move next
+    }
+    move dir
+}
+
+priv fn database_identity(root: str, name: str, line: u64) -> Location needs { std.os.Libc } fails { Error } {
+    let dir = database_folder(root, name, line)?
+    defer std.os.DirFd.close_quiet(move dir)
+    folder_identity(dir, name, line)?
+}
+
+priv fn folder_identity(dir: std.os.DirFd, name: str, line: u64) -> Location needs { std.os.Libc } fails { Error } {
+    let stat = dir.borrow().fstat() catch { std.os.Errno { .. } => fail bad_database_path(line) }
+    let parent = std.sys.stat_meta(stat).file_id() ?? fail bad_database_path(line)
+    let leaf = std.path.file_name(name) ?? fail bad_database_path(line)
+    let file: Option<std.sys.FileId> = .None
+    for suffix in ["", "-wal", "-shm", "-journal"] {
+        let info = dir.fstatat("$leaf$suffix", std.os.AT_SYMLINK_NOFOLLOW) catch {
+            std.os.Errno { code } if code == std.os.ENOENT => continue,
+            std.os.Errno { .. } => fail bad_database_path(line),
+        }
+        let meta = std.sys.stat_meta(info)
+        if !(meta.kind is .File) || meta.nlink != 1 || meta.file_id().is_none() { fail bad_database_path(line) }
+        if suffix.is_empty() { file = meta.file_id() }
+    }
+    Location { parent, file }
+}
+
+priv fn close_writer(move writer: Writer) needs { std.sys.Fs, std.os.Libc, Directory } {
+    let Writer { dir, db } = move writer
+    let _ = Directory.enter(dir.raw_fd()) catch { std.os.Errno { .. } => -1 }
+    db.close()
+    std.os.DirFd.close_quiet(move dir)
+}
+
+priv fn close_writers(move writers: Vec<Writer>) needs { std.sys.Fs, std.os.Libc, Directory } {
+    Vec.drain_with(move writers) { move w => close_writer(move w) }
+}
+
+priv fn open_database(dir: std.os.DirFd, root: str, name: str, key: std.crypto.SipKey, write: bool, line: u64)
+    -> bsqlite.Database needs { std.sys.Fs, std.sys.Clock, std.os.Libc, Directory } fails { Error } {
+    enter(dir, line)?
+    let path = std.path.file_name(name) ?? fail bad_database_path(line)
+    let start = std.sys.Clock.now()
+    loop {
+        let before = folder_identity(dir, name, line)?
+        let db = try {
+            if write { bsqlite.Database.open_rw_with_key(path, key)? }
+            else { bsqlite.Database.open_with_key(path, key)? }
+        } catch {
+            bsqlite.Error.Busy => {
+                if std.sys.Clock.now() - start >= 5000000000 { fail sql_error(line, "database is locked", .Busy) }
+                std.sys.Clock.sleep(std.time.millis(2))
+                continue
+            },
+            e => fail sql_error(line, bsqlite.error_text(e), e),
+        }
+        let check = try database_identity(root, name, line)
+        if !(check is .Ok(after) && after.parent == before.parent && (before.file.is_none() || before.file == after.file)) {
+            db.close()
+            fail bad_database_path(line)
+        }
+        db.set_busy_timeout(std.time.millis(5000))
+        db.set_clock_wall_ns(std.sys.Clock.wall().ns)
+        let setup = if write { "PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON" } else { "PRAGMA foreign_keys=ON" }
+        let _ = db.exec(setup) catch {
+            e => {
+                db.close()
+                fail sql_error(line, bsqlite.error_text(e), e)
+            },
+        }
+        if before.file.is_none() {
+            let created = try database_identity(root, name, line)
+            if !(created is .Ok(now) && now.parent == before.parent && !now.file.is_none()) {
+                db.close()
+                fail bad_database_path(line)
+            }
+        }
+        return move db
+    }
+}
+
+priv fn ensure_writer(mut st: State, mut writers: Vec<Writer>, root: str, conn: u64, line: u64)
+    -> u64 needs { std.sys.Fs, std.sys.Clock, std.os.Libc, Directory } fails { Error } {
+    if st.connections[conn].writer != NONE {
+        let slot = st.connections[conn].writer
+        enter(writers[slot].dir, line)?
+        return slot
+    }
+    let slot = writers.len_linear()
+    let cost = 1_048_576u64
+    charge(mut st, cost, line)?
+    st.database_bytes += cost
+    let dir = database_folder(root, st.connections[conn].name, line)?
+    let db = open_database(dir, root, st.connections[conn].name, st.seed, true, line) catch {
+        e => { std.os.DirFd.close_quiet(move dir); fail e }
+    }
+    writers.push_linear(Writer { dir, db })
+    st.connections[conn].writer = slot
+    slot
+}
+
+priv fn query_database(mut st: State, mut writers: Vec<Writer>, root: str, id: u64,
+    params: Vec<bsqlite.OwnedVal>, preparing: bool, line: u64)
+    needs { std.sys.Fs, std.sys.Clock, std.os.Libc, Directory } fails { Error } {
+    let conn = st.statements[id].connection
+    let slot = st.connections[conn].writer
+    if slot == NONE && !st.statements[id].write && !database_identity(root, st.connections[conn].name, line)?.file.is_none() {
+        let dir = database_folder(root, st.connections[conn].name, line)?
+        defer std.os.DirFd.close_quiet(move dir)
+        let db = open_database(dir, root, st.connections[conn].name, st.seed, false, line)?
+        defer db.close()
+        run_query(mut st, mut db, id, params, preparing, line)?
+        return
+    }
+    let writer = ensure_writer(mut st, mut writers, root, conn, line)?
+    run_query(mut st, mut writers[writer].db, id, params, preparing, line)?
+}

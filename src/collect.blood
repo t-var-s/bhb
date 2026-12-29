@@ -5,6 +5,7 @@ priv const COLLECTION_INTERVAL: u64 = 2_097_152
 priv struct Trace {
     arrays: Vec<u64>,
     strings: Vec<u64>,
+    handles: Vec<bool>,
     pending: Vec<u64> = [],
     next_string: u64,
     constants: u64,
@@ -12,6 +13,10 @@ priv struct Trace {
 
 priv fn relocate(mut trace: Trace, value: Value) -> Value {
     match value {
+        .Statement(id) => {
+            trace.handles[id] = true
+            value
+        },
         .Array(id) => {
             if trace.arrays[id] == NONE {
                 trace.arrays[id] = trace.pending.len()
@@ -34,6 +39,7 @@ priv fn relocate(mut trace: Trace, value: Value) -> Value {
 // references/implementations.md, Interpreter shape
 priv fn collect(mut st: State, tree: Program, pc: u64, interval: u64, line: u64) fails { Error } {
     let trace = Trace {
+        handles: Vec.filled(st.statements.len(), false),
         arrays: Vec.filled(st.arrays.len(), NONE),
         strings: Vec.filled(st.strings.len() - st.constants, NONE),
         next_string: st.constants,
@@ -56,8 +62,24 @@ priv fn collect(mut st: State, tree: Program, pc: u64, interval: u64, line: u64)
     }
     st.regs = move regs
     let arrays: Vec<Array> = []
-    let used = tree.bytes + st.header_bytes
-    while arrays.len() < trace.pending.len() {
+    let used = tree.bytes + st.header_bytes + st.database_bytes
+    let scanned = false
+    while arrays.len() < trace.pending.len() || !scanned {
+        if arrays.len() == trace.pending.len() {
+            scanned = true
+            for i in 0..st.statements.len() {
+                if trace.handles[i] {
+                    st.statements[i].rows = relocate(mut trace, st.statements[i].rows)
+                    st.statements[i].params = relocate(mut trace, st.statements[i].params)
+                } else {
+                    let bytes = st.statements[i].sql.len() * 2 + st.statements[i].count * 128
+                    st.database_bytes -= bytes
+                    used -= bytes
+                    st.statements[i] = Query { sql: "", connection: NONE, names: std.SecureMap.with_key(st.seed) }
+                }
+            }
+            continue
+        }
         let id = trace.pending[arrays.len()]
         let a = std.mem.replace(mut st.arrays[id], Array { index: std.SecureMap.with_key(st.seed) })
         used += a.cost

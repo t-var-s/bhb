@@ -22,6 +22,7 @@ conventions:
     file-not-found: catchable. A file function names a file that does not exist in the data directory
     path-outside-data-directory: catchable. A file or database path resolves outside the data directory, including through symbolic links or URLs
     json-syntax: catchable. JSON input is invalid
+    database-error: catchable. SQLite refused a statement, a constraint failed, the database stayed locked, or the parameters do not match the placeholders
     sql-not-from-source: PDO's prepare received text that was not written in the source code
     include-from-data-directory: an include or require names a file inside the data directory
     path-outside-application-directory: an include or require names a file outside the application directory, or reaches it through a symbolic link

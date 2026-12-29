@@ -23,6 +23,7 @@ This is an early experiment, not ready for real applications. It can now render 
 - Byte string functions, HTML escaping, URL encoding, number formatting, array functions and JSON encoding and parsing, with the PHP aliases and argument orders listed in references/specifications.md
 - Literal include, require and their once variants, bare return and exit without an argument
 - A local HTTP server with a fresh process for each template request, query and form fields, request_body, header and http_response_code
+- SQLite through PDO with prepared statements, bound parameters, associative rows and transactions
 
 Run a template with build/bhb run FILE. To measure rendering with one parse and fresh request state each time, use build/bhb bench bench/table.bhb --iterations 300.
 
@@ -30,7 +31,22 @@ Run build/bhb serve DIRECTORY to listen on http://127.0.0.1:8080. Use --port 0 t
 
 Only serve a directory meant for the browser. The server makes ordinary files available as static content. Keep private files in the data directory, which defaults to data under the application directory. Both run and serve accept --data DIR. Under run, the application directory is the folder of the entry file. Includes resolve relative to the file containing the statement. BHB parses every referenced .bhb file before rendering and rejects symlinks, paths outside the application and files in the data directory.
 
-User-defined functions, exceptions, file and date functions and SQLite are still planned. Unsupported code is refused during parsing.
+Create the data directory before using SQLite. The database name is relative to that directory. Write the SQL in the template and pass values separately to execute. For example, this page creates a table on first use and lists the latest notes.
+
+~~~php
+<?php
+$db = new PDO('sqlite:app.db');
+$db->prepare('CREATE TABLE IF NOT EXISTS notes (id INTEGER PRIMARY KEY, title TEXT NOT NULL)')->execute();
+$notes = $db->prepare('SELECT title FROM notes ORDER BY id DESC LIMIT ?');
+$notes->execute([20]);
+foreach ($notes->fetchAll(PDO::FETCH_ASSOC) as $note): ?>
+<p><?= $note['title'] ?></p>
+<?php endforeach; ?>
+~~~
+
+A write or explicit transaction switches an existing rollback-journal database to WAL. Use a private local data directory. Database errors end the request. A transaction left open rolls back.
+
+User-defined functions, exceptions, file and date functions are still planned. Unsupported code is refused during parsing.
 
 Blood is very young and changes constantly, so BHB keeps a small first-version scope and adds nothing beyond it until Blood becomes more predictable. Blood's memory-safety checks also have known holes, described in references/blood.md. Do not run templates you do not trust.
 

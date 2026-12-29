@@ -9,7 +9,7 @@ priv fn compile_test(source: [u8]) -> Program fails { Error } {
     tree
 }
 
-priv fn check_template(source: [u8], expected: str) fails { Error } {
+priv fn check_template(source: [u8], expected: str) needs { std.sys.Fs, std.sys.Clock, std.os.Libc, Directory } fails { Error } {
     let tree = compile_test(source)?
     for _ in 0..2 {
         let bytes = render(source, tree)?
@@ -18,73 +18,91 @@ priv fn check_template(source: [u8], expected: str) fails { Error } {
 }
 
 test "fresh requests and nested writes preserve snapshots" {
-    check_template(r#"<?php $a['x'][]=2; $b=$a; $b['x'][0]+=3; echo $b['x'][0]++, $a['x'][0], ++$b['x'][0];"#, "527")?
-    check_template(r#"<?php $a=[['x'=>1],['x'=>2]]; foreach($a as $k=>$v){$v['x']++;$a[]=$v;echo $k;}echo json_encode($a);"#, r#"01[{"x":1},{"x":2},{"x":2},{"x":3}]"#)?
+    provide { std.sys.Host, std.os.Libc, std.sys.FsSys, Directory } {
+        check_template(r#"<?php $a['x'][]=2; $b=$a; $b['x'][0]+=3; echo $b['x'][0]++, $a['x'][0], ++$b['x'][0];"#, "527")?
+        check_template(r#"<?php $a=[['x'=>1],['x'=>2]]; foreach($a as $k=>$v){$v['x']++;$a[]=$v;echo $k;}echo json_encode($a);"#, r#"01[{"x":1},{"x":2},{"x":2},{"x":3}]"#)?
+    }
 }
 
 test "numeric keys, holes, overwrite, reinsertion and seeded lookup" {
-    check_template(r#"<?php $a=['1'=>1,1=>2,'08'=>3,5=>4,false=>5,'k'=>6,];unset($a[5]);$a[]=7;$a[5]=8;echo json_encode($a),$a['k'];"#, r#"{"1":2,"08":3,"0":5,"k":6,"6":7,"5":8}6"#)?
-    check_template(r#"<?php $a=[-4=>0];$a[]=1;foreach($a as $k=>$v)echo $k;"#, "-4-3")?
-    check_template(r#"<?php $a=[0,1,2,3,4,5]; unset($a[1]); $a[1]=7;echo count($a),$a[2],$a[1];"#, "627")?
+    provide { std.sys.Host, std.os.Libc, std.sys.FsSys, Directory } {
+        check_template(r#"<?php $a=['1'=>1,1=>2,'08'=>3,5=>4,false=>5,'k'=>6,];unset($a[5]);$a[]=7;$a[5]=8;echo json_encode($a),$a['k'];"#, r#"{"1":2,"08":3,"0":5,"k":6,"6":7,"5":8}6"#)?
+        check_template(r#"<?php $a=[-4=>0];$a[]=1;foreach($a as $k=>$v)echo $k;"#, "-4-3")?
+        check_template(r#"<?php $a=[0,1,2,3,4,5]; unset($a[1]); $a[1]=7;echo count($a),$a[2],$a[1];"#, "627")?
+    }
 }
 
 test "branch targets span templates and nested loops" {
-    check_template(r#"<?php for($i=0;$i<4;$i++):for($j=0;$j<3;$j++):if($i==1)continue 2;if($i==2)break 2;?><?= $j ?><?php endfor;endfor;"#, "012")?
-    check_template(r#"<?php $n=3;while($n):if(--$n===1):?>a<?php elseif($n):?>b<?php else:?>c<?php endif;endwhile;"#, "bac")?
+    provide { std.sys.Host, std.os.Libc, std.sys.FsSys, Directory } {
+        check_template(r#"<?php for($i=0;$i<4;$i++):for($j=0;$j<3;$j++):if($i==1)continue 2;if($i==2)break 2;?><?= $j ?><?php endfor;endfor;"#, "012")?
+        check_template(r#"<?php $n=3;while($n):if(--$n===1):?>a<?php elseif($n):?>b<?php else:?>c<?php endif;endwhile;"#, "bac")?
+    }
 }
 
 test "lazy expressions and strict match evaluate only chosen operands" {
-    check_template(r#"<?php $a['x']['y']??=3;$a['x']['y']??=1/0;echo $a['x']['y'],isset($a['x']),empty($a['q']),$a['x']['q']??7;"#, "3117")?
-    check_template(r#"<?php echo match(2){default=>1/0,'2'=>0,1,2=>3,},true||1/0,false&&1/0,isset($b,$z[1/0]),0?:4,1?5:1/0;"#, "3145")?
+    provide { std.sys.Host, std.os.Libc, std.sys.FsSys, Directory } {
+        check_template(r#"<?php $a['x']['y']??=3;$a['x']['y']??=1/0;echo $a['x']['y'],isset($a['x']),empty($a['q']),$a['x']['q']??7;"#, "3117")?
+        check_template(r#"<?php echo match(2){default=>1/0,'2'=>0,1,2=>3,},true||1/0,false&&1/0,isset($b,$z[1/0]),0?:4,1?5:1/0;"#, "3145")?
+    }
 }
 
 test "comparison and formatting follow PHP scalar and array rules" {
-    check_template(r#"<?php $a=['a'=>1,'b'=>2];$b=['b'=>2,'a'=>1];echo json_encode([$a==$b,$a===$b,2<=>1,null=='0',0<'x',1!==true]);"#, "[true,false,1,false,true,true]")?
-    check_template(r#"<?php echo number_format(1.005,2),'|',number_format(2.675,2),'|',number_format(1234.5,2,',',' ');"#, "1.01|2.68|1 234,50")?
-    check_template(r#"<?php echo json_encode(["💐",1e-5,1e16,1e17,-0.0]);"#, r#"["\ud83d\udc90",1.0e-5,10000000000000000,1.0e+17,-0]"#)?
+    provide { std.sys.Host, std.os.Libc, std.sys.FsSys, Directory } {
+        check_template(r#"<?php $a=['a'=>1,'b'=>2];$b=['b'=>2,'a'=>1];echo json_encode([$a==$b,$a===$b,2<=>1,null=='0',0<'x',1!==true]);"#, "[true,false,1,false,true,true]")?
+        check_template(r#"<?php echo number_format(1.005,2),'|',number_format(2.675,2),'|',number_format(1234.5,2,',',' ');"#, "1.01|2.68|1 234,50")?
+        check_template(r#"<?php echo json_encode(["💐",1e-5,1e16,1e17,-0.0]);"#, r#"["\ud83d\udc90",1.0e-5,10000000000000000,1.0e+17,-0]"#)?
+    }
 }
 
 test "string provenance follows interpolation, joins and array keys" {
-    let source = r#"<?php $a='s';$a.='ql';$b="x$a";$c=$b . 1;$d=html_escape($b);foreach(['key'=>$a] as $k=>$v){}"#
-    let tree = compile_test(source)?
-    let st = execute(source, tree)?
-    assert st.vars[0] is .Text { source: true, .. }
-    assert st.vars[1] is .Text { source: true, .. }
-    assert st.vars[2] is .Text { source: false, .. }
-    assert st.vars[3] is .Text { source: false, .. }
-    assert st.vars[4] is .Text { source: false, .. }
-    assert st.vars[5] is .Text { source: true, .. }
+    provide { std.sys.Host, std.os.Libc, std.sys.FsSys, Directory } {
+        let source = r#"<?php $a='s';$a.='ql';$b="x$a";$c=$b . 1;$d=html_escape($b);foreach(['key'=>$a] as $k=>$v){}"#
+        let tree = compile_test(source)?
+        let st = execute(source, tree)?
+        assert st.vars[0] is .Text { source: true, .. }
+        assert st.vars[1] is .Text { source: true, .. }
+        assert st.vars[2] is .Text { source: false, .. }
+        assert st.vars[3] is .Text { source: false, .. }
+        assert st.vars[4] is .Text { source: false, .. }
+        assert st.vars[5] is .Text { source: true, .. }
+    }
 }
 
 test "maximum expression depth uses no host recursion" {
-    let source = "<?php echo "
-    for _ in 0..DEPTH_LIMIT { source.push("!") }
-    source.push("true;")
-    check_template(source, "1")?
+    provide { std.sys.Host, std.os.Libc, std.sys.FsSys, Directory } {
+        let source = "<?php echo "
+        for _ in 0..DEPTH_LIMIT { source.push("!") }
+        source.push("true;")
+        check_template(source, "1")?
+    }
 }
 
 test "integer boundaries, nonfinite comparisons and JSON flags" {
-    check_template(r#"<?php echo number_format(PHP_INT_MAX), '|', number_format(PHP_INT_MIN,-2);"#, "9,223,372,036,854,775,807|-9,223,372,036,854,775,800")?
-    check_template(r#"<?php $n=1e999-1e999; echo json_encode([$n=='x',$n<'x','9223372036854775808'<'9223372036854775809']);"#, "[false,false,true]")?
+    provide { std.sys.Host, std.os.Libc, std.sys.FsSys, Directory } {
+        check_template(r#"<?php echo number_format(PHP_INT_MAX), '|', number_format(PHP_INT_MIN,-2);"#, "9,223,372,036,854,775,807|-9,223,372,036,854,775,800")?
+        check_template(r#"<?php $n=1e999-1e999; echo json_encode([$n=='x',$n<'x','9223372036854775808'<'9223372036854775809']);"#, "[false,false,true]")?
+    }
 }
 
 test "array append refuses overflow and unreachable calls still fail parsing" {
-    let source = r#"<?php $a=[PHP_INT_MAX=>1]; $a[]=2;"#
-    let tree = compile_test(source)?
-    let result = try render(source, tree)
-    assert result is .Err(e) && e.category == "type-error"
-    let invalid = try compile_test(r#"<?php if(false){count([],2);}"#)
-    assert invalid is .Err(err) && err.category == "unsupported-feature"
+    provide { std.sys.Host, std.os.Libc, std.sys.FsSys, Directory } {
+        let source = r#"<?php $a=[PHP_INT_MAX=>1]; $a[]=2;"#
+        let tree = compile_test(source)?
+        let result = try render(source, tree)
+        assert result is .Err(e) && e.category == "type-error"
+        let invalid = try compile_test(r#"<?php if(false){count([],2);}"#)
+        assert invalid is .Err(err) && err.category == "unsupported-feature"
+    }
 }
 
-priv fn check_collection(source: [u8], expected: str) fails { Error } {
+priv fn check_collection(source: [u8], expected: str) needs { std.sys.Fs, std.sys.Clock, std.os.Libc, Directory } fails { Error } {
     let tree = compile_test(source)?
     let state = run_program(source, tree, 0)?
     assert std.bytes.cmp(state.output, expected) is .Equal
     assert std.bytes.cmp(render(source, tree)?, expected) is .Equal
 }
 
-priv fn check_error(source: [u8], category: str) {
+priv fn check_error(source: [u8], category: str) needs { std.sys.Fs, std.sys.Clock, std.os.Libc, Directory } {
     let result = try {
         let tree = compile_test(source)?
         let _ = render(source, tree)?
@@ -94,77 +112,93 @@ priv fn check_error(source: [u8], category: str) {
 }
 
 test "collection preserves inner and outer foreach snapshots on reassignment and continue" {
-    check_collection(r#"<?php
-        $a=[['x'=>['a','b']],['x'=>['c','d']]];
-        foreach($a as $k=>$row){
-            $a=[];
-            foreach($row['x'] as $j=>$item){
-                $row=['x'=>[]];
-                for($i=0;$i<2;$i++){ $junk=["junk $i"]; }
-                echo $k,$j,$item;
-                if($k==0 && $j==1)continue 2;
+    provide { std.sys.Host, std.os.Libc, std.sys.FsSys, Directory } {
+        check_collection(r#"<?php
+            $a=[['x'=>['a','b']],['x'=>['c','d']]];
+            foreach($a as $k=>$row){
+                $a=[];
+                foreach($row['x'] as $j=>$item){
+                    $row=['x'=>[]];
+                    for($i=0;$i<2;$i++){ $junk=["junk $i"]; }
+                    echo $k,$j,$item;
+                    if($k==0 && $j==1)continue 2;
+                }
             }
-        }
-        echo count($a);"#, "00a01b10c11d0")?
+            echo count($a);"#, "00a01b10c11d0")?
+    }
 }
 
 test "collection remaps shared nested arrays, dynamic keys and string aliases" {
-    check_collection(r#"<?php
-        $junk=['x' . 1];$junk=null;
-        $key='k' . 2;$a=['a'=>1,'b'=>2,'c'=>3,'d'=>4,$key=>['v' . 3]];
-        $b=$a;$s='';$s.='a';$copy=$s;
-        for($i=0;$i<3;$i++) {
-            $s=$s.'b';$b[$key][]=$s;
-            $garbage=[['lost'.$i]];$garbage=null;
-        }
-        $s.='c';echo $s,$copy,json_encode($a[$key]),json_encode($b[$key]);"#,
-        r#"abbbca["v3"]["v3","ab","abb","abbb"]"#)?
+    provide { std.sys.Host, std.os.Libc, std.sys.FsSys, Directory } {
+        check_collection(r#"<?php
+            $junk=['x' . 1];$junk=null;
+            $key='k' . 2;$a=['a'=>1,'b'=>2,'c'=>3,'d'=>4,$key=>['v' . 3]];
+            $b=$a;$s='';$s.='a';$copy=$s;
+            for($i=0;$i<3;$i++) {
+                $s=$s.'b';$b[$key][]=$s;
+                $garbage=[['lost'.$i]];$garbage=null;
+            }
+            $s.='c';echo $s,$copy,json_encode($a[$key]),json_encode($b[$key]);"#,
+            r#"abbbca["v3"]["v3","ab","abb","abbb"]"#)?
+    }
 }
 
 test "compaction discards dead registers and preserves an exclusive builder" {
-    let src = r#"<?php $s='';for($i=0;$i<100;$i++){ $s.='x';$s=$s.'y';$junk=['gone'.$i];unset($junk); }echo $s;"#
-    let tree = compile_test(src)?
-    let state = run_program(src, tree, 0)?
-    assert state.arrays.is_empty()
-    assert state.strings.len() == state.constants + 1
-    assert state.output.len() == 200
-    assert state.used < tree.bytes + 1024
+    provide { std.sys.Host, std.os.Libc, std.sys.FsSys, Directory } {
+        let src = r#"<?php $s='';for($i=0;$i<100;$i++){ $s.='x';$s=$s.'y';$junk=['gone'.$i];unset($junk); }echo $s;"#
+        let tree = compile_test(src)?
+        let state = run_program(src, tree, 0)?
+        assert state.arrays.is_empty()
+        assert state.strings.len() == state.constants + 1
+        assert state.output.len() == 200
+        assert state.used < tree.bytes + 1024
+    }
 }
 
 test "ordinary string appends are linear and aliases keep their old text" {
-    let src = r#"<?php $s='';for($i=0;$i<20000;$i++){$s.='ab';$s=$s.'c';}$old=$s;$s.='!';echo $old,$s;"#
-    let tree = compile_test(src)?
-    let state = execute(src, tree)?
-    assert state.output.len() == 120001
-    assert state.strings.len() == state.constants + 2
-    assert state.used < tree.bytes + 250000
-    check_collection(r#"<?php $s='';$s.='x';$t=[$s];$s.=$s;echo $t[0],$s;"#, "xxx")?
+    provide { std.sys.Host, std.os.Libc, std.sys.FsSys, Directory } {
+        let src = r#"<?php $s='';for($i=0;$i<20000;$i++){$s.='ab';$s=$s.'c';}$old=$s;$s.='!';echo $old,$s;"#
+        let tree = compile_test(src)?
+        let state = execute(src, tree)?
+        assert state.output.len() == 120001
+        assert state.strings.len() == state.constants + 2
+        assert state.used < tree.bytes + 250000
+        check_collection(r#"<?php $s='';$s.='x';$t=[$s];$s.=$s;echo $t[0],$s;"#, "xxx")?
+    }
 }
 
 test "deleted map slots and their keys are reclaimed" {
-    check_collection(r#"<?php $a=[];for($i=0;$i<100;$i++){$k='k'.$i;$a[$k]=1;unset($a[$k]);}$a[]=9;echo json_encode($a);"#, "[9]")?
+    provide { std.sys.Host, std.os.Libc, std.sys.FsSys, Directory } {
+        check_collection(r#"<?php $a=[];for($i=0;$i<100;$i++){$k='k'.$i;$a[$k]=1;unset($a[$k]);}$a[]=9;echo json_encode($a);"#, "[9]")?
+    }
 }
 
 test "optional string offsets distinguish numeric indexes and missing field names" {
-    check_error(r#"<?php $s='ab';echo isset($s[0]);"#, "type-error")
-    check_error(r#"<?php $s='';echo empty($s['-1']);"#, "type-error")
-    check_error(r#"<?php $s='';echo $s['01']??'d';"#, "type-error")
-    check_template(r#"<?php $s='ab';echo isset($s['a']),empty($s['a']),$s['a']??'d';"#, "1d")?
+    provide { std.sys.Host, std.os.Libc, std.sys.FsSys, Directory } {
+        check_error(r#"<?php $s='ab';echo isset($s[0]);"#, "type-error")
+        check_error(r#"<?php $s='';echo empty($s['-1']);"#, "type-error")
+        check_error(r#"<?php $s='';echo $s['01']??'d';"#, "type-error")
+        check_template(r#"<?php $s='ab';echo isset($s['a']),empty($s['a']),$s['a']??'d';"#, "1d")?
+    }
 }
 
 test "null array keys and null number_format arguments fail" {
-    check_error(r#"<?php $a=[null=>1];"#, "type-error")
-    check_error(r#"<?php $a=[];$a[null]=1;"#, "type-error")
-    check_error(r#"<?php $a=[];echo $a[null];"#, "type-error")
-    check_error(r#"<?php $a=[];echo isset($a[null]);"#, "type-error")
-    check_error(r#"<?php $a=[];echo $a[null]??1;"#, "type-error")
-    check_error(r#"<?php echo number_format(null);"#, "type-error")
-    check_template(r#"<?php echo number_format(-0.0,2);"#, "0.00")?
+    provide { std.sys.Host, std.os.Libc, std.sys.FsSys, Directory } {
+        check_error(r#"<?php $a=[null=>1];"#, "type-error")
+        check_error(r#"<?php $a=[];$a[null]=1;"#, "type-error")
+        check_error(r#"<?php $a=[];echo $a[null];"#, "type-error")
+        check_error(r#"<?php $a=[];echo isset($a[null]);"#, "type-error")
+        check_error(r#"<?php $a=[];echo $a[null]??1;"#, "type-error")
+        check_error(r#"<?php echo number_format(null);"#, "type-error")
+        check_template(r#"<?php echo number_format(-0.0,2);"#, "0.00")?
+    }
 }
 
 test "ternary chaining needs parentheses except for short ternaries" {
-    check_error(r#"<?php echo true?'a':false?'b':'c';"#, "syntax-error")
-    check_error(r#"<?php echo 0?:1?2:3;"#, "syntax-error")
-    check_template(r#"<?php echo 0?:0?:1,true?true?2:3:4,(false?0:1)?3:4,0?1:(1?4:5);"#, "1234")?
-    check_error(r#"<?php echo []+[];"#, "unsupported-feature")
+    provide { std.sys.Host, std.os.Libc, std.sys.FsSys, Directory } {
+        check_error(r#"<?php echo true?'a':false?'b':'c';"#, "syntax-error")
+        check_error(r#"<?php echo 0?:1?2:3;"#, "syntax-error")
+        check_template(r#"<?php echo 0?:0?:1,true?true?2:3:4,(false?0:1)?3:4,0?1:(1?4:5);"#, "1234")?
+        check_error(r#"<?php echo []+[];"#, "unsupported-feature")
+    }
 }

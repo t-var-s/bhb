@@ -105,6 +105,7 @@ priv fn encode(mut st: State, first: Value, args: Vec<u64>, mut out: std.bytes.B
             .Numeric(.Integer(i)) => out.push_i64(i),
             .Numeric(.Float(x)) => json_float(mut out, x, flags & 1024 != 0, line)?,
             .Text { id, .. } => json_text(mut out, st.strings[id], flags, used, line)?,
+            .Connection(_) | .Statement(_) => fail type_error(line, "cannot encode a PDO handle"),
             .Array(id) => {
                 if stack.len() >= 512 { fail Error { line, category: "depth-limit", message: "JSON nesting exceeds 512" } }
                 let list = list_shape(st.arrays[id])

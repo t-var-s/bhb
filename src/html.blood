@@ -20,6 +20,13 @@ priv fn utf8_sequence(bytes: [u8], at: u64) -> (u64, bool) {
     (i, valid && i == at + width)
 }
 
+@inline(always)
+priv fn entity(mut out: std.bytes.Bytes, prefix: [u8], replacement: [u8], used: u64, line: u64) fails { Error } {
+    check_memory(used + out.len() + prefix.len() + replacement.len(), line)?
+    out.push_bytes(prefix)
+    out.push_bytes(replacement)
+}
+
 priv fn escape_html(mut output: std.bytes.Bytes, bytes: [u8], used: u64, line: u64) fails { Error } {
     let start: u64 = 0
     let i: u64 = 0
@@ -27,23 +34,20 @@ priv fn escape_html(mut output: std.bytes.Bytes, bytes: [u8], used: u64, line: u
         let at = i
         let c = bytes[i]
         i += 1
-        let replacement = match c {
-            '&' => "&amp;",
-            '<' => "&lt;",
-            '>' => "&gt;",
-            '"' => "&quot;",
-            '\'' => "&#039;",
+        match c {
+            '&' => entity(mut output, bytes[start..at], "&amp;", used, line)?,
+            '<' => entity(mut output, bytes[start..at], "&lt;", used, line)?,
+            '>' => entity(mut output, bytes[start..at], "&gt;", used, line)?,
+            '"' => entity(mut output, bytes[start..at], "&quot;", used, line)?,
+            '\'' => entity(mut output, bytes[start..at], "&#039;", used, line)?,
             _ if c >= 128 => {
                 let (end, valid) = utf8_sequence(bytes, at)
                 i = end
                 if valid { continue }
-                "�"
+                entity(mut output, bytes[start..at], "�", used, line)?
             },
             _ => continue,
         }
-        check_memory(used + output.len() + (at - start) + replacement.len(), line)?
-        output.push_bytes(bytes[start..at])
-        output.push_str(replacement)
         start = i
     }
     check_memory(used + output.len() + (bytes.len() - start), line)?

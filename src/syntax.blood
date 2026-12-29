@@ -4,7 +4,7 @@ namespace bhb
 priv const MEMORY_LIMIT: u64 = 134_217_728
 priv const DEPTH_LIMIT: u64 = 4096
 
-priv struct Error { line: u64, category: str, message: str }
+priv struct Error { line: u64, category: str, message: str, database: Option<bsqlite.Error> = .None }
 
 priv fn syntax(line: u64, move message: str) -> Error {
     Error { line, category: "syntax-error", message }
@@ -46,6 +46,7 @@ priv enum Instruction {
     Index { base: u64, key: u64, quiet: bool },
     ReadKey { slot: u64, key: u64, quiet: bool },
     NewArray,
+    Field { array: u64, name: u64, value: u64 },
     Insert { array: u64, key: u64, value: u64 },
     Unary { op: Operator, child: u64 },
     Binary { op: Operator, left: u64, right: u64 },
@@ -63,6 +64,7 @@ priv enum Instruction {
     Unhandled,
     Iterate { source: u64, key: u64, value: u64 },
     Begin(u64),
+    Pdo { method: Method, receiver: u64, arg: u64 },
 }
 
 priv struct Node { line: u64, op: Instruction, depth: u64, next: u64 = 0, target: u64 = 0, dest: u64 = 0 }
@@ -70,6 +72,8 @@ priv struct Node { line: u64, op: Instruction, depth: u64, next: u64 = 0, target
 priv struct Path { slot: u64, keys: Vec<u64> }
 
 priv struct Program {
+    has_database: bool = false,
+    data: str = "data",
     nodes: Vec<Node> = [],
     initial: Vec<Value> = [],
     entry: u64 = 0,

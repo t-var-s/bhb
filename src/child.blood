@@ -1,7 +1,7 @@
 namespace bhb
 
 priv fn run_page(app: str, data: str, req: WebInput, mut names: Vec<str>)
-    -> State needs { std.sys.Random, std.sys.Fs, std.os.Libc } fails { Error, std.sys.IoError, std.os.Errno } {
+    -> State needs { std.sys.Clock, std.sys.Random, std.sys.Fs, std.os.Libc, Directory } fails { Error, std.sys.IoError, std.os.Errno } {
     let seed = std.crypto.SipKey.random()?
     let root = std.os.DirFd.open_dir(app)?
     defer std.os.DirFd.close_quiet(move root)
@@ -11,7 +11,7 @@ priv fn run_page(app: str, data: str, req: WebInput, mut names: Vec<str>)
     run_program(source, tree, COLLECTION_INTERVAL, req)?
 }
 
-priv fn child() -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Random, std.os.Libc }
+priv fn child() -> u8 needs { std.sys.Stdio, std.sys.Clock, std.sys.Fs, std.sys.Random, std.os.Libc, Directory }
     fails { std.sys.IoError, BadFrame } {
     let input = std.bytes.Bytes.new()
     while std.sys.Stdio.read_in(mut input)? > 0 {
@@ -20,7 +20,7 @@ priv fn child() -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Random, std.os.
     let (app, data, req) = decode_request(input)?
     let names: Vec<str> = [req.script.clone()]
     let st = run_page(app, data, req, mut names) catch {
-        Error { line, category, message } => {
+        Error { line, category, message, .. } => {
             let frame = encode_error(names[line >> 32], Error { line, category, message })
             std.sys.Stdio.write_out_no_sigpipe(frame)?
             return 0

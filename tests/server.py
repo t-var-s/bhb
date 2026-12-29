@@ -5,13 +5,15 @@ import os
 import re
 import selectors
 import signal
+import sqlite3
 import subprocess
+import threading
 import time
 
 
 def server_case(case):
     return (case["id"].startswith(("http.", "isolation.", "serve."))
-            or case["id"] == "limits.parser_never_crashes_the_process"
+            or case["id"] in ("limits.parser_never_crashes_the_process", "sqlite.concurrent_writers_both_succeed")
             or "request" in case or "requests" in case or "status" in case.get("expect", {}))
 
 
@@ -108,6 +110,26 @@ def run_server_case(case, app, args):
         def fetch(**kwargs):
             return request(port, args.timeout, **kwargs)
 
+        if name == "sqlite.concurrent_writers_both_succeed":
+            path = app / "data/app.db"
+            with contextlib.closing(sqlite3.connect(path)) as db:
+                db.execute("CREATE TABLE t (v INTEGER)")
+            start = threading.Barrier(2, timeout=args.timeout)
+
+            def write():
+                start.wait()
+                return fetch()
+
+            with concurrent.futures.ThreadPoolExecutor(2) as pool:
+                results = [pool.submit(write) for _ in range(2)]
+                for result in results:
+                    if problem := check_response(result.result(), case["expect"]):
+                        return problem
+            with contextlib.closing(sqlite3.connect(path)) as db:
+                rows = db.execute("SELECT v FROM t").fetchall()
+                if rows != [(1,), (1,)]:
+                    return f"expected two committed writes, received {rows!r}"
+            return None
         if name == "serve.listens_on_localhost_only":
             sockets = subprocess.run(["lsof", "-nP", "-a", "-p", str(proc.pid), "-iTCP", "-sTCP:LISTEN", "-Fn"],
                                      capture_output=True, timeout=args.timeout, check=True)

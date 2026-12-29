@@ -267,7 +267,7 @@ Throwaway programs built with Blood v0.0.26 on an Apple M4 with macOS. Nothing h
 
 ### Testing
 
-- On 2026-12-29 all 71 oracle cases, including the 4 deferred ones, gave the expected result under PHP 8.6.1. HTTP cases run under php-cgi with CGI environment variables, comparing status, headers and body; the rest run under the php command.
+- On 2026-12-29 all 72 oracle cases, including the 4 deferred ones, gave the expected result under PHP 8.6.1. HTTP cases run under php-cgi with CGI environment variables, comparing status, headers and body; the rest run under the php command.
 - The harness does not run bhb serve yet, so it skips the cases that need a server.
 - Which PHP version is the oracle? Runs so far used PHP 8.6.1. PHP changes details between versions (the JSON syntax error message changed recently, which is why that test checks the error code instead). Record the oracle's PHP version with each run, and treat tests.yaml as the authority when PHP versions disagree.
 - Fuzzing: no fuzzer has been chosen. It must run against the bhb binary from outside (generating sources and checking that every run ends in output or a BHB error), so it does not depend on Blood having fuzzing support.

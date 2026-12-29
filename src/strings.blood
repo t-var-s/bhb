@@ -61,6 +61,7 @@ priv fn escape(mut s: Scanner, quote: u8, mut out: std.bytes.Bytes) fails { Erro
     }
     let byte: u8 = match c {
         'n' => '\n', 't' => '\t', 'r' => '\r', 'v' => 11, 'e' => 27, 'f' => 12, '$' => '$',
+        '{' => { out.push_byte('\\'); '{' },
         _ => { out.push_byte('\\'); return },
     }
     out.push_byte(byte)

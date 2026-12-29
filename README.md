@@ -1,4 +1,5 @@
-# BHB
+<img width="1200" height="900" alt="bhb_banner" src="https://github.com/user-attachments/assets/7cc603f1-de6e-4661-adce-7672ac4b3d0b" />
+
 
 In its current scope, BHB is a small PHP-inspired templating language for server-rendered CRUD web applications, implemented in [Blood](https://github.com/anomalyco/blood) instead of C. BHB is not PHP and does not yet run PHP files. It escapes HTML by default, stops on mistakes PHP only warns about, and gives functions consistent names.
 
@@ -60,3 +61,6 @@ bin/blood test
 ## License
 
 MIT, see LICENSE.
+
+
+<img width="1200" height="900" alt="bhb_portraits" src="https://github.com/user-attachments/assets/697fb8b8-ab29-41e1-9709-2a8efcac1eb2" />

@@ -22,10 +22,7 @@ priv fn float_text(value: f64) -> str {
     let x = if negative { -value } else { value }
     let out = if negative { "-" } else { "" }
     if x == 0.0 { return "${out}0" }
-    if ((bits >> 52) & 2047) == 2047 {
-        if (bits & 0x000f_ffff_ffff_ffff) != 0 { return "NAN" }
-        return "${out}INF"
-    }
+    if ((bits >> 52) & 2047) == 2047 { return "${out}INF" }
     let sci = std.text.fmt_f64_sci(x, 13)
     let exponent = std.num.parse_i64(sci[16..]) ?? 0
     let digits = sci[0..1].clone()

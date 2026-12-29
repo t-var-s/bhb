@@ -9,14 +9,17 @@ priv fn size(value: Value) -> u64 {
     if value is .Text(s) { s.len() } else { 0 }
 }
 
-priv fn into_text(move value: Value) -> std.bytes.Bytes {
+priv fn into_text(move value: Value, line: u64) -> std.bytes.Bytes fails { Error } {
     let b = std.bytes.Bytes.new()
     match move value {
         .Null => (),
         .Boolean(v) => { if v { b.push_byte('1') } },
         .Numeric(num) => match num {
             .Integer(n) => b.push_i64(n),
-            .Float(x) => b.push_str(float_text(x)),
+            .Float(x) => {
+                if x.is_nan() { fail type_error(line, "NAN cannot be converted to a string") }
+                b.push_str(float_text(x))
+            },
         },
         .Text { bytes } => return move bytes,
     }

@@ -438,6 +438,23 @@ tests:
     expect:
       output: "0.33333333333333|1.0E+14|10000000000000|0.0001|1.0E-5|-0|1.2345678901235E+17|1.5E-7|1.844674407371E+19"
 
+  - id: semantics.nan_to_string_is_an_error
+    status: decided
+    note: PHP 8.5 and later only warn and print NAN
+    source: |-
+      <?php $n = 1e999 - 1e999; echo "n=$n";
+    expect:
+      error: type-error
+
+  - id: semantics.nan_in_arithmetic
+    status: proposed
+    oracle: php
+    note: only converting NAN to a string is an error; computing with it is not
+    source: |-
+      <?php $n = 1e999 - 1e999; $n = -$n * 0 + 1; echo 1e999, '|', -1e999;
+    expect:
+      output: "INF|-INF"
+
   - id: semantics.string_escapes
     status: proposed
     oracle: php

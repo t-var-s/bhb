@@ -42,8 +42,8 @@ priv fn take_operand(mut state: State, mut nodes: Vec<Node>, id: u64) -> Value f
 priv fn combine(mut state: State, op: Operator, move left: Value, move right: Value, line: u64) -> Value fails { Error } {
     let consumed = size(left) + size(right)
     if op is .Join {
-        let a = into_text(move left)
-        let b = into_text(move right)
+        let a = into_text(move left, line)?
+        let b = into_text(move right, line)?
         check_memory(state.used + state.output.len() - consumed + a.len() + 2 * b.len(), line)?
         charge_copy(mut state, b.len(), line)?
         a.push_bytes(b)
@@ -120,7 +120,7 @@ priv fn evaluate(mut state: State, mut nodes: Vec<Node>, start: u64, root: u64, 
 
 priv fn emit(mut state: State, move value: Value, escaped: bool, line: u64) fails { Error } {
     let held = size(value)
-    let bytes = into_text(move value)
+    let bytes = into_text(move value, line)?
     if escaped {
         escape_html(mut state.output, bytes, state.used, line)?
     } else {

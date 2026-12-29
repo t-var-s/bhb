@@ -120,12 +120,17 @@ priv fn transfer(mut s: Scanner, mut tree: Program, mut blocks: Vec<Block>, agai
     fail syntax(line, "invalid loop level")
 }
 
-priv fn parse(source: [u8], seed: std.crypto.SipKey) -> Program fails { Error } {
-    let s = Scanner { src: source }
+priv fn start_program(source: [u8], seed: std.crypto.SipKey, mut slots: std.SecureMap<str, u64>) -> Program fails { Error } {
     let tree = Program { bytes: source.len(), seed, intern: std.SecureMap.with_key(seed) }
     tree.intern.insert([], 0)
     tree.literals.push(std.bytes.Bytes.new())
-    let slots: std.SecureMap<str, u64> = std.SecureMap.with_key(seed)
+    parse_unit(mut tree, mut slots, source, 0, 0)?
+    tree
+}
+
+priv fn parse_unit(mut tree: Program, mut slots: std.SecureMap<str, u64>, source: [u8], file: u64, base: u64) fails { Error } {
+    let s = Scanner { src: source, line: (file << 32) + 1 }
+    let first = tree.nodes.len()
     let blocks: Vec<Block> = []
     let code = false
     let done = false
@@ -195,7 +200,7 @@ priv fn parse(source: [u8], seed: std.crypto.SipKey) -> Program fails { Error } 
             let start = s.at
             while s.at < source.len() && !at_tag(s) { let _ = advance(mut s) }
             if s.at > start {
-                let _ = emit(mut tree, line, .Text { start, end: s.at })?
+                let _ = emit(mut tree, line, .Text { start: base + start, end: base + s.at })?
                 done = true
                 continue
             }
@@ -237,6 +242,28 @@ priv fn parse(source: [u8], seed: std.crypto.SipKey) -> Program fails { Error } 
             continue
         }
         done = true
+        if matches_word(s, "include") || matches_word(s, "require") || matches_word(s, "include_once") || matches_word(s, "require_once") {
+            parse_include(mut s, mut tree, mut slots)?
+            continue
+        }
+        if matches_word(s, "exit") || matches_word(s, "return") {
+            let exit = matches_word(s, "exit")
+            s.at += if exit { 4 } else { 6 }
+            skip(mut s)?
+            if exit && peek(s, 0) == '(' {
+                s.at += 1
+                skip(mut s)?
+                if peek(s, 0) != ')' { fail unsupported(line, "exit with an argument", false) }
+                s.at += 1
+                skip(mut s)?
+            }
+            if s.at != source.len() && peek(s, 0) != ';' && !starts(s, "?>") {
+                fail unsupported(line, if exit { "exit with an argument" } else { "return with a value" }, false)
+            }
+            if s.at != source.len() { end_statement(mut s)? }
+            let _ = emit(mut tree, line, if exit { .Exit } else { .Return })?
+            continue
+        }
         if matches_word(s, "break") || matches_word(s, "continue") {
             transfer(mut s, mut tree, mut blocks, matches_word(s, "continue"))?
             continue
@@ -258,9 +285,34 @@ priv fn parse(source: [u8], seed: std.crypto.SipKey) -> Program fails { Error } 
         end_statement(mut s)?
     }
     if !blocks.is_empty() { fail syntax(s.line, "unclosed block") }
-    for node in tree.nodes {
+    if !tree.includes.is_empty() { let _ = emit(mut tree, s.line, .Return)? }
+    for i in first..tree.nodes.len() {
+        let node = tree.nodes[i]
         if node.op is .Index { key, .. } && key == NONE { fail syntax(node.line, "cannot read an append position") }
     }
-    prepare(mut tree)
-    tree
+}
+
+priv fn parse_include(mut s: Scanner, mut tree: Program, mut slots: std.SecureMap<str, u64>) fails { Error } {
+    let line = s.line
+    let once = matches_word(s, "include_once") || matches_word(s, "require_once")
+    s.at += if once { 12 } else { 7 }
+    skip(mut s)?
+    let group = peek(s, 0) == '('
+    if group {
+        s.at += 1
+        skip(mut s)?
+    }
+    if peek(s, 0) != '"' && peek(s, 0) != '\'' { fail unsupported(line, "computed include paths", false) }
+    let path = string_literal(mut s, mut tree, mut slots)?
+    let .Literal(.Text { id, .. }) = tree.nodes[path].op else { fail unsupported(line, "computed include paths", false) }
+    skip(mut s)?
+    if group {
+        if peek(s, 0) != ')' { fail unsupported(line, "computed include paths", false) }
+        s.at += 1
+        skip(mut s)?
+    }
+    if peek(s, 0) != ';' && !starts(s, "?>") { fail unsupported(line, "computed include paths", false) }
+    end_statement(mut s)?
+    let site = emit(mut tree, line, .Include { file: id, once })?
+    tree.includes.push(site)
 }

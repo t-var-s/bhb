@@ -90,13 +90,14 @@ The first milestone renders bench/table.bhb. Parsing covers template text and co
 - Lists and ordered maps support nested assignment, compound assignment, append, unset, isset and empty.
 - Expressions include comparison, short-circuit logic, and, or, xor, conditional expressions, null coalescing and assignment, prefix and postfix increment and decrement, and strict match.
 - if, elseif, else, while, for and foreach by value accept braced and alternative template syntax. break and continue accept literal loop levels.
-- The built-in table accepts array_count, html_escape, number_format and json_encode. count and htmlspecialchars are aliases. JSON supports the four specified flags, combined with integer bitwise OR.
-- User functions, includes, exceptions, files, dates, SQLite and the remaining planned functions are refused at parse time with a message saying they are not implemented yet.
+- The second milestone adds the string, HTML, URL, array and JSON sections of Built-in functions for the first version in specifications.md. It also adds include, require, include_once, require_once, bare return and exit without an argument.
+- User functions, exceptions, file and date functions, SQLite and the remaining planned functions are refused at parse time with a message saying they are not implemented yet.
 
 ### Limits
 
 - The memory estimate is 128 MiB per render. It includes the source, program, variable slots, registers, request strings, arrays, indexes and buffered output. Arrays are charged on creation, insertion, list promotion, indexing and separation. At loop boundaries the evaluator reclaims unreachable storage after at least 2 MiB of growth. The next interval scales with the live heap and shrinks as the memory limit approaches. Temporary tracing tables, allocator overhead and unused buffer capacity mean that this estimate can differ from process RSS. A single iteration can still hit the limit before the next collection.
-- Parser frames, expression chains and nested blocks have a limit of 4,096. Parsing, evaluation, comparison and JSON traversal use loops. In release tests, 4,096 nested parentheses, unary operators, array literals and if blocks each ran successfully. Each failed with depth-limit at 4,097. JSON encoding has a separate depth limit of 512.
+- Parser frames, expression chains and nested blocks have a limit of 4,096. Parsing, evaluation, comparison and JSON traversal use loops. In release tests, 4,096 nested parentheses, unary operators, array literals and if blocks each ran successfully. Each failed with depth-limit at 4,097. JSON encoding accepts 512 nested containers. Decoding at PHP's default depth of 512 accepts 511 nested containers because the root takes one level. A render may suspend up to 4,096 callers for includes.
+- Source and instruction costs accumulate across all files. Range checks the endpoint distance and step, computes the element count without overflowing signed integers and checks the estimated array size before allocation. Array traversal, sorting comparisons and JSON tokens count toward the step limit. String expansion checks the remaining budget before writing each span.
 - The default is 20 million steps, counting dispatched instructions and additional work during traversal. A table render used 39,011 instructions on 2026-12-29. An empty infinite while loop stopped in about 60 ms on an Apple M4. A budget of 10 million steps initially interrupted the array growth fixture before its memory error. The higher limit leaves room for both tests and roughly 500 table renders worth of instructions.
 - String construction and array separation charge extra steps for each 128 bytes of work. This limits repeated copying even when the copied values die quickly.
 
@@ -107,23 +108,34 @@ bhb bench FILE --iterations N parses once, runs one untimed warmup like bench/re
 bhb run FILE holds the output back until the script ends.
 
 - Success: the body on standard output, nothing on standard error, exit status 0.
-- BHB error: nothing on standard output, exit status 1, and one line on standard error, PATH:LINE: CATEGORY: MESSAGE. PATH is relative to the application directory. The categories are the ones in tests.yaml. Example: index.bhb:1: undefined-variable: $nope is read before it is assigned
+- BHB error: nothing on standard output, exit status 1, and one line on standard error, PATH:LINE: CATEGORY: MESSAGE. PATH is relative to the application directory. The categories follow tests.yaml, with path-outside-application-directory added for the include boundary. Example: index.bhb:1: undefined-variable: $nope is read before it is assigned
 - Wrong usage, or a FILE that cannot be read: exit status 2 and a message on standard error starting with "bhb: ".
 - Any other exit status is a bug in BHB. A Blood trap exits with 101.
 
 ## Interpreter shape
 
+### Built-ins and includes
+
+- The parser resolves built-in names and checks arity, including in unreachable code. PHP-order functions rearrange the argument register indices after compiling the arguments in written order. The evaluator checks types, allowing silent weak scalar conversions and rejecting conversions that warn or lose information. String operations use bytes, ASCII case conversion and non-overlapping matches. Array operations construct new lists or ordered maps and share nested arrays until a write. Sorting uses an index vector and the evaluator's comparison rules.
+- JSON encoding supports the four specified flags combined with integer bitwise OR. json_parse and json_decode with a literal true use an explicit container stack, validate UTF-8 and Unicode escapes and build request arrays directly. Duplicate object keys keep their first position and last value. Integers outside the signed 64-bit range become floats. Invalid JSON stops the render with json-syntax.
+- The CLI takes the folder of the entry file as the application directory. The parser records each literal include site. A work list resolves these sites relative to their containing files and parses all dependencies before execution, even in unreachable branches. All files share the variable slots and literal pool. The upper 32 bits of each source location identify its file and the lower 32 bits hold its line number.
+- Include names must be relative UTF-8 paths to .bhb files, at most 4,096 bytes before and after normalization. Parent segments within the application are allowed. BHB walks the normalized path from an open application directory handle, refusing symbolic links at every step. It compares each directory's device and inode with those of data. The leaf must be a regular file. Blood requires the empty Ffi declaration and std.os.Libc provider for these standard directory handle operations. BHB declares no foreign functions.
+- A missing include is a file-not-found error for both include and require. A blocked path gives path-outside-application-directory or include-from-data-directory. Each distinct device and inode pair has one program entry and one diagnostic path, using the first spelling encountered. The once forms skip previously entered files, including the entry file. Ordinary recursive inclusion fails with depth-limit. The evaluator uses a stack of return positions and resets all inclusion state between renders. Include expressions, return values and exit arguments are refused during parsing.
+
+### Program and request state
+
 - The parser compiles directly to a flat register program. Expression frames handle precedence and delimiters. A separate stack keeps blocks open across template tags. Forward branches are resolved when the corresponding block or lazy expression closes. A final pass preloads literal registers, skips inert nodes and combines simple variable and index reads.
 - The evaluator borrows that immutable program. Each render starts with fresh variables, registers, string and array storage, step counter and output buffer. Each node names a source line and the next instruction. Branches can jump back into a loop or skip unevaluated operands. Output instructions distinguish raw echo, escaped echo and literal source spans.
 - A value is a small copyable enum. Strings and arrays use indices into request vectors. Those indices stay stable between collections. The Blood ownership checker cannot prove index validity, so the evaluator tests also run with collection forced on every loop back-edge.
-- Only a jump from a loop body or continue to its next iteration can trigger collection. Expressions have finished at these points. The collector resets temporary registers to their initial values and retains each active foreach source and cursor, identified by whether the destination lies in that loop. A jump inside a match expression cannot trigger collection.
+- Only a jump from a loop body or continue to its next iteration can trigger collection. Expressions have finished at these points. The collector resets temporary registers to their initial values and retains each active foreach source and cursor, identified by whether the destination lies in that loop. A jump inside a match expression cannot trigger collection. An include is a statement, so every suspended caller is also between expressions. The collector records each suspended include position by file and retains the foreach snapshots surrounding those positions. Re-entering an active file is forbidden.
+- A function call or an include as an operand could leave a temporary live in a suspended expression. Resetting the registers during a loop in that callee would lose the temporary. Before adding user functions, keep a separate register frame per activation and trace live caller registers, locals and arguments, or restrict collection to points where no such values exist.
 - The collector starts with variables and active foreach snapshots. An iterative work list visits each live array once, including its values and keys. Each old index maps to one new index, preserving aliases. String literals keep fixed indices. The collector moves live buffers and rewrites all reachable indices before resuming execution. The secure indexes own their key bytes and store positions within an array, so moving an array does not invalidate its lookup index.
 - A discarded string append into a variable creates an exclusive buffer. Later appends can grow it in place until a read can expose the value or another assignment replaces it. The compiler recognizes $s = $s . x when no intervening store can change $s. It also reuses the temporary result of a concatenation as the left operand of the next join.
 - Arrays start as a vector of values with implicit keys. A gap, unset or non-list key adds parallel keys in insertion order. Up to four positions use a bounded scan. Larger maps have a std.SecureMap index. One random SipKey per process seeds the indexes, variable lookup and literal interning. Removal releases the key and leaves a skipped slot. After removal, maps with at least 32 slots and more than half their slots vacant are rebuilt in order. The greatest integer key is remembered across removal, and an append past PHP_INT_MAX fails.
 - Copies share array storage until a write. Reading an array into a potentially escaping value marks it shared. Foreach retains its original snapshot and a cursor. Writing through a shared path shallow-copies each shared array along that path and marks its children shared. Other rows and strings stay in place. Direct key lookup and count can inspect a variable without marking its container shared.
 - Every string value carries a flag saying whether its text comes from the source code. String literals set it, and joining strings (., .=, interpolation) keeps it only when every part has it. Everything else clears it: input, files, database results, conversions from other types, array keys and results of built-in functions. PDO's prepare will refuse a string without the flag. The flag is invisible to scripts and does not affect comparison.
 - Parsing finishes before anything runs, so unsupported features anywhere in the program are refused before the first statement.
-- Output goes to one response buffer, which is sent only when the script ends normally or, in a later milestone, through exit. An error discards it. The CLI writes a diagnostic to standard error.
+- Output goes to one response buffer, which is sent only when the script ends normally or through exit. A bare return ends the current file, resuming the caller when there is one. An error discards the buffer. The CLI writes a diagnostic to standard error.
 - When exception handling is added, the evaluator will need two separate failure paths for BHB exceptions, which try can catch, and fatal errors (language errors and limit hits), which pass through every try and finally without running them.
 - Array keys follow PHP normalization: an integer-like string such as "1" becomes the integer 1, and integral floats and bools used as keys are converted. Null keys and fractional floats cause a type-error because PHP 8.6 reports a deprecation. String offsets are unsupported. Optional reads of a string with an integer or integer-like key give a type-error, while other string keys count as absent.
 - Built-in functions live in one table mapping each canonical name to its host implementation. Familiar PHP names are entries in the same table, marked as aliases of a canonical entry, or as separate entries when their argument order or comparison differs. Names that cannot exist (sort, ksort) map to an error that names the replacement.
@@ -165,7 +177,7 @@ bhb run FILE holds the output back until the script ends.
 
 ## JSON
 
-- Implement json_encode and json_parse in BHB's own code on top of BHB values, not through std.json's typed derive, because PHP's rules are specific:
+- json_parse uses the lexical and Unicode helpers in std.json. Both JSON functions work directly with BHB values. json_encode follows these PHP rules
   - an array with keys 0 to n-1 in order becomes a JSON array; anything else becomes an object;
   - "/" is escaped unless JSON_UNESCAPED_SLASHES is given;
   - non-ASCII characters are escaped as \u sequences unless JSON_UNESCAPED_UNICODE is given;
@@ -252,6 +264,17 @@ After adding collection and reusing exclusive string buffers, the same compariso
 
 Hello cold start over 50 runs stayed at 1.1 ± 0.0 ms and 1.8 MiB for both BHB builds. The earlier build ranged from 1.1 to 1.3 ms and the revised build from 1.1 to 1.2 ms. PHP with CLI opcache enabled averaged 40.0 ± 0.4 ms (39.2 to 41.0 ms, 27.2 MiB).
 
+### Milestone 2 measurements
+
+The same machine and commands produced identical 109,340-byte tables. Three interleaved runs of 300 renders each gave these times per render.
+
+- The previous BHB binary took 0.5049, 0.4616 and 0.4602 ms.
+- The second milestone took 0.4573, 0.4463 and 0.4453 ms.
+- PHP with JIT disabled took 0.533, 0.504 and 0.506 ms.
+- PHP with tracing JIT took 0.497, 0.475 and 0.487 ms.
+
+Hello cold start averaged 1.2 ms for both BHB builds over 50 runs after five warmups. Memory rose from 1.8 to 1.9 MiB. PHP averaged 41.1 ms. The release sampling profile for 1,500 table renders still put instruction dispatch and HTML escaping first. A numeric comparison can go straight to number comparison without preparing an array traversal.
+
 ## Testing
 
 - uv run tests/run.py checks a built BHB against the cases listed in tests/implemented.txt, and --all also tries the rest. The list only grows: a case goes in when it first passes.
@@ -277,6 +300,8 @@ Throwaway programs built with Blood v0.0.26 on an Apple M4 with macOS. Nothing h
 
 ### Interpreter
 
+- Revisit hard-linked files with the server. Two links to one file share the first path's directory for nested includes and the same once marker. PHP can treat them as separate paths. The current CLI assumes that the application directory and the identity of data remain stable for the duration of parsing.
+- Sorts use a stable comparison sort. PHP's loose comparison can be non-transitive for heterogeneous values, so different sorting algorithms can order those inputs differently. Keep testing numeric conversions at the limits of 64-bit integers.
 - Memory accounting estimates reserved storage. The collector currently runs only at loop back-edges. Check peak memory again as larger straight-line programs and additional built-ins become available. std.perf.heap_bytes() is cumulative and cannot measure the live set.
 - Float output uses 14 significant digits. JSON uses shortest round-trip digits with PHP exponent formatting. number_format currently accepts precision from -18 to 18, matching the fixed precision range available in Blood. More differential testing is needed at rounding boundaries.
 - Evaluation order can differ for expressions that both read and reassign a variable. For example, with $a initially 1, $a + ($a = 2) gives 3 in BHB and 4 on the current PHP CLI. Avoid depending on the order of those side effects.

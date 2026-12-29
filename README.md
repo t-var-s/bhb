@@ -20,11 +20,14 @@ This is an early experiment, not ready for real applications. It can now render 
 - Variables, arithmetic, concatenation, comparisons, logical operators, ternaries, null coalescing and interpolation of variables and array elements
 - Lists and ordered maps, nested reads and writes, append, unset, isset and empty
 - if, elseif, else, while, for, foreach by value, break, continue, alternative template syntax and match
-- array_count, html_escape, number_format and json_encode, plus the count and htmlspecialchars aliases
+- Byte string functions, HTML escaping, URL encoding, number formatting, array functions and JSON encoding and parsing, with the PHP aliases and argument orders listed in references/specifications.md
+- Literal include, require and their once variants, bare return and exit without an argument
 
 Run a template with build/bhb run FILE. To measure rendering with one parse and fresh request state each time, use build/bhb bench bench/table.bhb --iterations 300.
 
-User-defined functions, includes, exceptions, the remaining built-ins, files, SQLite and the local web server are still planned. Unsupported code is refused during parsing.
+The entry file’s folder is the application directory. Includes resolve relative to the file containing the statement. BHB parses every referenced .bhb file before rendering and rejects symlinks, paths outside the application and files in data.
+
+User-defined functions, exceptions, file and date functions, SQLite and the local web server are still planned. Unsupported code is refused during parsing.
 
 Blood is very young and changes constantly, so BHB keeps a small first-version scope and adds nothing beyond it until Blood becomes more predictable. Blood's memory-safety checks also have known holes, described in references/blood.md. Do not run templates you do not trust.
 

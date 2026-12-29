@@ -1,0 +1,100 @@
+namespace bhb
+
+priv fn trim_bounds(bytes: [u8], mask: [u8], fun: Builtin, line: u64) -> (u64, u64) fails { Error } {
+    let included: Vec<bool> = Vec.filled(256, false)
+    let i: u64 = 0
+    while i < mask.len() {
+        let c = mask[i]
+        if i + 3 < mask.len() && mask[i + 1] == '.' && mask[i + 2] == '.' && c <= mask[i + 3] {
+            for j in c.to_u64()..=mask[i + 3].to_u64() { included[j] = true }
+            i += 4
+        } else {
+            if c == '.' && i + 1 < mask.len() && mask[i + 1] == '.' { fail type_error(line, "invalid trim range") }
+            included[c.to_u64()] = true
+            i += 1
+        }
+    }
+    let start: u64 = 0
+    let end = bytes.len()
+    if !(fun is .TrimEnd) { while start < end && included[bytes[start].to_u64()] { start += 1 } }
+    if !(fun is .TrimStart) { while start < end && included[bytes[end - 1].to_u64()] { end -= 1 } }
+    (start, end)
+}
+
+priv fn split_by(mut st: State, text: u64, sep: u64, line: u64) -> Value fails { Error } {
+    let size = st.strings[text].len()
+    let width = st.strings[sep].len()
+    if width == 0 { fail type_error(line, "str_split_by requires a nonempty separator") }
+    let id = new_array(mut st, line)?
+    let start: u64 = 0
+    loop {
+        let end = std.bytes.find(st.strings[text], start, size, st.strings[sep])
+        let part = copy_text(mut st, text, start, end, line)?
+        let _ = put(mut st, id, .Missing, part, line)?
+        if end == size { break }
+        start = end + width
+    }
+    .Array(id)
+}
+
+priv fn replace_all(mut out: std.bytes.Bytes, text: [u8], search: [u8], replacement: [u8], used: u64, line: u64) fails { Error } {
+    let start: u64 = 0
+    while !search.is_empty() && start < text.len() {
+        let hit = std.bytes.find(text, start, text.len(), search)
+        if hit == text.len() { break }
+        check_memory(used + out.len() + (hit - start) + replacement.len(), line)?
+        out.push_bytes(text[start..hit])
+        out.push_bytes(replacement)
+        start = hit + search.len()
+    }
+    check_memory(used + out.len() + (text.len() - start), line)?
+    out.push_bytes(text[start..])
+}
+
+priv fn string_call(mut st: State, fun: Builtin, args: Vec<u64>, line: u64) -> Value fails { Error } {
+    let text = string_arg(mut st, st.regs[args[0]], line)?
+    let n = st.strings[text].len()
+    if fun is .Length { return .Numeric(.Integer(n.to_i64())) }
+    if fun is .Slice {
+        let (start, end) = slice_bounds(st, args, n, line)?
+        return copy_text(mut st, text, start, end, line)?
+    }
+    let other = if args.len() > 1 { string_arg(mut st, st.regs[args[1]], line)? } else { 0 }
+    let m = st.strings[other].len()
+    let out = std.bytes.Bytes.new()
+    match fun {
+        .Contains => return .Boolean(m == 0 || std.bytes.find(st.strings[text], 0, n, st.strings[other]) < n),
+        .Starts => return .Boolean(m <= n && std.bytes.cmp(st.strings[text].view_range(0, m), st.strings[other]) is .Equal),
+        .Ends => return .Boolean(m <= n && std.bytes.cmp(st.strings[text].view_range(n - m, n), st.strings[other]) is .Equal),
+        .Trim | .TrimStart | .TrimEnd => {
+            let mask: [u8] = if args.len() == 1 { b" \t\n\r\x0b\x00" } else { st.strings[other].view_of() }
+            let (start, end) = trim_bounds(st.strings[text], mask, fun, line)?
+            return copy_text(mut st, text, start, end, line)?
+        },
+        .Lower | .Upper => {
+            room(st, n, line)?
+            out.reserve(n)
+            for c in st.strings[text].view_of() {
+                out.push_byte(if fun is .Lower { std.text.ascii_lower(c) } else { std.text.ascii_upper(c) })
+            }
+        },
+        .Url => {
+            for c in st.strings[text].view_of() {
+                room(st, out.len() + 3, line)?
+                if digit(c) || c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c == '-' || c == '.' || c == '_' || c == '~' {
+                    out.push_byte(c)
+                } else {
+                    out.push_byte('%')
+                    out.push_hex(c.to_u64(), 2, .Upper)
+                }
+            }
+        },
+        .Replace | .PhpReplace => {
+            let replacement = string_arg(mut st, st.regs[args[2]], line)?
+            replace_all(mut out, st.strings[text], st.strings[other], st.strings[replacement], st.used + st.output.len(), line)?
+        },
+        .Split | .Explode => return split_by(mut st, text, other, line)?,
+        _ => fail type_error(line, "invalid string function"),
+    }
+    string_value(mut st, move out, false, line)?
+}

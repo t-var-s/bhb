@@ -1,0 +1,45 @@
+namespace bhb
+
+priv fn string_arg(mut st: State, v: Value, line: u64) -> u64 fails { Error } {
+    if v is .Text { id, .. } {
+        step(mut st, st.strings[id].len() / 128, line)?
+        return id
+    }
+    if v is .Null | .Array(_) { fail type_error(line, "expected a string") }
+    let b = std.bytes.Bytes.new()
+    append_text(mut b, st.strings, v, line)?
+    let id = st.strings.len()
+    let _ = string_value(mut st, move b, false, line)?
+    id
+}
+
+priv fn integer_arg(st: State, v: Value, line: u64) -> i64 fails { Error } {
+    if v is .Null { fail type_error(line, "expected an integer") }
+    exact_integer(numeric(st, v, line)?, line)?
+}
+
+priv fn boolean_arg(st: State, v: Value, line: u64) -> bool fails { Error } {
+    if v is .Null | .Array(_) { fail type_error(line, "expected a boolean") }
+    truth(st, v)
+}
+
+priv fn slice_bounds(st: State, args: Vec<u64>, size: u64, line: u64) -> (u64, u64) fails { Error } {
+    let n = size.to_i64()
+    let offset = integer_arg(st, st.regs[args[1]], line)?
+    let start = if offset < 0 { std.num.max(0, n + offset) } else { std.num.min(n, offset) }
+    if args.len() < 3 || st.regs[args[2]] is .Null { return (start.to_u64(), size) }
+    let length = integer_arg(st, st.regs[args[2]], line)?
+    let end = if length < 0 { std.num.max(start, n + length) } else { start + std.num.min(length, n - start) }
+    (start.to_u64(), end.to_u64())
+}
+
+priv fn room(st: State, extra: u64, line: u64) fails { Error } {
+    check_memory(st.used + st.output.len() + extra, line)?
+}
+
+priv fn copy_text(mut st: State, id: u64, start: u64, end: u64, line: u64) -> Value fails { Error } {
+    room(st, end - start + 48, line)?
+    let b = std.bytes.Bytes.with_capacity(end - start)
+    b.push_bytes(st.strings[id].view_range(start, end))
+    string_value(mut st, move b, false, line)?
+}

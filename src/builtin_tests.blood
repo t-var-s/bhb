@@ -1,0 +1,74 @@
+namespace bhb
+
+test "binary strings, masks, split, replace and PHP argument order" {
+    check_template(r#"<?php echo url_encode(str_upper("a\0\xff~ ")),trim("abcxyz","a..c"),str_slice('abcd',-9,-1);"#, "A%00%FF~%20xyzabc")?
+    check_template(r#"<?php echo implode('|',explode(':',':a::')),str_replace('aa','b','aaa'),str_replace_all('aaa','','b');"#, "|a||baaaa")?
+    check_template(r#"<?php echo strlen(123),substr(1234,'2'),str_ends_with(false,''),str_starts_with('a','');"#, "33411")?
+    check_error(r#"<?php echo trim('a','z..a');"#, "type-error")
+    check_error(r#"<?php echo str_split_by('a','');"#, "type-error")
+    check_error(r#"<?php echo strlen(null);"#, "type-error")
+}
+
+test "array projection, stable sorting, sharing and key preservation" {
+    check_template(r#"<?php $a=[8=>['a'=>2],3=>['a'=>1]];$b=array_slice($a,-8,-1,true);$b[8]['a']=9;echo json_encode([$b,array_column($a,'a')]);"#, r#"[{"8":{"a":9}},[2,1]]"#)?
+    check_template(r#"<?php echo json_encode(array_sorted([2,'1',1])),json_encode(array_keys([1,'1'],1,true)),json_encode(array_merge());"#, r#"["1",1,2][0][]"#)?
+    check_template(r#"<?php echo json_encode(array_merge(['a'=>1,3],['a'=>2,4])),array_join([null,true,7],':');"#, r#"{"a":2,"0":3,"1":4}:1:7"#)?
+    check_error(r#"<?php echo implode(',',[[1]]);"#, "type-error")
+}
+
+test "range checks size before allocation and retains endpoint types" {
+    check_template(r#"<?php echo json_encode([range('e','a',2),range('1','2',0.5),range(5,1,-2)]);"#, r#"[["e","c","a"],[1,1.5,2],[5,3,1]]"#)?
+    check_error(r#"<?php range(PHP_INT_MIN,PHP_INT_MAX);"#, "memory-limit")
+    check_error(r#"<?php range(0,1,1e-300);"#, "memory-limit")
+    check_error("<?php range(1,1,1e999);", "type-error")
+    check_error(r#"<?php range(2,1,PHP_INT_MIN);"#, "type-error")
+}
+
+test "JSON validates Unicode and preserves last duplicate and number types" {
+    check_template(r#"<?php echo json_encode(json_parse('{"x":1,"x":"\ud83d\udca9","n":9223372036854775808}'));"#, r#"{"x":"\ud83d\udca9","n":9.223372036854776e+18}"#)?
+    check_error(r#"<?php json_parse('"\ud800"');"#, "json-syntax")
+    check_error(r#"<?php json_parse("\"\xff\"");"#, "json-syntax")
+    check_error(r#"<?php json_decode('[0,]',true);"#, "json-syntax")
+    check_error(r#"<?php json_encode(1,null);"#, "type-error")
+    let open = ""
+    let close = ""
+    for _ in 0..511 {
+        open.push("[")
+        close.push("]")
+    }
+    check_template("<?php echo count(json_parse('$open$close'));", "1")?
+    check_error("<?php json_parse('[$open$close]');", "json-syntax")
+}
+
+test "statement boundaries, early exit and unsupported include expressions" {
+    check_template("a<?php exit(); ?>b", "a")?
+    check_template("a<?php exit", "a")?
+    check_template("a<?php return; ?>b", "a")?
+    check_error("<?php if(false)exit(1);", "unsupported-feature")
+    check_error(r#"<?php include 'a' . '.bhb';"#, "unsupported-feature")
+    check_error(r#"<?php $x=include 'a.bhb';"#, "unsupported-feature")
+    check_error("<?php return 1;", "unsupported-feature")
+}
+
+test "collection in a partial retains the suspended foreach and resets once per render" {
+    let source = r#"<?php $rows=[['v'=>'A' . 1],['v'=>'B' . 2]];foreach($rows as $row){$rows=[];include 'part.bhb';}require_once 'part.bhb';echo $seen;"#
+    let partial = r#"<?php for($i=0;$i<2;$i++){$junk='x' . $i;}echo $row['v'];$seen='ok';return; ?>bad"#
+    let seed: [u8; 16] = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]
+    let key = std.crypto.SipKey.from_bytes(seed)
+    let slots: std.SecureMap<str, u64> = std.SecureMap.with_key(key)
+    let tree = start_program(source, key, mut slots)?
+    let target = tree.nodes.len()
+    parse_unit(mut tree, mut slots, partial, 1, source.len())?
+    tree.file_count = 2
+    for site in tree.includes {
+        let .Include { once, .. } = tree.nodes[site].op else { fail syntax(1, "invalid include") }
+        tree.nodes[site].op = .Include { file: 1, once }
+        tree.nodes[site].target = target
+    }
+    prepare(mut tree)
+    source.push(partial)
+    for _ in 0..2 {
+        let state = run_program(source, tree, 0)?
+        assert std.bytes.cmp(state.output, "A1B2ok") is .Equal
+    }
+}

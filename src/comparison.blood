@@ -57,17 +57,21 @@ priv fn scalar_order(st: State, a: Value, b: Value, strict: bool, line: u64) -> 
         return n
     }
     if a is .Text { id: x, .. } && b is .Text { id: y, .. } { return byte_order(st.strings[x], st.strings[y]) }
-    let left = std.bytes.Bytes.new()
-    let right = std.bytes.Bytes.new()
-    append_text(mut left, st.strings, a, line)?
-    append_text(mut right, st.strings, b, line)?
-    byte_order(left, right)
+    let number = std.bytes.Bytes.new()
+    if a is .Text { id, .. } {
+        append_text(mut number, st.strings, b, line)?
+        return byte_order(st.strings[id], number)
+    }
+    let .Text { id, .. } = b else { fail type_error(line, "invalid comparison") }
+    append_text(mut number, st.strings, a, line)?
+    byte_order(number, st.strings[id])
 }
 
 @derive(Copy)
 priv struct Pair { a: u64, b: u64, next: u64 = 0, other: u64 = 0 }
 
 priv fn order(mut st: State, left: Value, right: Value, strict: bool, line: u64) -> i64 fails { Error } {
+    if !strict && left is .Numeric(x) && right is .Numeric(y) { return number_order(x, y) }
     let a = left
     let b = right
     let stack: Vec<Pair> = []
@@ -78,6 +82,8 @@ priv fn order(mut st: State, left: Value, right: Value, strict: bool, line: u64)
             check_depth(stack.len() + 1, line)?
             stack.push(Pair { a: x, b: y })
         } else {
+            if a is .Text { id, .. } { step(mut st, st.strings[id].len() / 128, line)? }
+            if b is .Text { id, .. } { step(mut st, st.strings[id].len() / 128, line)? }
             let diff = scalar_order(st, a, b, strict, line)?
             if diff != 0 { return diff }
         }

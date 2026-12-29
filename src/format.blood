@@ -1,12 +1,5 @@
 namespace bhb
 
-priv fn separator(st: State, args: Vec<u64>, index: u64, fallback: str, line: u64) -> std.bytes.Bytes fails { Error } {
-    let b = std.bytes.Bytes.new()
-    if args.len() <= index || st.regs[args[index]] is .Null { b.push_str(fallback) }
-    else { append_text(mut b, st.strings, st.regs[args[index]], line)? }
-    b
-}
-
 priv fn integer_digits(i: i64, decimals: i64) -> str {
     let magnitude = if i < 0 { (-(i + 1)).to_u64() + 1 } else { i.to_u64() }
     let digits = ""
@@ -23,9 +16,12 @@ priv fn integer_digits(i: i64, decimals: i64) -> str {
     digits
 }
 
-priv fn format_number(st: State, args: Vec<u64>, mut out: std.bytes.Bytes, line: u64) fails { Error } {
+priv fn format_number(mut st: State, args: Vec<u64>, mut out: std.bytes.Bytes, line: u64) fails { Error } {
     if st.regs[args[0]] is .Null || args.len() > 1 && st.regs[args[1]] is .Null {
         fail type_error(line, "number_format requires non-null numeric arguments")
+    }
+    if args.len() > 2 && st.regs[args[2]] is .Array(_) || args.len() > 3 && st.regs[args[3]] is .Array(_) {
+        fail type_error(line, "number_format requires string or null separators")
     }
     let number = numeric(st, st.regs[args[0]], line)?
     let x = as_float(number)
@@ -69,9 +65,11 @@ priv fn format_number(st: State, args: Vec<u64>, mut out: std.bytes.Bytes, line:
         out.push_bytes(bytes[point..])
         return
     }
-    let dot = separator(st, args, 2, ".", line)?
-    let group = separator(st, args, 3, ",", line)?
-    check_memory(st.used + st.output.len() + dot.len() + group.len() * (point / 3), line)?
+    let decimal = if st.regs[args[2]] is .Null { NONE } else { string_arg(mut st, st.regs[args[2]], line)? }
+    let thousands = if args.len() < 4 || st.regs[args[3]] is .Null { NONE } else { string_arg(mut st, st.regs[args[3]], line)? }
+    let dot: [u8] = if decimal == NONE { b"." } else { st.strings[decimal].view_of() }
+    let group: [u8] = if thousands == NONE { b"," } else { st.strings[thousands].view_of() }
+    room(st, fixed.len() + (if places > 0 { dot.len() } else { 0 }) + group.len() * ((std.num.max(point, 1) - 1) / 3), line)?
     for i in 0..point {
         if i > 0 && (point - i) % 3 == 0 { out.push_bytes(group) }
         out.push_byte(bytes[i])

@@ -1,0 +1,144 @@
+namespace bhb
+
+priv fn array_id(v: Value, fun: Builtin, line: u64) -> u64 fails { Error } {
+    let .Array(id) = v else { fail type_error(line, "${canonical(fun)} expects an array") }
+    id
+}
+
+priv fn derived(mut st: State, v: Value) -> Value {
+    if v is .Text { id, .. } { return .Text { id, source: false } }
+    share(mut st, v)
+}
+
+priv fn copy_entry(mut st: State, out: u64, key: Value, value: Value, line: u64) fails { Error } {
+    let v = derived(mut st, value)
+    let _ = put(mut st, out, key, v, line)?
+}
+
+priv fn merge_arrays(mut st: State, args: Vec<u64>, line: u64) -> Value fails { Error } {
+    let out = new_array(mut st, line)?
+    for arg in args {
+        let id = array_id(st.regs[arg], .Merge, line)?
+        step(mut st, 1 + st.arrays[id].values.len(), line)?
+        for i in 0..st.arrays[id].values.len() {
+            let v = st.arrays[id].values[i]
+            if v is .Missing { continue }
+            let key = key_at(st.arrays[id], i)
+            copy_entry(mut st, out, if key is .Text { .. } { key } else { .Missing }, v, line)?
+        }
+    }
+    .Array(out)
+}
+
+priv fn project(mut st: State, id: u64, fun: Builtin, args: Vec<u64>, line: u64) -> Value fails { Error } {
+    let out = new_array(mut st, line)?
+    let count = st.arrays[id].count
+    let (start, end) = if fun is .Subarray { slice_bounds(st, args, count, line)? } else { (0u64, count) }
+    let preserve = fun is .Subarray && args.len() > 3 && boolean_arg(st, st.regs[args[3]], line)?
+    let strict = fun is .Keys && args.len() > 2 && boolean_arg(st, st.regs[args[2]], line)?
+    let pos: u64 = 0
+    for i in 0..st.arrays[id].values.len() {
+        let v = st.arrays[id].values[i]
+        if v is .Missing { continue }
+        if pos >= end { break }
+        pos += 1
+        if pos <= start { continue }
+        let key = key_at(st.arrays[id], i)
+        if fun is .Keys {
+            if args.len() > 1 && order(mut st, v, st.regs[args[1]], strict, line)? != 0 { continue }
+            copy_entry(mut st, out, .Missing, key, line)?
+        } else {
+            let keep = preserve || fun is .Subarray && key is .Text { .. }
+            copy_entry(mut st, out, if keep { key } else { .Missing }, v, line)?
+        }
+    }
+    .Array(out)
+}
+
+priv fn field(st: State, row: Value, key: Value) -> Value {
+    if key is .Missing { return row }
+    let .Array(id) = row else { return .Missing }
+    let i = position(st, id, key)
+    if i == NONE { .Missing } else { st.arrays[id].values[i] }
+}
+
+priv fn column(mut st: State, id: u64, args: Vec<u64>, line: u64) -> Value fails { Error } {
+    let name = st.regs[args[1]]
+    let index = if args.len() > 2 { st.regs[args[2]] } else { Value.Null }
+    let key = if name is .Null { Value.Missing } else { normalize(st, name, line)? }
+    let by = if index is .Null { Value.Missing } else { normalize(st, index, line)? }
+    let out = new_array(mut st, line)?
+    for i in 0..st.arrays[id].values.len() {
+        let row = st.arrays[id].values[i]
+        let v = field(st, row, key)
+        if v is .Missing { continue }
+        let k = if by is .Missing { Value.Missing } else { field(st, row, by) }
+        let dest = normalize(st, k, line)?
+        copy_entry(mut st, out, dest, v, line)?
+    }
+    .Array(out)
+}
+
+priv fn join_array(mut st: State, id: u64, glue: Value, line: u64) -> Value fails { Error } {
+    let sep = string_arg(mut st, glue, line)?
+    let out = std.bytes.Bytes.new()
+    let first = true
+    for v in st.arrays[id].values {
+        if v is .Missing { continue }
+        if v is .Array(_) { fail type_error(line, "array_join cannot convert nested arrays to strings") }
+        room(st, out.len() + joined_size(st, v) + (if first { 0 } else { st.strings[sep].len() }), line)?
+        if !first { out.push_bytes(st.strings[sep]) }
+        append_text(mut out, st.strings, v, line)?
+        first = false
+    }
+    string_value(mut st, move out, false, line)?
+}
+
+priv fn sorted_array(mut st: State, id: u64, keys: bool, line: u64) -> Value fails { Error } {
+    let count = st.arrays[id].count
+    room(st, 96 * count + 512, line)?
+    charge(mut st, count * 8, line)?
+    let indices: Vec<u64> = Vec.with_capacity(count)
+    for i in 0..st.arrays[id].values.len() {
+        if !(st.arrays[id].values[i] is .Missing) { indices.push(i) }
+    }
+    indices.sort_by { i, j =>
+        let a = if keys { key_at(st.arrays[id], i) } else { st.arrays[id].values[i] }
+        let b = if keys { key_at(st.arrays[id], j) } else { st.arrays[id].values[j] }
+        step(mut st, 1, line)?
+        let diff = order(mut st, a, b, false, line)?
+        if diff < 0 { .Less } else if diff > 0 { .Greater } else { .Equal }
+    }?
+    let out = new_array(mut st, line)?
+    for i in indices {
+        let key = if keys { key_at(st.arrays[id], i) } else { Value.Missing }
+        copy_entry(mut st, out, key, st.arrays[id].values[i], line)?
+    }
+    st.used -= count * 8
+    .Array(out)
+}
+
+priv fn array_call(mut st: State, fun: Builtin, args: Vec<u64>, line: u64) -> Value fails { Error } {
+    if fun is .Range { return make_range(mut st, args, line)? }
+    let id = array_id(st.regs[args[0]], fun, line)?
+    if fun is .HasKey | .KeyExists {
+        let key = normalize(st, st.regs[args[1]], line)?
+        return .Boolean(position(st, id, key) != NONE)
+    }
+    step(mut st, st.arrays[id].values.len(), line)?
+    match fun {
+        .Keys | .Values | .Subarray => project(mut st, id, fun, args, line)?,
+        .Column => column(mut st, id, args, line)?,
+        .Join | .Implode => join_array(mut st, id, st.regs[args[1]], line)?,
+        .Sort | .SortKeys => sorted_array(mut st, id, fun is .SortKeys, line)?,
+        .HasValue | .InArray => {
+            let target = st.regs[args[1]]
+            for i in 0..st.arrays[id].values.len() {
+                let v = st.arrays[id].values[i]
+                if !(v is .Missing) && order(mut st, v, target, fun is .HasValue, line)? == 0 { return .Boolean(true) }
+            }
+            .Boolean(false)
+        },
+        _ => fail type_error(line, "invalid array function"),
+    }
+}

@@ -3,4 +3,5 @@ Package {
     entry: "bhb.main"
     src: "src"
     caps: [.Env, .Fs, .Stdio, .Random]
+    ffi: Ffi {}
 }

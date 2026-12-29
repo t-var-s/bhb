@@ -41,8 +41,12 @@ priv fn collect(mut st: State, tree: Program, pc: u64, interval: u64, line: u64)
     }
     for i in 0..st.vars.len() { st.vars[i] = relocate(mut trace, st.vars[i]) }
     let regs = tree.initial.clone()
+    let suspended = Vec.filled(tree.file_count, NONE)
+    for caller in st.callers { suspended[tree.nodes[caller.site].line >> 32] = caller.site }
     for i in tree.iterators {
-        if i <= pc && pc < tree.nodes[i].target {
+        let end = tree.nodes[i].target
+        let site = if suspended.is_empty() { NONE } else { suspended[tree.nodes[i].line >> 32] }
+        if i <= pc && pc < end || i <= site && site < end {
             if tree.nodes[i].op is .Iterate { source, .. } {
                 regs[source] = relocate(mut trace, st.regs[source])
                 regs[i - 1] = st.regs[i - 1]

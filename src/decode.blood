@@ -1,0 +1,93 @@
+namespace bhb
+
+@derive(Copy)
+priv struct Container { id: u64, object: bool, first: bool = true }
+
+priv fn bad_json(line: u64) -> Error {
+    Error { line, category: "json-syntax", message: "invalid JSON input" }
+}
+
+priv fn decoded_string(mut st: State, bytes: [u8], mut at: u64, line: u64) -> Value fails { Error } {
+    let .Some(span) = std.json.scan_string_span(bytes, at, .Reject) else { fail bad_json(line) }
+    let end = span.end - 1
+    let start = at + 1
+    room(st, end - start + 48, line)?
+    let out = std.bytes.Bytes.with_capacity(end - start)
+    let i = start
+    while i < end {
+        let stop = std.bytes.find_byte(bytes, i, end, '\\')
+        out.push_bytes(bytes[i..stop])
+        if stop == end { break }
+        let .Some(escaped) = std.json.decode_escape_at(bytes, stop, .Reject) else { fail bad_json(line) }
+        let _ = out.push_scalar(escaped.cp)
+        i = escaped.next
+    }
+    at = span.end
+    string_value(mut st, move out, false, line)?
+}
+
+priv fn decode_bytes(mut st: State, bytes: [u8], line: u64) -> Value fails { Error } {
+    let stack: Vec<Container> = []
+    let root = Value.Missing
+    let at: u64 = 0
+    loop {
+        step(mut st, 1, line)?
+        at = std.json.skip_ws(bytes, at)
+        if stack.is_empty() && !(root is .Missing) {
+            if at != bytes.len() { fail bad_json(line) }
+            return root
+        }
+        let key = Value.Missing
+        if !stack.is_empty() {
+            let top = stack.len() - 1
+            let parent = stack[top]
+            let close: u8 = if parent.object { '}' } else { ']' }
+            if at < bytes.len() && bytes[at] == close {
+                at += 1
+                stack.truncate(top)
+                continue
+            }
+            if !parent.first {
+                if at >= bytes.len() || bytes[at] != ',' { fail bad_json(line) }
+                at = std.json.skip_ws(bytes, at + 1)
+            }
+            stack[top].first = false
+            if parent.object {
+                let name = decoded_string(mut st, bytes, mut at, line)?
+                key = normalize(st, name, line)?
+                at = std.json.skip_ws(bytes, at)
+                if at >= bytes.len() || bytes[at] != ':' { fail bad_json(line) }
+                at = std.json.skip_ws(bytes, at + 1)
+            }
+        }
+        if at >= bytes.len() { fail bad_json(line) }
+        let start = at
+        let v: Value = if bytes[at] == '"' {
+            decoded_string(mut st, bytes, mut at, line)?
+        } else {
+            match std.json.lex(bytes, mut at) {
+                .True => .Boolean(true), .False => .Boolean(false), .Null => .Null,
+                .Number => {
+                    let .Some(n) = decimal(bytes[start..at]) else { fail bad_json(line) }
+                    .Numeric(n)
+                },
+                .Open | .OpenList => {
+                    if stack.len() >= 511 { fail Error { line, category: "json-syntax", message: "maximum JSON depth exceeded" } }
+                    .Array(new_array(mut st, line)?)
+                },
+                _ => fail bad_json(line),
+            }
+        }
+        if stack.is_empty() { root = v }
+        else { let _ = put(mut st, stack[stack.len() - 1].id, key, v, line)? }
+        if v is .Array(id) { stack.push(Container { id, object: bytes[start] == '{' }) }
+    }
+}
+
+priv fn decode_json(mut st: State, first: Value, line: u64) -> Value fails { Error } {
+    let id = string_arg(mut st, first, line)?
+    let input = std.mem.replace(mut st.strings[id], std.bytes.Bytes.new())
+    let result = decode_bytes(mut st, input, line)?
+    st.strings[id] = move input
+    result
+}

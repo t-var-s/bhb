@@ -2,15 +2,6 @@ namespace bhb
 
 priv fn planned_function(name: str) -> bool {
     match name {
-        "str_length" | "strlen" | "str_slice" | "substr" | "str_contains" | "str_starts_with" |
-        "str_ends_with" | "str_lower" | "str_upper" | "strtolower" | "strtoupper" |
-        "str_trim" | "str_trim_start" | "str_trim_end" | "trim" | "ltrim" | "rtrim" |
-        "str_replace_all" | "str_replace" | "str_split_by" | "explode" |
-        "url_encode" | "rawurlencode" |
-        "array_keys" | "array_values" | "array_merge" |
-        "array_slice" | "array_column" | "range" | "array_contains" | "in_array" |
-        "array_has_key" | "array_key_exists" | "array_join" | "implode" | "array_sorted" |
-        "array_sorted_by_key" | "json_parse" | "json_decode" |
         "file_get_contents" | "file_put_contents" | "file_exists" | "file_delete" | "unlink" |
         "time" | "date" | "header" | "http_response_code" | "request_body" => true,
         _ => false,
@@ -29,13 +20,14 @@ priv fn name_error(s: Scanner, line: u64, name: str, word: str) -> Error {
     let call = peek(s, 0) == '('
     match word {
         "include" | "include_once" | "require" | "require_once" => {
-            unsupported(line, name, peek(s, 0) == '"' || peek(s, 0) == '\'' || call)
+            unsupported(line, "include expressions, use a literal include statement", false)
         },
         "if" | "else" | "elseif" | "endif" | "while" | "endwhile" | "for" | "endfor" |
         "foreach" | "endforeach" | "break" | "continue" | "match" | "isset" | "unset" |
         "empty" | "and" | "or" | "xor" => syntax(line, "unexpected $name"),
-        "return" | "print" |
-        "try" | "catch" | "finally" | "throw" | "array" | "exit" | "die" | "new" => unsupported(line, name, true),
+        "exit" | "return" => unsupported(line, "exit or return in expressions", false),
+        "print" |
+        "try" | "catch" | "finally" | "throw" | "array" | "die" | "new" => unsupported(line, name, true),
         "function" => unsupported(line, if call { "closures" } else { "declaring functions" }, !call && peek(s, 0) != '&'),
         "class" | "interface" | "trait" | "enum" | "abstract" | "final" | "readonly" |
         "clone" | "instanceof" | "extends" | "implements" | "public" | "protected" | "private" |
@@ -50,6 +42,7 @@ priv fn name_error(s: Scanner, line: u64, name: str, word: str) -> Error {
             if !call { return syntax(line, "unknown constant $display") }
             let message = match word {
                 "sort" => "sort uses references, use array_sorted instead",
+                "nl2br" => "use str_replace_all with html_escape instead",
                 "urlencode" => "use url_encode instead",
                 "ksort" => "ksort uses references, use array_sorted_by_key instead",
                 _ if planned_function(word) => "$name is not implemented yet",

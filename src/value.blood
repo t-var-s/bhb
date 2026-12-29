@@ -85,7 +85,7 @@ priv fn exact_integer(n: Number, line: u64) -> i64 fails { Error } {
             if x >= -9223372036854775808.0 && x < 9223372036854775808.0 && x.to_i64().to_f64() == x {
                 return x.to_i64()
             }
-            fail type_error(line, "modulo requires whole numbers within the integer range")
+            fail type_error(line, "expected a whole number within the integer range")
         },
     }
 }

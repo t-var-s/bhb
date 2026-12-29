@@ -7,9 +7,7 @@ priv fn report(message: str, status: u8) -> u8 needs { std.sys.Stdio } {
     status
 }
 
-priv fn read_source(path: str) -> std.bytes.Bytes needs { std.sys.Fs } fails { Error, std.sys.IoError } {
-    let fd = std.sys.Fs.open(path, .ReadNonBlock)?
-    defer std.sys.Fs.close_quiet(move fd)
+priv fn read_source(fd: std.os.Fd) -> std.bytes.Bytes needs { std.sys.Fs } fails { Error, std.sys.IoError } {
     std.sys.Fs.read_regular_bounded_fd(fd, MEMORY_LIMIT) catch {
         e => {
             let stat = std.sys.Fs.stat_fd(fd)?
@@ -19,7 +17,7 @@ priv fn read_source(path: str) -> std.bytes.Bytes needs { std.sys.Fs } fails { E
     }
 }
 
-priv fn command() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Random } {
+priv fn command() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Random, std.os.Libc } {
     let args = std.os.args()
     let bench = args.len() == 4 && args[0] == "bench" && args[2] == "--iterations"
     let iterations: u64 = if bench { std.num.parse_u64(args[3]) ?? 0 } else { 1 }
@@ -29,9 +27,17 @@ priv fn command() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.
     let seed = std.crypto.SipKey.random() catch { std.os.Errno { .. } => return report("bhb: no random seed", 2) }
     let path = args[1]
     let name = (std.path.file_name(path) ?? "input").replace("\n", "\\n").replace("\r", "\\r").replace(":", "\\x3a")
+    let names: Vec<str> = [std.path.file_name(path) ?? "input"]
     let output = try {
-        let source = read_source(path)?
-        let tree = parse(source, seed)?
+        let fd = std.sys.Fs.open(path, .ReadNonBlock)?
+        defer std.sys.Fs.close_quiet(move fd)
+        let source = read_source(fd)?
+        let slots: std.SecureMap<str, u64> = std.SecureMap.with_key(seed)
+        let tree = start_program(source, seed, mut slots)?
+        if !tree.includes.is_empty() {
+            load_includes(mut tree, mut slots, mut source, mut names, fd, path)?
+        }
+        prepare(mut tree)
         if bench {
             let bytes = render(source, tree)?.len()
             let start = std.perf.now_ns()
@@ -43,7 +49,12 @@ priv fn command() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.
         } else { render(source, tree)? }
     } catch {
         std.sys.IoError { .. } => return report("bhb: cannot read $name", 2),
-        Error { line, category, message } => return report("$name:$line: $category: $message", 1)
+        std.os.Errno { .. } => return report("$name:1: file-not-found: cannot access application directory", 1),
+        Error { line, category, message } => {
+            let file = names[line >> 32].replace("\n", "\\n").replace("\r", "\\r").replace(":", "\\x3a")
+            let row = line & 0xffffffff
+            return report("$file:$row: $category: $message", 1)
+        }
     }
     std.sys.Stdio.write_out_no_sigpipe(output) catch {
         std.sys.IoError { .. } => return report("bhb: cannot write standard output", 2)

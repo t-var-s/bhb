@@ -2,7 +2,11 @@ namespace bhb
 
 priv fn compile_test(source: [u8]) -> Program fails { Error } {
     let seed: [u8; 16] = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]
-    parse(source, std.crypto.SipKey.from_bytes(seed))?
+    let key = std.crypto.SipKey.from_bytes(seed)
+    let slots: std.SecureMap<str, u64> = std.SecureMap.with_key(key)
+    let tree = start_program(source, key, mut slots)?
+    prepare(mut tree)
+    tree
 }
 
 priv fn check_template(source: [u8], expected: str) fails { Error } {

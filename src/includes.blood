@@ -1,0 +1,110 @@
+namespace bhb
+
+priv fn forbidden_path(line: u64) -> Error {
+    Error { line, category: "path-outside-application-directory", message: "include requires a relative path inside the application without symbolic links" }
+}
+
+priv fn missing_include(line: u64, name: str) -> Error {
+    let display = display_name(name).replace("\n", "\\n").replace("\r", "\\r")
+    Error { line, category: "file-not-found", message: "cannot read include $display" }
+}
+
+priv fn include_name(parent: str, literal: std.bytes.Bytes, line: u64) -> str fails { Error } {
+    if literal.len() > 4096 { fail forbidden_path(line) }
+    let path = literal.to_str() catch { std.Malformed { .. } => fail forbidden_path(line) }
+    if path.is_empty() || path.starts_with("/") || path.contains("\x00") || path.contains("://") || path.ends_with("/") {
+        fail forbidden_path(line)
+    }
+    let folder = std.path.parent(parent) ?? ""
+    let name = std.path.normalize(std.path.join(folder, path))
+    if name.len() > 4096 || name == ".." || name.starts_with("../") || name.starts_with("/") { fail forbidden_path(line) }
+    if !std.text.ascii_lower_str(name).ends_with(".bhb") { fail unsupported(line, "including files other than .bhb", false) }
+    name
+}
+
+priv fn identity(stat: std.sys.Stat, line: u64) -> str fails { Error } {
+    if stat.file_id().is_none() { fail forbidden_path(line) }
+    "${stat.dev}:${stat.inode}"
+}
+
+priv fn check_parent(dir: std.os.DirFd, data: Option<std.sys.FileId>, line: u64)
+    needs { std.os.Libc } fails { Error, std.os.Errno } {
+    if data is .Some(blocked) {
+        let stat = std.sys.stat_meta(dir.borrow().fstat()?)
+        let .Some(id) = stat.file_id() else { fail forbidden_path(line) }
+        if id == blocked {
+            fail Error { line, category: "include-from-data-directory", message: "cannot include files from the data directory" }
+        }
+    }
+}
+
+priv fn open_include(root: std.os.DirFd, name: str, data: Option<std.sys.FileId>, line: u64) -> std.os.Fd
+    needs { std.os.Libc } fails { Error, std.os.Errno } {
+    let parts = name.split("/")
+    if parts.is_empty() { fail forbidden_path(line) }
+    let dir = root.open_dir_at_nofollow(".")?
+    defer std.os.DirFd.close_quiet(move dir)
+    check_parent(dir, data, line)?
+    for i in 0..(parts.len() - 1) {
+        if parts[i] == ".." || parts[i].is_empty() { fail forbidden_path(line) }
+        let next = dir.open_dir_at_nofollow(parts[i])?
+        std.os.DirFd.close_quiet(move dir)
+        dir = move next
+        check_parent(dir, data, line)?
+    }
+    let leaf = parts[parts.len() - 1]
+    dir.open_at_bytes(leaf, std.os.O_RDONLY | std.os.O_NONBLOCK | std.os.o_nofollow(), 0)?
+}
+
+priv fn load_includes(mut tree: Program, mut slots: std.SecureMap<str, u64>, mut source: std.bytes.Bytes,
+    mut names: Vec<str>, entry: std.os.Fd, path: str)
+    needs { std.sys.Fs, std.os.Libc } fails { Error, std.sys.IoError, std.os.Errno } {
+    let parent = std.path.parent(path) ?? "."
+    let root = std.os.DirFd.open_dir(if parent.is_empty() { "." } else { parent })?
+    defer std.os.DirFd.close_quiet(move root)
+    let data: Option<std.sys.FileId> = try {
+        let stat = std.sys.stat_meta(root.fstatat("data", 0)?)
+        if stat.file_id().is_none() { fail forbidden_path(1) }
+        stat.file_id()
+    } catch { std.os.Errno { code } if code == std.os.ENOENT => .None, _ => ? }
+    let files: std.SecureMap<str, u64> = std.SecureMap.with_key(tree.seed)
+    files.insert(identity(std.sys.Fs.stat_fd(entry)?, 1)?, 0)
+    let entries: Vec<u64> = [0]
+    let i: u64 = 0
+    while i < tree.includes.len() {
+        let site = tree.includes[i]
+        i += 1
+        let line = tree.nodes[site].line
+        let .Include { file: literal, once } = tree.nodes[site].op else { fail syntax(line, "invalid include") }
+        let name = include_name(names[line >> 32], tree.literals[literal], line)?
+        let fd = open_include(root, name, data, line) catch {
+            std.os.Errno { code } => {
+                if code == std.os.ENOENT { fail missing_include(line, name) }
+                fail forbidden_path(line)
+            },
+            _ => ?,
+        }
+        defer std.sys.Fs.close_quiet(move fd)
+        let stat = std.sys.Fs.stat_fd(fd) catch { std.sys.IoError { .. } => fail missing_include(line, name) }
+        if !(stat.kind is .File) { fail missing_include(line, name) }
+        let key = identity(stat, line)?
+        let file = files.get_cloned(key) ?? names.len()
+        if file == names.len() {
+            tree.bytes += name.len() + 512
+            check_memory(tree.bytes, line)?
+            if stat.len > MEMORY_LIMIT - tree.bytes { check_memory(MEMORY_LIMIT + 1, line)? }
+            let bytes = std.sys.Fs.read_regular_bounded_fd(fd, MEMORY_LIMIT - tree.bytes) catch {
+                std.sys.IoError { .. } => fail missing_include(line, name)
+            }
+            files.insert(move key, file)
+            names.push(move name)
+            entries.push(tree.nodes.len())
+            tree.bytes += bytes.len()
+            parse_unit(mut tree, mut slots, bytes, file, source.len())?
+            source.push_bytes(bytes)
+        }
+        tree.nodes[site].op = .Include { file, once }
+        tree.nodes[site].target = entries[file]
+    }
+    tree.file_count = names.len()
+}

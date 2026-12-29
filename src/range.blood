@@ -1,0 +1,67 @@
+namespace bhb
+
+priv fn range_size(mut st: State, last: u64, chars: bool, line: u64) -> u64 fails { Error } {
+    if last >= MEMORY_LIMIT { check_memory(MEMORY_LIMIT + 1, line)? }
+    let size = last + 1
+    room(st, size * (if chars { 128 } else { 64 }) + 512, line)?
+    step(mut st, size, line)?
+    size
+}
+
+priv fn integer_range(mut st: State, a: i64, b: i64, stride: i64, chars: bool, line: u64) -> Value fails { Error } {
+    let down = a > b
+    if stride == std.i64.MIN || stride == 0 || a < b && stride < 0 { fail type_error(line, "invalid range step") }
+    let width = if stride < 0 { 0u64.wrapping_sub(stride.to_u64()) } else { stride.to_u64() }
+    let distance = if down { a.to_u64().wrapping_sub(b.to_u64()) } else { b.to_u64().wrapping_sub(a.to_u64()) }
+    if width > distance && distance != 0 { fail type_error(line, "range step exceeds span") }
+    let n = range_size(mut st, distance / width, chars, line)?
+    let out = new_array(mut st, line)?
+    let x = a.to_u64()
+    for _ in 0..n {
+        let v = if chars {
+            let byte = std.bytes.Bytes.new()
+            byte.push_byte(x.to_u8())
+            string_value(mut st, move byte, false, line)?
+        } else { Value.Numeric(.Integer(x.to_i64())) }
+        let _ = put(mut st, out, .Missing, v, line)?
+        x = if down { x.wrapping_sub(width) } else { x.wrapping_add(width) }
+    }
+    .Array(out)
+}
+
+priv fn make_range(mut st: State, args: Vec<u64>, line: u64) -> Value fails { Error } {
+    let start = st.regs[args[0]]
+    let end = st.regs[args[1]]
+    let by = if args.len() > 2 { st.regs[args[2]] } else { Value.Numeric(.Integer(1)) }
+    if start is .Null || end is .Null || by is .Null { fail type_error(line, "range requires non-null arguments") }
+    let stride = numeric(st, by, line)?
+    if start is .Text { id: i, .. } && end is .Text { id: j, .. } && st.strings[i].len() == 1 && st.strings[j].len() == 1 && (try exact_integer(stride, line)) is .Ok(width) {
+        return integer_range(mut st, st.strings[i].byte(0).to_i64(), st.strings[j].byte(0).to_i64(), width, true, line)?
+    }
+    let left = numeric(st, start, line)?
+    let right = numeric(st, end, line)?
+    if left is .Integer(x) && right is .Integer(y) && (try exact_integer(stride, line)) is .Ok(z) {
+        return integer_range(mut st, x, y, z, false, line)?
+    }
+    let a = as_float(left)
+    let b = as_float(right)
+    let delta = as_float(stride)
+    if (a.to_bits() >> 52) & 2047 == 2047 || (b.to_bits() >> 52) & 2047 == 2047 ||
+        (delta.to_bits() >> 52) & 2047 == 2047 || stride is .Integer(i) && i == std.i64.MIN {
+        fail type_error(line, "invalid range step or endpoints")
+    }
+    let width = if delta < 0.0 { -delta } else { delta }
+    let span = if a > b { a - b } else { b - a }
+    if width == 0.0 || a < b && delta < 0.0 || span != 0.0 && width > span {
+        fail type_error(line, "invalid range step or endpoints")
+    }
+    let last = span / width
+    if last >= MEMORY_LIMIT.to_f64() { check_memory(MEMORY_LIMIT + 1, line)? }
+    let n = range_size(mut st, last.to_u64(), false, line)?
+    let out = new_array(mut st, line)?
+    for i in 0..n {
+        let x = if a > b { a - i.to_f64() * width } else { a + i.to_f64() * width }
+        let _ = put(mut st, out, .Missing, .Numeric(.Float(x)), line)?
+    }
+    .Array(out)
+}

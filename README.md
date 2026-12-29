@@ -1,6 +1,6 @@
 # BHB
 
-A small PHP-inspired templating language for server-rendered CRUD web applications, implemented in [Blood](https://github.com/anomalyco/blood) instead of C. BHB is not PHP and does not run PHP files. It escapes HTML by default, stops on mistakes PHP only warns about, and gives functions consistent names.
+In its current scope, BHB is a small PHP-inspired templating language for server-rendered CRUD web applications, implemented in [Blood](https://github.com/anomalyco/blood) instead of C. BHB is not PHP and does not yet run PHP files. It escapes HTML by default, stops on mistakes PHP only warns about, and gives functions consistent names.
 
 ```php
 <?php $name = "Ana <admin>"; $total = 3 * 1.25; ?>
@@ -22,7 +22,7 @@ This is an early experiment, not ready for real applications. What works today:
 
 Arrays, control flow, functions, includes, JSON, files, SQLite and the local web server are specified but not built. Using them stops with an error before anything runs. bench/table.bhb needs them too, so it does not run yet.
 
-Blood is very young and changes constantly, so BHB keeps a small first-version scope and adds nothing beyond it until Blood calms down. Blood's memory-safety checks also have known holes, described in references/blood.md. Do not run templates you do not trust.
+Blood is very young and changes constantly, so BHB keeps a small first-version scope and adds nothing beyond it until Blood becomes more predictable. Blood's memory-safety checks also have known holes, described in references/blood.md. Do not run templates you do not trust.
 
 ## Build
 

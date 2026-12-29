@@ -1,5 +1,14 @@
 namespace bhb
 
 pub fn main() -> u8 {
-    provide { std.sys.Host, std.os.Libc } { command() }
+    provide { std.sys.Host, std.os.Libc, std.sys.FsSys } {
+        let args = std.os.args()
+        if !args.is_empty() && args[0] == "serve" {
+            provide { std.tasks.PoolTasks } { return server_command(args) }
+        }
+        if args.len() == 1 && args[0] == "--bhb-worker-v1" && (std.sys.Env.var("BHB_WORKER") ?? "") == "1" {
+            return child() catch { BadFrame {} | std.sys.IoError { .. } => 2 }
+        }
+        command(args)
+    }
 }

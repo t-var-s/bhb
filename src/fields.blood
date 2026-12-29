@@ -1,0 +1,169 @@
+namespace bhb
+
+priv const BODY_LIMIT: u64 = 8_388_608
+priv const HEAD_LIMIT: u64 = 65_536
+priv const FIELD_LIMIT: u64 = 1000
+priv const FIELD_DEPTH: u64 = 64
+
+priv struct WebInput {
+    method: str = "",
+    script: str = "",
+    target: std.bytes.Bytes = std.bytes.Bytes.new(),
+    headers: std.bytes.Bytes = std.bytes.Bytes.new(),
+    body: std.bytes.Bytes = std.bytes.Bytes.new(),
+    form: bool = false,
+}
+
+priv fn unquote_bytes(raw: [u8], form: bool) -> std.bytes.Bytes fails { Error } {
+    let result = std.bytes.Bytes.with_capacity(raw.len())
+    let i: u64 = 0
+    while i < raw.len() {
+        let c = raw[i]
+        i += 1
+        if c == '%' {
+            if i + 1 < raw.len() {
+                let hi = std.num.digit_value(raw[i])
+                let lo = std.num.digit_value(raw[i + 1])
+                if hi < 16 && lo < 16 {
+                    let byte = hi * 16 + lo
+                    if !form && byte == '/' { fail forbidden_path(1) }
+                    result.push_byte(byte)
+                    i += 2
+                    continue
+                }
+            }
+            if !form { fail forbidden_path(1) }
+        }
+        result.push_byte(if form && c == '+' { ' ' } else { c })
+    }
+    result
+}
+
+priv struct Field {
+    keys: Vec<std.bytes.Bytes> = [],
+    start: u64,
+    end: u64,
+}
+
+priv fn field_keys(name: [u8], mut field: Field) fails { Error } {
+    let n = std.bytes.find_byte(name, 0, name.len(), 0)
+    let start: u64 = 0
+    while start < n && name[start] == ' ' { start += 1 }
+    let at = std.bytes.find_byte(name, start, n, '[')
+    if start == at { return }
+    if at < n && std.bytes.find_byte(name, at + 1, n, ']') == n { at = n }
+    let key = std.bytes.Bytes.with_capacity(at - start)
+    for c in name[start..at] { key.push_byte(if c == ' ' || c == '.' || c == '[' { '_' } else { c }) }
+    field.keys.push(move key)
+    while at < n && name[at] == '[' {
+        if field.keys.len() > FIELD_DEPTH { fail type_error(1, "input nesting exceeds 64") }
+        at += 1
+        let close = std.bytes.find_byte(name, at, n, ']')
+        if close == n { break }
+        if close == at + 1 && numeric_space(name[at]) { at += 1 }
+        field.keys.push(std.bytes.Bytes.from_vec(name[at..close].to_vec()))
+        at = close + 1
+    }
+}
+
+priv fn fields(raw: [u8], mut count: u64) -> Vec<Field> fails { Error } {
+    let items: Vec<Field> = []
+    let i: u64 = 0
+    while i < raw.len() {
+        let end = std.bytes.find_byte(raw, i, raw.len(), '&')
+        if end > i {
+            count += 1
+            if count > FIELD_LIMIT { fail type_error(1, "more than 1000 input variables") }
+            let eq = std.bytes.find_byte(raw, i, end, '=')
+            let name = unquote_bytes(raw[i..eq], true)?
+            let item = Field { start: std.num.min(eq + 1, end), end }
+            field_keys(name, mut item)?
+            if !item.keys.is_empty() { items.push(move item) }
+        }
+        i = end + 1
+    }
+    items
+}
+
+priv fn input_text(mut st: State, b: [u8]) -> Value fails { Error } {
+    room(st, b.len() + 48, 1)?
+    string_value(mut st, std.bytes.Bytes.from_vec(b.to_vec()), false, 1)?
+}
+
+priv fn form_array(mut st: State, raw: [u8]) -> Value fails { Error } {
+    let root = new_array(mut st, 1)?
+    let count: u64 = 0
+    let items = fields(raw, mut count)?
+    for item in items {
+        let parent = root
+        for i in 0..item.keys.len() {
+            let key = Value.Missing
+            if !item.keys[i].is_empty() {
+                let text = input_text(mut st, item.keys[i])?
+                key = normalize(st, text, 1)?
+            }
+            if i + 1 == item.keys.len() {
+                let bytes = unquote_bytes(raw[item.start..item.end], true)?
+                let value = string_value(mut st, move bytes, false, 1)?
+                let _ = put(mut st, parent, key, value, 1)?
+                break
+            }
+            let pos = if key is .Missing { NONE } else { position(st, parent, key) }
+            if pos != NONE && st.arrays[parent].values[pos] is .Array(id) { parent = id }
+            else {
+                let id = new_array(mut st, 1)?
+                let _ = put(mut st, parent, key, .Array(id), 1)?
+                parent = id
+            }
+        }
+    }
+    .Array(root)
+}
+
+priv fn server_field(mut st: State, id: u64, name: str, bytes: [u8]) fails { Error } {
+    let key = input_text(mut st, name)?
+    let value = input_text(mut st, bytes)?
+    let _ = put(mut st, id, key, value, 1)?
+}
+
+priv fn server_vars(mut st: State, req: WebInput, query: [u8]) -> Value fails { Error } {
+    let id = new_array(mut st, 1)?
+    if req.method.is_empty() { return .Array(id) }
+    server_field(mut st, id, "REQUEST_METHOD", req.method)?
+    server_field(mut st, id, "REQUEST_URI", req.target)?
+    server_field(mut st, id, "QUERY_STRING", query)?
+    server_field(mut st, id, "SCRIPT_NAME", "/${req.script}")?
+    server_field(mut st, id, "REMOTE_ADDR", "127.0.0.1")?
+    let headers = req.headers.view_of()
+    let at: u64 = 0
+    while at < headers.len() {
+        let end = std.bytes.find_byte(headers, at, headers.len(), '\r')
+        let colon = std.bytes.find_byte(headers, at, end, ':')
+        if colon == end { break }
+        let name = std.bytes.Bytes.new()
+        for c in headers[at..colon] { name.push_byte(if c == '-' { '_' } else { std.text.ascii_upper(c) }) }
+        let key = name.to_str() ?? ""
+        if key != "CONTENT_LENGTH" && key != "CONTENT_TYPE" { key = "HTTP_$key" }
+        let start = colon + 1
+        let stop = end
+        while start < stop && (headers[start] == ' ' || headers[start] == '\t') { start += 1 }
+        while start < stop && (headers[stop - 1] == ' ' || headers[stop - 1] == '\t') { stop -= 1 }
+        server_field(mut st, id, key, headers[start..stop])?
+        at = end + 2
+    }
+    .Array(id)
+}
+
+priv fn initialize_input(mut st: State, tree: Program, req: WebInput) fails { Error } {
+    let target = req.target.view_of()
+    let q = std.bytes.find_byte(target, 0, target.len(), '?')
+    let query = target[std.num.min(q + 1, target.len())..]
+    for slot in tree.globals {
+        st.vars[slot] = match tree.names[slot] {
+            "_GET" => form_array(mut st, query)?,
+            "_POST" => if req.form { form_array(mut st, req.body)? } else { .Array(new_array(mut st, 1)?) },
+            _ => server_vars(mut st, req, query)?,
+        }
+    }
+    if !req.body.is_empty() { st.body = input_text(mut st, req.body)? }
+}

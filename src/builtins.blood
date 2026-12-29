@@ -6,11 +6,12 @@ priv enum Builtin {
     Length, Slice, Contains, Starts, Ends, Lower, Upper, Trim, TrimStart, TrimEnd,
     Replace, PhpReplace, Split, Explode, Url,
     Keys, Values, Merge, Subarray, Column, Range, HasValue, InArray, HasKey,
-    KeyExists, Join, Implode, Sort, SortKeys, Parse, Decode,
+    KeyExists, Join, Implode, Sort, SortKeys, Parse, Decode, Header, Status, Body,
 }
 
 priv fn builtin(name: str) -> Option<Builtin> {
     match name {
+        "header" => .Some(.Header), "http_response_code" => .Some(.Status), "request_body" => .Some(.Body),
         "str_length" | "strlen" => .Some(.Length),
         "str_slice" | "substr" => .Some(.Slice),
         "str_contains" => .Some(.Contains),
@@ -55,6 +56,7 @@ priv fn builtin(name: str) -> Option<Builtin> {
 
 priv fn canonical(fun: Builtin) -> str {
     match fun {
+        .Header => "header", .Status => "http_response_code", .Body => "request_body",
         .Length => "str_length", .Slice => "str_slice", .Contains => "str_contains",
         .Starts => "str_starts_with", .Ends => "str_ends_with", .Lower => "str_lower",
         .Upper => "str_upper", .Trim => "str_trim", .TrimStart => "str_trim_start",
@@ -72,7 +74,7 @@ priv fn canonical(fun: Builtin) -> str {
 
 priv fn min_args(fun: Builtin) -> u64 {
     match fun {
-        .Merge => 0,
+        .Status | .Body | .Merge => 0,
         .Replace | .PhpReplace => 3,
         .Slice | .Contains | .Starts | .Ends | .Split | .Explode | .Subarray | .Column | .Range |
         .HasValue | .InArray | .HasKey | .KeyExists | .Join | .Implode | .Decode => 2,
@@ -82,7 +84,8 @@ priv fn min_args(fun: Builtin) -> u64 {
 
 priv fn max_args(fun: Builtin) -> u64 {
     match fun {
-        .Trim | .TrimStart | .TrimEnd | .Json => 2,
+        .Status => 1,
+        .Trim | .TrimStart | .TrimEnd | .Json | .Header => 2,
         .Slice | .Column | .Range | .Keys => 3,
         .Format | .Subarray => 4,
         .Isset | .Unset | .Merge => NONE,
@@ -118,9 +121,11 @@ priv fn finish_call(mut tree: Program, function: Builtin, move frame: Frame, lin
 
 priv fn call(mut st: State, function: Builtin, args: Vec<u64>, line: u64) -> Value fails { Error } {
     if function is .Merge { return merge_arrays(mut st, args, line)? }
-    let first = st.regs[args[0]]
+    let first = if args.is_empty() { Value.Missing } else { st.regs[args[0]] }
     let out = std.bytes.Bytes.new()
     match function {
+        .Body => return st.body,
+        .Header | .Status => return response_call(mut st, function, args, line)?,
         .Count => {
             let .Array(id) = first else { fail type_error(line, "array_count expects an array") }
             return .Numeric(.Integer(st.arrays[id].count.to_i64()))

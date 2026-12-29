@@ -22,12 +22,15 @@ This is an early experiment, not ready for real applications. It can now render 
 - if, elseif, else, while, for, foreach by value, break, continue, alternative template syntax and match
 - Byte string functions, HTML escaping, URL encoding, number formatting, array functions and JSON encoding and parsing, with the PHP aliases and argument orders listed in references/specifications.md
 - Literal include, require and their once variants, bare return and exit without an argument
+- A local HTTP server with a fresh process for each template request, query and form fields, request_body, header and http_response_code
 
 Run a template with build/bhb run FILE. To measure rendering with one parse and fresh request state each time, use build/bhb bench bench/table.bhb --iterations 300.
 
-The entry file’s folder is the application directory. Includes resolve relative to the file containing the statement. BHB parses every referenced .bhb file before rendering and rejects symlinks, paths outside the application and files in data.
+Run build/bhb serve DIRECTORY to listen on http://127.0.0.1:8080. Use --port 0 to pick a free port, or --port N to choose one. The server prints the URL on standard error. Requests to / and /dir/ use index.bhb. Save a change and reload the page to see it. Use Ctrl-C to stop the server.
 
-User-defined functions, exceptions, file and date functions, SQLite and the local web server are still planned. Unsupported code is refused during parsing.
+Only serve a directory meant for the browser. The server makes ordinary files available as static content. Keep private files in the data directory, which defaults to data under the application directory. Both run and serve accept --data DIR. Under run, the application directory is the folder of the entry file. Includes resolve relative to the file containing the statement. BHB parses every referenced .bhb file before rendering and rejects symlinks, paths outside the application and files in the data directory.
+
+User-defined functions, exceptions, file and date functions and SQLite are still planned. Unsupported code is refused during parsing.
 
 Blood is very young and changes constantly, so BHB keeps a small first-version scope and adds nothing beyond it until Blood becomes more predictable. Blood's memory-safety checks also have known holes, described in references/blood.md. Do not run templates you do not trust.
 
@@ -36,16 +39,17 @@ Blood is very young and changes constantly, so BHB keeps a small first-version s
 You need macOS on Apple Silicon, or Linux on x86-64 or arm64, with Clang 16 or later (Xcode's command line tools are enough on macOS), curl and git. BHB has only been built and tested on macOS so far.
 
 ```sh
-bin/setup
+bin/setup --source
+BHB_UPGRADE=1 bin/blood pkg fetch
 bin/blood build --release -o build/bhb
 build/bhb run bench/hello.bhb
 ```
 
-bin/setup downloads the pinned Blood compiler into the project and checks its SHA-256. Blood's caches go to ~/.cache/bhb. bin/setup --source also fetches Blood's source and guides into vendor/, for working on BHB itself.
+bin/setup --source downloads the pinned Blood compiler, checks its SHA-256 and fetches the matching repository under vendor/. The initial package fetch uses that local clone and the committed package.lock. Blood requires offline mode to be lifted to populate an empty cache. Subsequent builds and tests use bin/blood offline. Blood's caches go to ~/.cache/bhb.
 
 ## Test
 
-The tests need [uv](https://docs.astral.sh/uv/). The second command also needs PHP 8.3 or later with php-cgi: it checks the expectations themselves against the official PHP.
+The tests need [uv](https://docs.astral.sh/uv/), lsof and pgrep. Server cases start and stop BHB on a free loopback port. The second command also needs PHP 8.3 or later with php-cgi: it checks the expectations themselves against the official PHP.
 
 ```sh
 uv run tests/run.py
@@ -59,7 +63,7 @@ bin/blood test
 - references/implementations.md: technical design, including the process for keeping up with Blood
 - references/tests.yaml: verifiable expectations; cases marked oracle: php must give the same output under the official php command
 - references/blood.md: what we know about Blood, why BHB starts from a value-only subset of PHP, and the risks that come with the choice
-- src/: the interpreter
+- src/: the interpreter, CLI and local HTTP server
 - tests/: the test runner, the list of cases that pass today, and BHB's canonical names defined in PHP for the oracle
 - bench/: the two benchmarks where BHB aims to beat PHP (cold start, escaped template rendering)
 - bin/blood: the only way this project runs Blood; it checks the version pinned in toolchain.yaml and keeps Blood offline

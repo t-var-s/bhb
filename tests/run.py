@@ -15,6 +15,8 @@ from pathlib import Path
 
 import yaml
 
+from server import run_server_case, server_case
+
 HERE = Path(__file__).resolve().parent
 CASES = HERE.parent / "references/tests.yaml"
 SYMLINK = "data/link is a symbolic link to a file outside the application directory"
@@ -110,9 +112,8 @@ def skip_reason(case, target):
     if target == "bhb":
         if case["status"] == "deferred":
             return "deferred"
-        server_setup = name.startswith(("serve.", "isolation.")) or name == "sqlite.concurrent_writers_both_succeed"
-        if needs_http(case) or "requests" in case or server_setup:
-            return "needs bhb serve"
+        if server_case(case):
+            return None
     elif needs_http(case) and not shutil.which("php-cgi"):
         return "php-cgi missing"
 
@@ -182,13 +183,16 @@ def invoke(case, app, args):
         path = app / name
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(content.encode())
-    entry.write_bytes(case["source"].encode())
+    if "source" in case:
+        entry.write_bytes(case["source"].encode())
     if case.get("setup") == SYMLINK:
         outside = app.parent / "outside"
         outside.write_bytes(b"original")
         (data / "link").symlink_to(outside)
 
     if args.target == "bhb":
+        if server_case(case):
+            return run_server_case(case, app, args)
         return subprocess.run([args.bhb, "run", entry], cwd=app, input=b"",
                               check=False, capture_output=True, timeout=args.timeout)
 
@@ -290,6 +294,8 @@ def run_case(case, args):
         except subprocess.TimeoutExpired as exc:
             return (f"expected {case['expect']!r}\n  actual   timeout after {args.timeout:g}s, "
                     f"exit unavailable, output {exc.stdout or b''!r}, stderr {exc.stderr or b''!r}")
+        if args.target == "bhb" and server_case(case):
+            return result
         return compare(case, app, result, started)
 
 

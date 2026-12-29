@@ -76,6 +76,7 @@ priv struct Program {
     iterators: Vec<u64> = [],
     includes: Vec<u64> = [],
     file_count: u64 = 0,
+    globals: Vec<u64> = [],
     names: Vec<str> = [],
     literals: Vec<std.bytes.Bytes> = [],
     intern: std.SecureMap<Vec<u8>, u64>,
@@ -117,6 +118,7 @@ priv fn variable(mut tree: Program, mut slots: std.SecureMap<str, u64>, move nam
     check_memory(tree.bytes, line)?
     let id = tree.names.len()
     slots.insert(name.clone(), id)
+    if name == "_GET" || name == "_POST" || name == "_SERVER" { tree.globals.push(id) }
     tree.names.push(move name)
     id
 }

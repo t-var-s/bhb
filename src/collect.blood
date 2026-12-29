@@ -39,6 +39,7 @@ priv fn collect(mut st: State, tree: Program, pc: u64, interval: u64, line: u64)
         next_string: st.constants,
         constants: st.constants,
     }
+    st.body = relocate(mut trace, st.body)
     for i in 0..st.vars.len() { st.vars[i] = relocate(mut trace, st.vars[i]) }
     let regs = tree.initial.clone()
     let suspended = Vec.filled(tree.file_count, NONE)
@@ -55,7 +56,7 @@ priv fn collect(mut st: State, tree: Program, pc: u64, interval: u64, line: u64)
     }
     st.regs = move regs
     let arrays: Vec<Array> = []
-    let used = tree.bytes
+    let used = tree.bytes + st.header_bytes
     while arrays.len() < trace.pending.len() {
         let id = trace.pending[arrays.len()]
         let a = std.mem.replace(mut st.arrays[id], Array { index: std.SecureMap.with_key(st.seed) })

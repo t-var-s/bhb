@@ -1,0 +1,87 @@
+namespace bhb
+
+priv fn web_bytes(raw: [u8]) -> std.bytes.Bytes { std.bytes.Bytes.from_vec(raw.to_vec()) }
+
+test "PHP field rules preserve nested keys, duplicate names and binary form values" {
+    let source = r#"<?php echo json_encode($_GET),url_encode($_POST['x']),url_encode(request_body());"#
+    let req = WebInput {
+        method: "POST", script: "index.bhb", form: true,
+        target: web_bytes("/?+a.b[x.y]=1&z[]=A&z[]=B&t=1&t=2&bad[key=3&bare&n[k]junk=ok"),
+        body: web_bytes("x=%00+%xx"),
+    }
+    let tree = compile_test(source)?
+    let st = run_program(source, tree, 0, req)?
+    assert std.bytes.cmp(st.output, r#"{"a_b":{"x.y":"1"},"z":["A","B"],"t":"2","bad_key":"3","bare":"","n":{"k":"ok"}}%00%20%25xxx%3D%2500%2B%25xx"#) is .Equal
+}
+
+test "input values and keys remain untrusted across collection and writes" {
+    let source = r#"<?php foreach($_GET as $k=>$v){} for($i=0;$i<2;$i++){$a='a' . $i;}$_GET['x']=3;echo $_GET['x'],request_body(),$_SERVER['HTTP_X_TITLE'];"#
+    let tree = compile_test(source)?
+    let req = WebInput {
+        method: "POST", script: "a.bhb", target: web_bytes("/a.bhb?name=query"),
+        headers: web_bytes("X-Title: text\r\n"), body: web_bytes("raw"),
+    }
+    let st = run_program(source, tree, 0, req)?
+    assert std.bytes.cmp(st.output, "3rawtext") is .Equal
+    assert st.vars[1] is .Text { source: false, .. }
+    assert st.vars[2] is .Text { source: false, .. }
+    assert st.body is .Text { source: false, .. }
+    check_template(r#"<?php echo json_encode([$_GET,$_POST,$_SERVER,request_body()]);"#, r#"[[],[],[],""]"#)?
+}
+
+test "input limits reject rather than truncate" {
+    let raw = "a"
+    for _ in 0..64 { raw.push("[x]") }
+    let n: u64 = 0
+    let ok = fields(raw, mut n)?
+    assert ok.len() == 1
+    raw.push("[]")
+    assert (try fields(raw, mut n)) is .Err(_)
+    n = 999
+    assert (try fields("a&b", mut n)) is .Err(_)
+}
+
+test "header replacement, redirects and response status" {
+    let source = r#"<?php header('X-A: 1');header('x-a: 2');header('X-A: 3',false);header('Location: /');echo http_response_code();exit;"#
+    let tree = compile_test(source)?
+    let st = execute(source, tree)?
+    assert st.headers.len() == 3 && st.headers[0].value == "2" && st.headers[1].value == "3"
+    assert std.bytes.cmp(st.output, "302") is .Equal
+    check_template("<?php http_response_code(201);header('Location: /');echo http_response_code();", "201")?
+    check_error(r#"<?php header("a: b\r\nc: d");"#, "type-error")
+    check_error(r#"<?php header("a: b\0c");"#, "type-error")
+    check_error("<?php header('Connection: close');", "type-error")
+    check_error("<?php header('Content-Length: 1');", "type-error")
+    check_error("<?php header('Transfer-Encoding: chunked');", "type-error")
+    check_error("<?php http_response_code(600);", "type-error")
+}
+
+test "protocol rejects truncation, surplus bytes, invalid sizes and header injection" {
+    let tree = compile_test(r#"<?php http_response_code(418);header('X-Test: ok');echo "\0\xff";"#)?
+    let st = execute("", tree)?
+    let frame = encode_response(st)
+    frame.push_bytes(st.output)
+    let reply = decode_response(frame)?
+    assert reply.status == 418 && std.bytes.cmp(reply.body.as_bytes(), b"\x00\xff") is .Equal
+    for i in 0..frame.len() { assert (try decode_response(frame.view_range(0, i))) is .Err(_) }
+    frame.push_byte(0)
+    assert (try decode_response(frame)) is .Err(_)
+    let bad = std.bytes.Bytes.new()
+    bad.push_u32_be(MAGIC)
+    word(mut bad, 200)
+    word(mut bad, 1)
+    part(mut bad, "X-Test")
+    part(mut bad, "x\r\nInjected: yes")
+    word(mut bad, 0)
+    assert (try decode_response(bad)) is .Err(_)
+    bad.put_u32_be(8, std.u32.MAX)
+    assert (try decode_response(bad)) is .Err(_)
+}
+
+test "URL routing decodes exactly once and rejects ambiguous segments" {
+    assert web_path("/")? == "index.bhb"
+    assert web_path("/d/")? == "d/index.bhb"
+    assert web_path("/%61+b%2ebhb")? == "a+b.bhb"
+    let paths: Vec<str> = ["/../x", "/%2eenv", "/a%2fb", "/%00", "/x%5cy", "//x", "/a.bhb%20", "/a.bhb."]
+    for path in paths { assert (try web_path(path)) is .Err(_) }
+}

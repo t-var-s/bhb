@@ -3,7 +3,7 @@ namespace bhb
 priv fn planned_function(name: str) -> bool {
     match name {
         "file_get_contents" | "file_put_contents" | "file_exists" | "file_delete" | "unlink" |
-        "time" | "date" | "header" | "http_response_code" | "request_body" => true,
+        "time" | "date" => true,
         _ => false,
     }
 }

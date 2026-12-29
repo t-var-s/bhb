@@ -38,7 +38,20 @@ priv fn check_parent(dir: std.os.DirFd, data: Option<std.sys.FileId>, line: u64)
     }
 }
 
-priv fn open_include(root: std.os.DirFd, name: str, data: Option<std.sys.FileId>, line: u64) -> std.os.Fd
+priv fn verify_spelling(dir: std.os.DirFd, segment: str, line: u64) needs { std.os.Libc } fails { Error, std.os.Errno } {
+    let bytes: [u8] = segment
+    for c in bytes {
+        if c < 128 { continue }
+        let cursor = std.os.DirCursor.new()
+        let chunk = std.bytes.Bytes.new()
+        while cursor.read_chunk(dir, mut chunk, 8192)? {
+            if cursor.chunk_has_name(chunk, segment) { return }
+        }
+        fail forbidden_path(line)
+    }
+}
+
+priv fn open_include(root: std.os.DirFd, name: str, data: Option<std.sys.FileId>, line: u64, web: bool = false) -> std.os.Fd
     needs { std.os.Libc } fails { Error, std.os.Errno } {
     let parts = name.split("/")
     if parts.is_empty() { fail forbidden_path(line) }
@@ -47,26 +60,54 @@ priv fn open_include(root: std.os.DirFd, name: str, data: Option<std.sys.FileId>
     check_parent(dir, data, line)?
     for i in 0..(parts.len() - 1) {
         if parts[i] == ".." || parts[i].is_empty() { fail forbidden_path(line) }
+        if web { verify_spelling(dir, parts[i], line)? }
         let next = dir.open_dir_at_nofollow(parts[i])?
         std.os.DirFd.close_quiet(move dir)
         dir = move next
         check_parent(dir, data, line)?
     }
     let leaf = parts[parts.len() - 1]
+    if web { verify_spelling(dir, leaf, line)? }
     dir.open_at_bytes(leaf, std.os.O_RDONLY | std.os.O_NONBLOCK | std.os.o_nofollow(), 0)?
 }
 
+priv fn data_identity(root: std.os.DirFd, path: str) -> Option<std.sys.FileId>
+    needs { std.os.Libc } fails { Error, std.os.Errno } {
+    let stat = root.fstatat(path, 0) catch {
+        std.os.Errno { code } if code == std.os.ENOENT => return .None,
+        _ => ?,
+    }
+    let meta = std.sys.stat_meta(stat)
+    if meta.file_id().is_none() || !(meta.kind is .Dir) { fail forbidden_path(1) }
+    meta.file_id()
+}
+
+priv fn check_app_root(root: std.os.DirFd, data: Option<std.sys.FileId>)
+    needs { std.os.Libc } fails { Error, std.os.Errno } {
+    if data.is_none() { return }
+    let dir = root.open_dir_at_nofollow(".")?
+    defer std.os.DirFd.close_quiet(move dir)
+    let previous: Option<std.sys.FileId> = .None
+    for _ in 0..DEPTH_LIMIT {
+        let id = std.sys.stat_meta(dir.borrow().fstat()?).file_id()
+        if id.is_none() { fail forbidden_path(1) }
+        if id == data { fail Error { line: 1, category: "include-from-data-directory", message: "application lies in the data directory" } }
+        if id == previous { return }
+        previous = id
+        let up = dir.open_dir_at_nofollow("..")?
+        std.os.DirFd.close_quiet(move dir)
+        dir = move up
+    }
+    fail forbidden_path(1)
+}
+
 priv fn load_includes(mut tree: Program, mut slots: std.SecureMap<str, u64>, mut source: std.bytes.Bytes,
-    mut names: Vec<str>, entry: std.os.Fd, path: str)
+    mut names: Vec<str>, entry: std.os.Fd, app: str, data_path: str)
     needs { std.sys.Fs, std.os.Libc } fails { Error, std.sys.IoError, std.os.Errno } {
-    let parent = std.path.parent(path) ?? "."
-    let root = std.os.DirFd.open_dir(if parent.is_empty() { "." } else { parent })?
+    let root = std.os.DirFd.open_dir(app)?
     defer std.os.DirFd.close_quiet(move root)
-    let data: Option<std.sys.FileId> = try {
-        let stat = std.sys.stat_meta(root.fstatat("data", 0)?)
-        if stat.file_id().is_none() { fail forbidden_path(1) }
-        stat.file_id()
-    } catch { std.os.Errno { code } if code == std.os.ENOENT => .None, _ => ? }
+    let data = data_identity(root, data_path)?
+    check_app_root(root, data)?
     let files: std.SecureMap<str, u64> = std.SecureMap.with_key(tree.seed)
     files.insert(identity(std.sys.Fs.stat_fd(entry)?, 1)?, 0)
     let entries: Vec<u64> = [0]

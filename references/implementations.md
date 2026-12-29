@@ -1,6 +1,6 @@
 # BHB implementations
 
-Technical decisions and candidates that follow from specifications.md. The Blood toolchain, the test runner and the interpreter through arrays and control flow are in place; the rest is design. Facts about Blood refer to commit a3db1a9d42d7fd0599e1c2976e04a060fa50b4a7 of https://github.com/anomalyco/blood (2026-12-29) or to release v0.0.26. They come from reading, except where this file says measured. They are collected in blood.md.
+Technical decisions and candidates that follow from specifications.md. The toolchain, interpreter through built-ins and includes, local development server and test runner are in place. SQLite and the remaining language features are still in design. Facts about Blood refer to commit a3db1a9d42d7fd0599e1c2976e04a060fa50b4a7 of https://github.com/anomalyco/blood (2026-12-29) or to release v0.0.26. They come from reading, except where this file says measured. They are collected in blood.md.
 
 ## Toolchain
 
@@ -21,7 +21,7 @@ Layout (toolchain/ and vendor/ are git-ignored; bin/setup rebuilds toolchain/ on
 
 - toolchain.yaml (committed): the pinned version, the release tag's commit SHA, and the SHA-256 of every release asset BHB uses, copied at pin time rather than trusted from the release on each download.
 - workspace.blood (committed): toolchain: "0.0.26", the same version as toolchain.yaml.
-- package.lock (committed): Blood's lock of package contents. It appears with the first Blood package BHB depends on; std alone needs none.
+- package.lock (committed): Blood's lock of pkg/http and its four dependencies, built against the pinned tag.
 - toolchain/v0.0.26/: the extracted release archive for this machine (about 133 MiB for macOS arm64). It includes the compiler, the precompiled std, and share/ with that release's UPGRADE.md, api-diff.txt, rewrite migrations and agent skill.
 - toolchain/archives/: the downloaded archives themselves, kept so the toolchain can be rebuilt offline if a release ever disappears.
 - vendor/blood.git: a bare clone of anomalyco/blood holding at least the pinned release tag. Release tags are cut on a production branch and are not on dev, so bin/setup --source fetches the tag explicitly.
@@ -91,6 +91,7 @@ The first milestone renders bench/table.bhb. Parsing covers template text and co
 - Expressions include comparison, short-circuit logic, and, or, xor, conditional expressions, null coalescing and assignment, prefix and postfix increment and decrement, and strict match.
 - if, elseif, else, while, for and foreach by value accept braced and alternative template syntax. break and continue accept literal loop levels.
 - The second milestone adds the string, HTML, URL, array and JSON sections of Built-in functions for the first version in specifications.md. It also adds include, require, include_once, require_once, bare return and exit without an argument.
+- The third milestone adds a loopback web server, mutable $_GET, $_POST and $_SERVER arrays, request_body(), header() and http_response_code(). Under run, these arrays and the body start empty. The CLI writes only the rendered body.
 - User functions, exceptions, file and date functions, SQLite and the remaining planned functions are refused at parse time with a message saying they are not implemented yet.
 
 ### Limits
@@ -105,7 +106,9 @@ The first milestone renders bench/table.bhb. Parsing covers template text and co
 
 bhb bench FILE --iterations N parses once, runs one untimed warmup like bench/render-loop.php, then times N fresh renders and reports milliseconds per render, output bytes and iterations. N must be positive.
 
-bhb run FILE holds the output back until the script ends.
+bhb run FILE [--data DIR] holds the output back until the script ends. The application directory is the folder containing FILE.
+
+bhb serve DIRECTORY [--port N] [--data DIR] binds 127.0.0.1 on port 8080 by default. Port 0 asks the operating system for a free port. The server prints the URL to standard error once bound. SIGINT and SIGTERM stop admission and drain the server. An unavailable port or an invalid directory gives a diagnostic and status 2. Both commands interpret an explicit relative data directory against the launching process's working directory. The default is data inside the application directory.
 
 - Success: the body on standard output, nothing on standard error, exit status 0.
 - BHB error: nothing on standard output, exit status 1, and one line on standard error, PATH:LINE: CATEGORY: MESSAGE. PATH is relative to the application directory. The categories follow tests.yaml, with path-outside-application-directory added for the include boundary. Example: index.bhb:1: undefined-variable: $nope is read before it is assigned
@@ -186,15 +189,29 @@ bhb run FILE holds the output back until the script ends.
 
 ## Local web server (first version)
 
-bhb serve DIRECTORY runs Blood's pkg/http server on 127.0.0.1 (pkg/http's default address) as a small parent process. Each request for a .bhb file runs in a child process of the same bhb binary.
+The parent runs pkg/http's BoundServer with a plain TCP listener and run_on_signals. It handles HTTP/1.x only. No TLS or HTTP/2 session is started. The parent never parses a template. Each dynamic request starts the same executable again and compiles the entry file and its includes from disk. A request can see edits on the next render.
 
-- URL paths map to .bhb files the way PHP's built-in server does: /notes.bhb runs notes.bhb, / runs index.bhb, and other existing files are served as static files with a content type from std.mime.
-- The parent sends the request (method, URL, headers, body, limits, application directory) to the child over standard input and reads a status, headers and body back over standard output. The format is private to BHB and versioned with the binary.
-- A child that crashes, is ended for taking too long or returns a malformed answer becomes a 500 development page. Errors reported by the child show message, file and line.
-- There is no cache of parsed files. Each child parses what it needs, so edits always take effect on the next request, and no file watching or shared state is needed. Add a cache only if parsing turns out to be noticeable.
-- Measured on 2026-12-29 (Apple M4): starting a hello-world Blood child and collecting its output takes 1.1 ms. PHP takes about 39 ms to start.
-- The parent checks request size, input variable count, field nesting and multipart/form-data before starting a child.
-- No TLS: the server only listens locally. Blood's own TLS is labeled pre-alpha and unaudited by Anomaly.
+### Routing and isolation
+
+- Requests to / and paths ending in / select index.bhb. Other paths name files directly. The path is percent-decoded once, preserving literal plus signs. Empty segments, dot files, dot segments, encoded slashes, backslashes, colons, control bytes and segments ending in a dot or space are refused. The decoded relative path may use up to 4,096 UTF-8 bytes.
+- The include directory walk opens every component relative to a directory descriptor with symbolic links disabled. It compares each parent directory with the configured data directory by device and inode. Startup also checks the application's ancestors. Non-ASCII URL components must match the name on disk byte for byte, checked in fixed-size directory chunks. Web requests require a regular file with one hard link. Any ASCII spelling of the .bhb extension selects execution. GET and HEAD serve other files up to 8 MiB using std.mime, falling back to application/octet-stream. Larger static files get 413.
+- Eight WorkerPool jobs can run concurrently. Up to 64 additional jobs wait, with 503 on overflow. When all eight children are busy, a static GET or HEAD can receive an immediate reply from the reactor. This path closes the connection after the reply. The server accepts up to 128 connections and pauses admission at that limit.
+- Each worker uses an absolute executable and application path. It starts the child in the configured data directory if it exists, otherwise in the application directory. The child receives only a private environment marker and needs both that marker and the private argument. The parent sets a 30-second child deadline. It aborts and reaps a child on a pipe error or oversized reply. Disconnects do not cancel an already running child. The parent uses raw pipe reads because the process output text API substitutes malformed UTF-8.
+- Completed application requests log the method, up to 256 printable ASCII bytes of the path without the query, and status on standard error. Requests refused by pkg/http before dispatch can lack a log line. Error pages escape the category, file, line and message. A script error discards all output and headers. A crash, timeout or malformed response yields a fresh 500 page. This is a development server. Production mode remains deferred.
+
+### Private protocol
+
+- Both directions begin with the three ASCII bytes BHB and version byte 1. Integers and byte lengths are unsigned 32-bit big-endian. Each byte string has its own length. The receiver checks bounds before slicing, validates text fields and rejects trailing bytes.
+- The request carries the absolute application directory, absolute data directory, relative script path, method, form flag, original target, request header block and raw body. The process deadline is enforced by the parent. The executable fixes the other limits for both sides.
+- The reply carries the status, header count, name and value pairs and body. A status of zero introduces a diagnostic containing category, relative path, line and message. The parent validates headers again and limits the entire frame to 128 MiB plus 256 KiB. HEAD suppresses the body on the wire. Statuses 204 and 304 discard it before serialization to HTTP.
+
+### Requests and responses
+
+- The HTTP head limit is 64 KiB including the request line, with at most 128 headers. Oversized headers give 431 and an oversized target can give 414. A body over 8 MiB gives 413. Multipart forms give 415. Only POST with application/x-www-form-urlencoded fills $_POST. request_body() retains dechunked bytes for every content type.
+- The parent checks at most 1,000 nonempty field pairs across the query and form together and at most 64 nested bracket levels per field. Excess gives 400 before spawning. The same field parser builds request arrays in the child. It handles plus signs, percent escapes, duplicate names, append indices, mixed scalar and array writes, malformed brackets and top-level dot and space conversion. Invalid percent escapes in form bodies remain literal. Blood rejects malformed escapes in a request target with 400 before dispatch.
+- The compiler records slots for the three superglobals. They are writable like PHP arrays. Request strings and keys always enter the evaluator with the source flag clear. The collector traces the raw body independently of those variables and retains header storage in the memory estimate. $_SERVER uses loopback for REMOTE_ADDR, exposes the original URI and query, the resolved script name, method and headers, and omits HTTPS.
+- The default content type is text/html with charset=UTF-8. header accepts a UTF-8 field line and an optional replacement boolean. It replaces matching names case-insensitively by default. Content-Type always has a single value. Location selects 302 unless the current status is 201 or in the 300 range. Header names must be HTTP tokens. Values reject invalid control bytes. Framing and connection headers belong to the server. Response headers have a 64 KiB budget including 64 bytes per entry.
+- http_response_code returns the previous status and accepts a replacement from 100 through 599. An informational status must be followed by a final status of at least 200 before the HTTP response ends.
 
 ## Production (deferred until Blood is calm; candidates)
 
@@ -275,6 +292,30 @@ The same machine and commands produced identical 109,340-byte tables. Three inte
 
 Hello cold start averaged 1.2 ms for both BHB builds over 50 runs after five warmups. Memory rose from 1.8 to 1.9 MiB. PHP averaged 41.1 ms. The release sampling profile for 1,500 table renders still put instruction dispatch and HTML escaping first. A numeric comparison can go straight to number comparison without preparing an array traversal.
 
+### Milestone 3 measurements
+
+On 2026-12-29, Apple M4, macOS 27.3.1, Blood v0.0.26 release and PHP 8.6.1, cmp verified the identical 109,340-byte table. Three interleaved runs of 300 renders each gave these times per render.
+
+- The previous BHB binary took 0.4529, 0.4505 and 0.4472 ms.
+- The server-capable binary took 0.4521, 0.4537 and 0.4561 ms.
+- PHP with CLI opcache enabled and JIT disabled took 0.530, 0.516 and 0.528 ms.
+- PHP with CLI opcache enabled and tracing JIT took 0.483, 0.476 and 0.490 ms.
+
+Hello cold start over 50 runs after five warmups measured 1.3 ms and 2.3 MiB, up 13.3% in time from the previous binary at a rounded 1.2 ms and 1.9 MiB. PHP took 40.6 ms and 27.2 MiB. The increase also appeared on an invocation without a template. The same executable must contain the HTTP parent and the interpreter. The release sampling profile for 1,500 renders still put instruction dispatch and HTML escaping first. Inlining key lookup and avoiding a lookup on the first insert kept the table close to its previous time.
+
+Local HTTP testing used /usr/sbin/ab with 1,000 requests per run at concurrency 1, 8 and 32 in that order. Both servers ran on loopback with log output redirected. PHP used php -S with PHP_CLI_SERVER_WORKERS unset and CLI opcache off. Each line gives requests per second, rounded to the nearest integer. The static file contained 28 bytes of CSS.
+
+- Static file, separate connections. BHB 7,597, 32,143 and 41,224. PHP 12,341, 36,256 and 36,310.
+- Static file, -k. BHB 11,863, 44,918 and 51,159. PHP 14,969, 36,538 and 35,220.
+- Hello, separate connections. BHB 670, 3,032 and 3,302. PHP 13,938, 30,942 and 30,953.
+- Hello, -k. BHB 693, 3,215 and 3,382. PHP 14,054, 30,779 and 30,358.
+- Table, separate connections. BHB 464, 2,242 and 2,396. PHP 1,378, 1,443 and 1,383.
+- Table, -k. BHB 484, 2,343 and 2,433. PHP 1,384, 1,443 and 1,439.
+
+All 36 runs completed without failed or non-2xx requests. With -k, ab counted 1,000 keep-alive responses per BHB run and zero for PHP. The child startup cost dominates small templates. Concurrent table rendering benefits from eight workers.
+
+Six additional batches of 2,000 table requests with -k at concurrency 32 completed without failures. After each batch the parent had seven numbered descriptors and no children. Parent RSS went from 6,256 KiB after the first batch to 6,384 KiB after the last two. Pausing all eight children left 64 further requests waiting and returned 503 to eight more. A static request completed in 0.57 ms while all eight were paused. A separate stopped child hit the 30-second deadline and the next request succeeded.
+
 ## Testing
 
 - uv run tests/run.py checks a built BHB against the cases listed in tests/implemented.txt, and --all also tries the rest. The list only grows: a case goes in when it first passes.
@@ -300,7 +341,7 @@ Throwaway programs built with Blood v0.0.26 on an Apple M4 with macOS. Nothing h
 
 ### Interpreter
 
-- Revisit hard-linked files with the server. Two links to one file share the first path's directory for nested includes and the same once marker. PHP can treat them as separate paths. The current CLI assumes that the application directory and the identity of data remain stable for the duration of parsing.
+- The server refuses multiply linked web targets. CLI includes still allow hard-linked files. Two links to one file share the first path's directory for nested includes and the same once marker. PHP can treat them as separate paths. The current CLI assumes that the application directory and the identity of data remain stable for the duration of parsing.
 - Sorts use a stable comparison sort. PHP's loose comparison can be non-transitive for heterogeneous values, so different sorting algorithms can order those inputs differently. Keep testing numeric conversions at the limits of 64-bit integers.
 - Memory accounting estimates reserved storage. The collector currently runs only at loop back-edges. Check peak memory again as larger straight-line programs and additional built-ins become available. std.perf.heap_bytes() is cumulative and cannot measure the live set.
 - Float output uses 14 significant digits. JSON uses shortest round-trip digits with PHP exponent formatting. number_format currently accepts precision from -18 to 18, matching the fixed precision range available in Blood. More differential testing is needed at rounding boundaries.
@@ -318,13 +359,14 @@ Throwaway programs built with Blood v0.0.26 on an Apple M4 with macOS. Nothing h
 
 ### Local web server
 
-- Concurrency: http.serve runs handlers from a poll loop, so the parent must wait for children without blocking it. Find out whether pkg/http's WorkerPool or watching the child's output from the poll loop fits better, and cap the number of children running at once.
-- Static files: pkg/http has routing and forms but no documented static file server. Serving static files with ranges and caching headers may be BHB code; std.mime supplies the content types.
+- Decide whether to cancel work on a client disconnect. A running child currently finishes or hits its deadline. Range requests, static caching headers and production error handling remain future work.
+- pkg/http rejects malformed percent escapes in the URL before the application can apply PHP field decoding. Its worker request has no peer address, so REMOTE_ADDR assumes the usual loopback client. Check these limits at each Blood upgrade.
+- The directory walk assumes that the trusted application root and configured data directory are stable during a request. Before adding file writes, test concurrent replacement of directory entries and data directory creation.
 
 ### Testing
 
 - On 2026-12-29 all 74 oracle cases, including the 4 deferred ones, gave the expected result under PHP 8.6.1. HTTP cases run under php-cgi with CGI environment variables, comparing status, headers and body; the rest run under the php command.
-- The harness does not run bhb serve yet, so it skips the cases that need a server.
+- The BHB runner uses a free loopback port per server case, issues real HTTP requests and stops the server in a finally block. The isolation cases use pgrep to identify a live child and send process signals. The listener check uses lsof. The CLI cases still run the binary directly.
 - Which PHP version is the oracle? Runs so far used PHP 8.6.1. PHP changes details between versions (the JSON syntax error message changed recently, which is why that test checks the error code instead). Record the oracle's PHP version with each run, and treat tests.yaml as the authority when PHP versions disagree.
 - Fuzzing: no fuzzer has been chosen. It must run against the bhb binary from outside (generating sources and checking that every run ends in output or a BHB error), so it does not depend on Blood having fuzzing support.
 - Several tests.yaml cases use descriptive expectations (setup, requests, output_matches, files_after and others, defined in its conventions) that the harness implements case by case. It reports the ones it cannot check yet as skipped, with the reason.

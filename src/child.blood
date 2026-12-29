@@ -1,0 +1,80 @@
+namespace bhb
+
+priv fn run_page(app: str, data: str, req: WebInput, mut names: Vec<str>)
+    -> State needs { std.sys.Random, std.sys.Fs, std.os.Libc } fails { Error, std.sys.IoError, std.os.Errno } {
+    let seed = std.crypto.SipKey.random()?
+    let root = std.os.DirFd.open_dir(app)?
+    defer std.os.DirFd.close_quiet(move root)
+    let fd = open_include(root, req.script, data_identity(root, data)?, 1, true)?
+    defer std.sys.Fs.close_quiet(move fd)
+    let (source, tree) = compile_entry(fd, app, data, seed, mut names)?
+    run_program(source, tree, COLLECTION_INTERVAL, req)?
+}
+
+priv fn child() -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Random, std.os.Libc }
+    fails { std.sys.IoError, BadFrame } {
+    let input = std.bytes.Bytes.new()
+    while std.sys.Stdio.read_in(mut input)? > 0 {
+        if input.len() > BODY_LIMIT + 262_144 { fail BadFrame {} }
+    }
+    let (app, data, req) = decode_request(input)?
+    let names: Vec<str> = [req.script.clone()]
+    let st = run_page(app, data, req, mut names) catch {
+        Error { line, category, message } => {
+            let frame = encode_error(names[line >> 32], Error { line, category, message })
+            std.sys.Stdio.write_out_no_sigpipe(frame)?
+            return 0
+        },
+        std.os.Errno { .. } | std.sys.IoError { .. } => return 1,
+    }
+    if st.status < 200 {
+        let frame = encode_error(req.script, type_error(1, "an informational status requires a final response"))
+        std.sys.Stdio.write_out_no_sigpipe(frame)?
+        return 0
+    }
+    let head = encode_response(st)
+    std.sys.Stdio.write_out_no_sigpipe(head)?
+    std.sys.Stdio.write_out_no_sigpipe(st.output)?
+    0
+}
+
+priv fn send_job(settings: ServerSettings, req: http.Request, script: str, form: bool, has_data: bool)
+    -> http.Response needs { std.sys.Process } fails { std.sys.IoError, BadFrame } {
+    let input = std.bytes.Bytes.new()
+    input.push_u32_be(MAGIC)
+    part(mut input, settings.app)
+    part(mut input, settings.data)
+    part(mut input, script)
+    part(mut input, http.method_name(req.method()))
+    word(mut input, if form { 1 } else { 0 })
+    part(mut input, req.rx.view_span(req.head.target))
+    part(mut input, req.rx.view_span(req.head.headers))
+    part(mut input, req.body_bytes())
+    let cmd = std.sys.command(settings.binary)
+    cmd.args.push("--bhb-worker-v1")
+    cmd.env = .Some(["BHB_WORKER=1"])
+    cmd.cwd = if has_data { settings.data.clone() } else { settings.app.clone() }
+    cmd.timeout_ns = 30_000_000_000
+    let opts = std.sys.SpawnOptions.piped()
+    opts.stderr = .Null
+    let proc = std.sys.spawn_io(cmd, opts)?
+    let output = std.bytes.Bytes.new()
+    let sent = try {
+        proc.write_all(input.view_of())?
+        proc.close_stdin()
+        while proc.read_stdout_some(mut output)? > 0 {
+            if output.len() > FRAME_LIMIT { break }
+        }
+        true
+    }
+    if sent is .Err(err) {
+        proc.abort()
+        fail err
+    }
+    if output.len() > FRAME_LIMIT {
+        proc.abort()
+        fail BadFrame {}
+    }
+    if proc.wait()? != std.sys.Exit.Code(0) { fail BadFrame {} }
+    decode_response(output)?
+}

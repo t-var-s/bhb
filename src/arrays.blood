@@ -75,6 +75,7 @@ priv fn key_bytes(strings: Vec<std.bytes.Bytes>, key: Value) -> Vec<u8> {
     b.into_vec()
 }
 
+@inline(always)
 priv fn position(st: State, id: u64, key: Value) -> u64 {
     let a = st.arrays[id]
     if a.keys.is_empty() {
@@ -124,7 +125,7 @@ priv fn put(mut st: State, id: u64, raw: Value, value: Value, line: u64) -> u64 
         let highest = st.arrays[id].highest ?? -1
         if highest == std.i64.MAX { fail type_error(line, "array append would overflow") }
         key = .Numeric(.Integer(highest + 1))
-    } else {
+    } else if n > 0 {
         let pos = position(st, id, key)
         if pos != NONE {
             st.arrays[id].values[pos] = value

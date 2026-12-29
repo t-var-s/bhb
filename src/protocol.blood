@@ -1,0 +1,117 @@
+namespace bhb
+
+priv const FRAME_LIMIT: u64 = MEMORY_LIMIT + 262_144
+priv const MAGIC: u32 = 0x42484201
+
+@derive(Copy)
+priv struct BadFrame {}
+
+priv fn word(mut out: std.bytes.Bytes, n: u64) {
+    out.push_u32_be(n.to_u32())
+}
+
+priv fn part(mut out: std.bytes.Bytes, bytes: [u8]) {
+    word(mut out, bytes.len())
+    out.push_bytes(bytes)
+}
+
+priv fn read_word(raw: [u8], mut at: u64) -> u64 fails { BadFrame } {
+    if at > raw.len() || raw.len() - at < 4 { fail BadFrame {} }
+    let result = std.bytes.load_u32_be(raw, at)
+    at += 4
+    result.to_u64()
+}
+
+priv fn read_part(raw: [u8], mut at: u64, limit: u64) -> [u8] from { raw } fails { BadFrame } {
+    let len = read_word(raw, mut at)?
+    if len > limit || len > raw.len() - at { fail BadFrame {} }
+    let start = at
+    at += len
+    raw[start..at]
+}
+
+priv fn read_text_part(raw: [u8], mut at: u64, limit: u64) -> str fails { BadFrame } {
+    let bytes = read_part(raw, mut at, limit)?
+    std.text.from_utf8_slice(bytes) catch { std.Malformed { .. } => fail BadFrame {} }
+}
+
+priv fn decode_request(raw: [u8]) -> (str, str, WebInput) fails { BadFrame } {
+    let at: u64 = 0
+    if read_word(raw, mut at)? != MAGIC.to_u64() { fail BadFrame {} }
+    let app = read_text_part(raw, mut at, 4096)?
+    let data = read_text_part(raw, mut at, 4096)?
+    let script = read_text_part(raw, mut at, 4096)?
+    let method = read_text_part(raw, mut at, 16)?
+    let form = read_word(raw, mut at)?
+    let target = std.bytes.Bytes.from_vec(read_part(raw, mut at, HEAD_LIMIT)?.to_vec())
+    let headers = std.bytes.Bytes.from_vec(read_part(raw, mut at, HEAD_LIMIT)?.to_vec())
+    let body = std.bytes.Bytes.from_vec(read_part(raw, mut at, BODY_LIMIT)?.to_vec())
+    if at != raw.len() || form > 1 || !app.starts_with("/") || !data.starts_with("/") ||
+        !std.text.ascii_lower_str(script).ends_with(".bhb") || script.contains("\x00") || script.starts_with("/") {
+        fail BadFrame {}
+    }
+    (app, data, WebInput { method, script, target, headers, body, form: form == 1 })
+}
+
+priv fn encode_error(file: str, err: Error) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.new()
+    out.push_u32_be(MAGIC)
+    word(mut out, 0)
+    part(mut out, err.category)
+    part(mut out, file)
+    word(mut out, err.line & 0xffffffff)
+    part(mut out, err.message)
+    out
+}
+
+priv fn encode_response(st: State) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.new()
+    out.push_u32_be(MAGIC)
+    word(mut out, st.status.to_u64())
+    word(mut out, st.headers.len())
+    for h in st.headers {
+        part(mut out, h.name)
+        part(mut out, h.value)
+    }
+    word(mut out, st.output.len())
+    out
+}
+
+priv fn developer_error(category: str, file: str, row: u64, message: str) -> http.Response {
+    let text = "$category in $file on line $row\n$message"
+    let page = std.bytes.Bytes.new()
+    page.push_str("<!doctype html><meta charset=utf-8><title>BHB error</title><h1>BHB error</h1><pre>")
+    escape_html(mut page, text, 0, 1) catch { Error { .. } => return http.Response.text(500, "BHB error") }
+    page.push_str("</pre>")
+    http.Response { status: 500, content_type: "text/html; charset=UTF-8", headers: "", body: .Bytes(page.into_vec()) }
+}
+
+priv fn decode_response(raw: [u8]) -> http.Response fails { BadFrame } {
+    let at: u64 = 0
+    if read_word(raw, mut at)? != MAGIC.to_u64() { fail BadFrame {} }
+    let code = read_word(raw, mut at)?
+    if code == 0 {
+        let category = read_text_part(raw, mut at, 128)?
+        let file = read_text_part(raw, mut at, 4096)?
+        let row = read_word(raw, mut at)?
+        let message = read_text_part(raw, mut at, HEAD_LIMIT)?
+        if at != raw.len() || row == 0 { fail BadFrame {} }
+        return developer_error(category, file, row, message)
+    }
+    if code < 200 || code > 599 { fail BadFrame {} }
+    let count = read_word(raw, mut at)?
+    if count > HEAD_LIMIT / 64 { fail BadFrame {} }
+    let mime = "text/html; charset=UTF-8"
+    let headers = ""
+    for _ in 0..count {
+        let name = read_text_part(raw, mut at, HEAD_LIMIT)?
+        let value = read_text_part(raw, mut at, HEAD_LIMIT)?
+        if at > HEAD_LIMIT + 12 || !valid_header(name, value) { fail BadFrame {} }
+        if std.text.ascii_lower_str(name) == "content-type" { mime = move value }
+        else { headers.push("$name: $value\r\n") }
+    }
+    let bytes = read_part(raw, mut at, MEMORY_LIMIT)?
+    if at != raw.len() { fail BadFrame {} }
+    let body: http.Body = if code == 204 || code == 304 { .Empty } else { .Bytes(bytes.to_vec()) }
+    http.Response { status: code.to_u16(), content_type: move mime, headers: move headers, body }
+}

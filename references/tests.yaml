@@ -24,6 +24,8 @@ conventions:
     json-syntax: catchable. JSON input is invalid
     sql-not-from-source: PDO's prepare received text that was not written in the source code
     include-from-data-directory: an include or require names a file inside the data directory
+    path-outside-application-directory: an include or require names a file outside the application directory, or reaches it through a symbolic link
+    worker-error: the local server's process for one request crashed, was killed or returned an unusable answer
     step-limit: the request ran more evaluation steps, or copied more string data, than allowed
     depth-limit: the request nested function calls, or the source nested expressions, deeper than allowed
     time-limit: the request took longer than allowed

@@ -84,7 +84,7 @@ priv fn database_deadline(st: State, line: u64) fails { Error } {
     }
 }
 
-priv fn database_call(mut st: State, mut writers: Vec<Writer>, root: str,
+priv fn database_call(mut st: State, mut files: Vec<DatabaseFile>, root: str,
     method: Method, obj: Value, arg: Value, line: u64) -> Value
     needs { std.sys.Fs, std.sys.Clock, std.os.Libc, Directory } fails { Error } {
     database_deadline(st, line)?
@@ -109,7 +109,7 @@ priv fn database_call(mut st: State, mut writers: Vec<Writer>, root: str,
         let bound = if arg is .Missing { st.statements[id].params } else { share(mut st, arg) }
         let params = bindings(st, st.statements[id], bound, line)?
         st.statements[id].params = bound
-        query_database(mut st, mut writers, root, id, params, false, line)?
+        query_database(mut st, mut files, root, id, params, false, line)?
         return .Boolean(true)
     }
     let .Connection(conn) = obj else { fail type_error(line, "expected PDO") }
@@ -127,18 +127,18 @@ priv fn database_call(mut st: State, mut writers: Vec<Writer>, root: str,
         st.database_bytes += cost + extra
         let index = st.statements.len()
         st.statements.push(move q)
-        query_database(mut st, mut writers, root, index, [], true, line)?
+        query_database(mut st, mut files, root, index, [], true, line)?
         return .Statement(index)
     }
     if method is .LastId {
         let writer = st.connections[conn].writer
-        let n = if writer == NONE { 0i64 } else { writers[writer].db.last_insert_rowid() }
+        let n = if writer == NONE { 0i64 } else { files[writer].db.last_insert_rowid() }
         return input_text(mut st, "$n")?
     }
     if !(method is .Begin) && st.connections[conn].writer == NONE { fail sql_error(line, "no active transaction", .Transaction) }
-    let writer = ensure_writer(mut st, mut writers, root, conn, line)?
+    let writer = ensure_writer(mut st, mut files, root, conn, line)?
     let sql = match method { .Begin => "BEGIN IMMEDIATE", .Commit => "COMMIT", _ => "ROLLBACK" }
-    writers[writer].db.set_clock_wall_ns(std.sys.Clock.wall().ns)
-    let _ = writers[writer].db.exec(sql) catch { e => fail database_error(writers[writer].db, e, line) }
+    files[writer].db.set_clock_wall_ns(std.sys.Clock.wall().ns)
+    let _ = files[writer].db.exec(sql) catch { e => fail database_error(files[writer].db, e, line) }
     .Boolean(true)
 }

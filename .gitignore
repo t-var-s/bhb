@@ -13,3 +13,6 @@ __pycache__/
 # OS and editor files
 .DS_Store
 *.swp
+
+# Local Fieldbook demo
+/bench/crud/data/

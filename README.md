@@ -63,6 +63,35 @@ build/bhb run bench/hello.bhb
 
 bin/setup --source downloads the pinned Blood compiler, checks its SHA-256 and fetches the matching repository under vendor/. The initial package fetch uses that local clone and the committed package.lock. Blood requires offline mode to be lifted to populate an empty cache. Subsequent builds and tests use bin/blood offline. Blood's caches go to ~/.cache/bhb.
 
+## Try Fieldbook
+
+Fieldbook is a small contact directory with search, sorting, pagination, a JSON list and notes on each contact. The two versions live in bench/crud/bhb and bench/crud/php. From the project root, after building BHB, create the sample data once and start the app.
+
+~~~sh
+uv run bench/crud.py --seed bench/crud/data --rows 150
+build/bhb serve bench/crud/bhb --data bench/crud/data
+~~~
+
+Open http://127.0.0.1:8080/ or http://127.0.0.1:8080/api/. Try adding a contact and a note, editing the contact and deleting it. The seed command creates the tables and indexes outside the request path and refuses to overwrite an existing database. To try the PHP version on the same data, stop BHB and run the following command.
+
+~~~sh
+php -d opcache.enable_cli=1 -S 127.0.0.1:8080 -t bench/crud/php
+~~~
+
+These are local demos without authentication. Serve only the selected app folder. Its sibling data directory stays outside the web root.
+
+### Compare the servers
+
+The benchmark needs uv, ApacheBench (ab), ps and PHP with PDO SQLite, OPcache and CLI server worker support. It uses Python's standard library. The default run starts three loopback servers against separate temporary databases of 10,000 contacts each, verifies the pages and writes, then runs three interleaved rounds per scenario. It does not touch the demo database.
+
+~~~sh
+uv run bench/crud.py --verify
+uv run bench/crud.py
+uv run bench/crud.py --repeat 5 --scale 3
+~~~
+
+The last command increases the number of rounds and triples the requests per round. See Benchmarks in references/implementations.md for the workload, results and limitations.
+
 ## Test
 
 The tests need [uv](https://docs.astral.sh/uv/), lsof and pgrep. Server cases start and stop BHB on a free loopback port. The second command also needs PHP 8.3 or later with php-cgi: it checks the expectations themselves against the official PHP.
@@ -81,7 +110,7 @@ bin/blood test
 - references/blood.md: what we know about Blood, why BHB starts from a value-only subset of PHP, and the risks that come with the choice
 - src/: the interpreter, CLI and local HTTP server
 - tests/: the test runner, the list of cases that pass today, and BHB's canonical names defined in PHP for the oracle
-- bench/: the two benchmarks where BHB aims to beat PHP (cold start, escaped template rendering)
+- bench/: cold start, escaped template rendering and the Fieldbook server comparison
 - bin/blood: the only way this project runs Blood; it checks the version pinned in toolchain.yaml and keeps Blood offline
 
 ## License

@@ -131,7 +131,7 @@ bhb serve DIRECTORY [--port N] [--data DIR] binds 127.0.0.1 on port 8080 by defa
 
 - The parser compiles directly to a flat register program. Expression frames handle precedence and delimiters. A separate stack keeps blocks open across template tags. Forward branches are resolved when the corresponding block or lazy expression closes. A final pass preloads literal registers, skips inert nodes and combines simple variable and index reads.
 - The evaluator borrows that immutable program. Each render starts with fresh variables, registers, string and array storage, step counter and output buffer. Each node names a source line and the next instruction. Branches can jump back into a loop or skip unevaluated operands. Output instructions distinguish raw echo, escaped echo and literal source spans.
-- A PDO value or PDOStatement value holds a request-local index. Slots are never reused. The collector finds live statements in variables, foreach snapshots and nested arrays, then traces their bound scalar arrays and unread results. Dead statement slots drop SQL, bindings and results. A separate linear vector owns the open writers and their directory descriptors. The evaluator drains it on every return path, including exit, errors and limits. Closing rolls back an unfinished transaction.
+- A PDO value or PDOStatement value holds a request-local index. Slots are never reused. The collector finds live statements in variables, foreach snapshots and nested arrays, then traces their bound scalar arrays and unread results. Dead statement slots drop SQL, bindings and results. A separate linear vector owns the open database connections and their directory descriptors. The evaluator drains it on every return path, including exit, errors and limits. Closing rolls back an unfinished transaction.
 - A value is a small copyable enum. Strings and arrays use indices into request vectors. Those indices stay stable between collections. The Blood ownership checker cannot prove index validity, so the evaluator tests also run with collection forced on every loop back-edge.
 - Only a jump from a loop body or continue to its next iteration can trigger collection. Expressions have finished at these points. The collector resets temporary registers to their initial values and retains each active foreach source and cursor, identified by whether the destination lies in that loop. A jump inside a match expression cannot trigger collection. An include is a statement, so every suspended caller is also between expressions. The collector records each suspended include position by file and retains the foreach snapshots surrounding those positions. Re-entering an active file is forbidden.
 - A function call or an include as an operand could leave a temporary live in a suspended expression. Resetting the registers during a loop in that callee would lose the temporary. Before adding user functions, keep a separate register frame per activation and trace live caller registers, locals and arguments, or restrict collection to points where no such values exist.
@@ -165,7 +165,7 @@ bhb serve DIRECTORY [--port N] [--data DIR] binds 127.0.0.1 on port 8080 by defa
 BHB uses Blood's pkg/bsqlite with a random SipKey. Both the CLI and the server use the same evaluator. The database engine reads and writes SQLite 3 files. No system SQLite library is linked.
 
 - Only new PDO('sqlite:NAME') constructs a connection. PDO accepts prepare, beginTransaction, commit, rollBack and lastInsertId. Statements accept execute, fetch, fetchAll and rowCount. Method names are case-insensitive. Fetches require the associative mode, PDO::FETCH_ASSOC. The missing mode would mean FETCH_BOTH in PHP. Handles support identity and truth tests. Their numeric indices are invisible to scripts.
-- A constructor checks the name and directory. It opens no database until needed. Existing databases start with short-lived readers for preparing and running reads. Preparing a write, beginning a transaction or needing to create a missing database opens a checked writer, retained for that connection until request end. Later reads use that same writer. lastInsertId returns a string, initially "0". The underlying statement is prepared to validate SQL and arity, then prepared again for execution because the connection may have changed.
+- A constructor checks the name and directory. It opens no database until needed. The request retains one read-only database at the end of the vector, after all writers. Each read checks the directory and file identities again. Reusing the reader for the same PDO connection and file saves an open and close on prepare and execute. Switching to another connection or starting a write pops and closes the reader first, so reader locks cannot block promotion to a writer. Each executed query still gets a fresh snapshot. Preparing a write, beginning a transaction or needing to create a missing database opens a checked writer, retained for that connection until request end. Later reads use that same writer. lastInsertId returns a string, initially "0". The underlying statement is prepared to validate SQL and arity, then prepared again for execution because the connection may have changed.
 - One active bsqlite statement would block every other operation on the same connection. Instead execute drains it into request arrays and calls finish before returning. On failure it calls cancel. Each statement handle has its own cursor, change count and parameter snapshot. A partly read result stays stable across writes. fetch moves out one row and returns false at the end. fetchAll takes the remaining rows. Executing again resets the cursor and reuses the previous bindings if the argument is omitted.
 - prepare checks the source flag before opening the database. A missing flag gives sql-not-from-source and suggests binding values. The SQL scanner skips strings, quoted identifiers and comments. Each ? gets one position. Each distinct :name gets one position in order of appearance. Repeated names use one value. A keyed execute argument accepts name and :name. A list uses zero-based positions. The prepared engine parameter count must agree. Numbered positions and other placeholder forms are refused. SQL nesting is capped at 128 parentheses. Scripts cannot change connection settings through PRAGMA or attach databases.
 - PHP 8.6.1 and BHB bind every non-null parameter as text. True becomes "1" and false becomes "". SQLite then applies column affinity. Invalid UTF-8 parameters fail with database-error. Result integers and floats stay numeric, NULL becomes null and text and blobs become untrusted byte strings. Later columns overwrite earlier ones of the same name.
@@ -356,6 +356,111 @@ Eight processes each ran 500 inserts, 500 updates and 250 deletes, in groups of 
 
 Three truncations and ten single-bit changes were tried on copies of the 20,000-row file. No probe trapped or hung. The trusted writer refused the truncations but accepted three modified files, including one sqlite3 called malformed. Checked BHB opens rejected that file and the truncations with database-error. Two payload changes passed both checks. Structural verification cannot detect arbitrary changes to data.
 
+### 3. Fieldbook over HTTP
+
+Fieldbook is a contact directory with per-contact notes. The BHB and PHP applications in bench/crud share routes, HTML and CSS. Both use a separate setup step to build the schema, foreign key with cascading delete, indexes and sample data. This keeps DDL off read paths. Editing increments a revision even if the submitted values happen to be unchanged. The two apps are local examples without accounts or session protection.
+
+Run uv run bench/crud.py after a release build. Measured on an Apple M4 with macOS 27.3.1, Blood 0.0.26 and PHP 8.6.1. The default run took 47.13 seconds. The harness started three servers on loopback with isolated copies of the app and independent WAL databases of 10,000 contacts and 20,000 notes. The BHB server used eight dynamic request slots. PHP-1 used the default php -S configuration. PHP-8 set PHP_CLI_SERVER_WORKERS=8. On this machine the original process also accepted requests, for nine PHP processes in all. Both PHP runs enabled CLI OPcache, disabled JIT, set file_update_protection to zero for the fresh copies and verified all ten application scripts in opcache_get_status.
+
+The harness first compared response bodies byte for byte, including search and paging variants, Unicode and HTML escaping, validation errors and missing contacts. It checked the status and destination of each redirect and verified note creation, editing and cascading deletion. PHP closes single-row cursors after fetching. Leaving one active across a write produced locked database errors in the first concurrent PHP trial. BHB already drains a statement during execute.
+
+ApacheBench used a fresh connection per request at concurrency 1 and 8. Each measurement used three rounds, rotating the starting server. Per round there were 1,200 requests for CSS, 320 for each of the 50-row list, detail, new form and JSON list, 80 for a name or company search for Silva with company sorting and 112 each for insert and update. The writes POST form data, expect 303 and do not follow the redirect. Every update targets contact 42. The runner checks actual redirect codes because ApacheBench counts 303 and 500 together as non-2xx. Each scenario ends with integrity_check, foreign_key_check, a contact count and a revision check. All passed.
+
+#### Measured results
+
+Each line gives server and concurrency, throughput mean ± sample standard deviation with minimum and maximum, median and 95th percentile latency in milliseconds, total errors and peak sampled RSS. Latencies are medians of the three per-round percentiles. RSS sums the parent and descendants visible to ps during load. It can miss short-lived processes and counts shared pages more than once, particularly for PHP workers and OPcache. Sampling and local traffic also consume CPU on the test machine.
+
+- Static CSS
+  - BHB at 1 averaged 7643.7 ± 149.3 requests/s (7481.6–7775.8), 0.1/0.1 ms, 0 errors, 4.8 MiB.
+  - PHP-1 at 1 averaged 14781.5 ± 189.9 requests/s (14585.6–14964.6), 0.1/0.1 ms, 0 errors, 30.5 MiB.
+  - PHP-8 at 1 averaged 2526.8 ± 25.0 requests/s (2504.5–2553.8), 0.4/0.4 ms, 0 errors, 98.1 MiB.
+  - BHB at 8 averaged 27363.7 ± 1079.9 requests/s (26121.0–28074.1), 0.3/0.4 ms, 0 errors, 5.3 MiB.
+  - PHP-1 at 8 averaged 34911.8 ± 329.7 requests/s (34553.3–35202.0), 0.2/0.2 ms, 0 errors, 30.6 MiB.
+  - PHP-8 at 8 averaged 9194.8 ± 251.3 requests/s (8904.9–9348.3), 0.9/1.6 ms, 0 errors, 98.9 MiB.
+
+- List
+  - BHB at 1 averaged 301.1 ± 9.6 requests/s (289.9–306.7), 3.2/3.5 ms, 0 errors, 14.5 MiB.
+  - PHP-1 at 1 averaged 1729.5 ± 51.2 requests/s (1673.6–1774.3), 0.5/0.6 ms, 0 errors, 30.6 MiB.
+  - PHP-8 at 1 averaged 1082.3 ± 22.0 requests/s (1057.3–1098.4), 0.9/1.1 ms, 0 errors, 107.3 MiB.
+  - BHB at 8 averaged 1388.6 ± 47.8 requests/s (1334.0–1422.8), 5.2/8.3 ms, 0 errors, 46.1 MiB.
+  - PHP-1 at 8 averaged 1891.9 ± 208.7 requests/s (1651.1–2021.1), 3.8/4.5 ms, 0 errors, 30.6 MiB.
+  - PHP-8 at 8 averaged 5006.4 ± 111.4 requests/s (4916.4–5131.1), 1.5/2.5 ms, 0 errors, 107.8 MiB.
+
+- Search
+  - BHB at 1 averaged 138.2 ± 1.9 requests/s (136.1–139.9), 7.2/7.6 ms, 0 errors, 12.8 MiB.
+  - PHP-1 at 1 averaged 278.8 ± 0.9 requests/s (278.1–279.9), 3.6/3.7 ms, 0 errors, 30.6 MiB.
+  - PHP-8 at 1 averaged 236.0 ± 4.1 requests/s (232.1–240.2), 4.2/4.7 ms, 0 errors, 108.4 MiB.
+  - BHB at 8 averaged 705.9 ± 4.4 requests/s (700.8–709.0), 10.0/13.6 ms, 0 errors, 50.3 MiB.
+  - PHP-1 at 8 averaged 286.7 ± 2.9 requests/s (284.3–289.9), 27.9/28.4 ms, 0 errors, 30.6 MiB.
+  - PHP-8 at 8 averaged 1025.5 ± 265.0 requests/s (723.7–1219.9), 5.9/8.9 ms, 0 errors, 108.5 MiB.
+
+- Detail
+  - BHB at 1 averaged 358.5 ± 5.1 requests/s (352.7–361.8), 2.7/3.0 ms, 0 errors, 11.6 MiB.
+  - PHP-1 at 1 averaged 1941.7 ± 324.9 requests/s (1572.2–2182.9), 0.4/0.5 ms, 0 errors, 30.7 MiB.
+  - PHP-8 at 1 averaged 1424.0 ± 52.3 requests/s (1388.7–1484.2), 0.8/0.9 ms, 0 errors, 108.7 MiB.
+  - BHB at 8 averaged 1544.7 ± 75.8 requests/s (1479.6–1628.0), 4.3/9.2 ms, 0 errors, 21.3 MiB.
+  - PHP-1 at 8 averaged 2588.0 ± 26.0 requests/s (2566.8–2617.0), 2.9/3.5 ms, 0 errors, 30.7 MiB.
+  - PHP-8 at 8 averaged 5572.7 ± 275.4 requests/s (5300.6–5851.3), 1.3/2.7 ms, 0 errors, 108.8 MiB.
+
+- Form
+  - BHB at 1 averaged 461.5 ± 4.3 requests/s (456.6–464.4), 2.1/2.3 ms, 0 errors, 8.7 MiB.
+  - PHP-1 at 1 averaged 6502.2 ± 428.4 requests/s (6214.3–6994.5), 0.1/0.2 ms, 0 errors, 30.8 MiB.
+  - PHP-8 at 1 averaged 2068.6 ± 62.6 requests/s (2030.6–2140.9), 0.5/0.5 ms, 0 errors, 108.9 MiB.
+  - BHB at 8 averaged 1991.3 ± 28.8 requests/s (1968.0–2023.5), 3.6/5.8 ms, 0 errors, 17.3 MiB.
+  - PHP-1 at 8 averaged 10539.3 ± 354.9 requests/s (10320.2–10948.8), 0.7/0.8 ms, 0 errors, 30.8 MiB.
+  - PHP-8 at 8 averaged 7711.0 ± 160.3 requests/s (7529.4–7833.0), 1.0/1.7 ms, 0 errors, 108.9 MiB.
+
+- JSON list
+  - BHB at 1 averaged 304.9 ± 10.8 requests/s (292.7–312.9), 3.2/3.4 ms, 0 errors, 14.8 MiB.
+  - PHP-1 at 1 averaged 1776.5 ± 29.1 requests/s (1742.9–1794.7), 0.5/0.6 ms, 0 errors, 30.8 MiB.
+  - PHP-8 at 1 averaged 1184.2 ± 13.4 requests/s (1169.6–1196.0), 0.9/1.0 ms, 0 errors, 109.3 MiB.
+  - BHB at 8 averaged 1438.6 ± 25.9 requests/s (1417.2–1467.3), 5.0/8.0 ms, 0 errors, 35.6 MiB.
+  - PHP-1 at 8 averaged 2100.9 ± 51.9 requests/s (2054.0–2156.7), 3.6/4.3 ms, 0 errors, 30.8 MiB.
+  - PHP-8 at 8 averaged 4331.8 ± 1384.6 requests/s (2744.0–5287.9), 1.4/2.6 ms, 0 errors, 109.4 MiB.
+
+- Insert
+  - BHB at 1 averaged 56.2 ± 1.2 requests/s (54.8–57.2), 17.1/21.9 ms, 0 errors, 12.4 MiB.
+  - PHP-1 at 1 averaged 1459.8 ± 62.6 requests/s (1396.9–1522.1), 0.7/0.8 ms, 0 errors, 30.9 MiB.
+  - PHP-8 at 1 averaged 1098.8 ± 42.5 requests/s (1049.7–1124.9), 1.0/1.1 ms, 0 errors, 110.5 MiB.
+  - BHB at 8 averaged 281.2 ± 5.3 requests/s (275.2–285.0), 13.8/99.6 ms, 0 errors, 55.0 MiB.
+  - PHP-1 at 8 averaged 1728.1 ± 87.7 requests/s (1643.1–1818.3), 4.5/5.3 ms, 0 errors, 30.9 MiB.
+  - PHP-8 at 8 averaged 2486.9 ± 295.2 requests/s (2148.3–2690.2), 0.8/10.3 ms, 0 errors, 110.8 MiB.
+
+- Update
+  - BHB at 1 averaged 52.9 ± 0.6 requests/s (52.3–53.4), 18.8/22.0 ms, 0 errors, 12.7 MiB.
+  - PHP-1 at 1 averaged 1395.8 ± 47.7 requests/s (1346.0–1441.1), 0.7/0.8 ms, 0 errors, 31.0 MiB.
+  - PHP-8 at 1 averaged 1063.8 ± 30.6 requests/s (1038.2–1097.7), 1.0/1.1 ms, 0 errors, 110.8 MiB.
+  - BHB at 8 averaged 292.6 ± 4.5 requests/s (287.7–296.4), 12.3/90.1 ms, 0 errors, 58.9 MiB.
+  - PHP-1 at 8 averaged 1634.3 ± 36.0 requests/s (1603.0–1673.6), 4.7/5.5 ms, 0 errors, 31.0 MiB.
+  - PHP-8 at 8 averaged 2882.8 ± 665.6 requests/s (2361.7–3632.6), 0.9/5.2 ms, 0 errors, 110.9 MiB.
+
+PHP-8 won all dynamic scenarios at both concurrency levels. BHB served concurrent searches faster than PHP-1 and static CSS faster than PHP-8. PHP-1 won static CSS and the new form in both tests. BHB used less sampled memory than PHP-8, but concurrent lists and writes used more than PHP-1. These results compare local development servers. PHP reuses running interpreters and cached code. BHB starts an isolated process and recompiles the template and all its includes per request. Server logs go to a temporary file. Neither benchmark pays for network distance, TLS, authentication or session storage.
+
+#### Writes with matching disk flushes
+
+The write results above mostly compare durability settings, not BHB with PHP. On macOS PHP's SQLite flushes with fsync, which does not make the drive empty its cache. bsqlite uses an ordered barrier for each commit and a full flush (F_FULLFSYNC) around checkpoints. On this machine, medians over 60 writes were about 0.03 ms for fsync, 0.3 ms for the barrier and 4 ms for the full flush. Every request here closes the last connection, so every write pays for a checkpoint.
+
+A later run of the same benchmark added PHP-8F: PHP-8 with PRAGMA checkpoint_fullfsync on, the closest SQLite setting to what bsqlite does. Commits still use the weaker fsync there. It is measured for writes only. Means in requests per second, three rounds, no errors:
+
+- Insert at 1: BHB 55.4, PHP-1 1418.0, PHP-8 1087.9, PHP-8F 78.2.
+- Insert at 8: BHB 277.2, PHP-1 1742.4, PHP-8 3079.0, PHP-8F 1494.5.
+- Update at 1: BHB 54.0, PHP-1 1423.9, PHP-8 1110.5, PHP-8F 82.1.
+- Update at 8: BHB 283.2, PHP-1 1647.5, PHP-8 3309.7, PHP-8F 1639.5.
+
+With matching flushes PHP is about 1.4 to 1.5 times as fast as BHB one request at a time, instead of about 26 times. At concurrency 8 it stays five to six times as fast.
+
+Clients that open a new connection for every request can run out of local ports after about 16,000 requests on macOS. It looks like a failed request but never reaches the server. A separate stress run of about 50,000 mixed requests, over a third of them concurrent updates, had no other failures and passed integrity_check.
+
+#### Request costs before and after reader reuse
+
+Temporary instrumented release builds timed 60 sequential loopback requests after five warmups each. The figures below are arithmetic means in milliseconds. In order they measure process launch through child input decoding, loading and compiling all source files, opening the database, preparing and executing queries including row conversion, remaining evaluation and rendering, closing databases, then the remaining HTTP and process overhead including client work and reaping. Small differences in the totals are rounding.
+
+- List before reuse took 4.352 ms (1.451, 0.343, 0.835, 0.550, 0.125, 0.397, 0.649). After reuse it took 3.303 ms (1.358, 0.332, 0.272, 0.496, 0.111, 0.122, 0.612).
+- Detail before reuse took 3.691 ms (1.348, 0.391, 0.815, 0.099, 0.101, 0.368, 0.568). After reuse it took 2.736 ms (1.301, 0.378, 0.267, 0.088, 0.091, 0.101, 0.510).
+- Insert before reuse took 18.144 ms (1.491, 0.413, 2.195, 4.964, 0.049, 8.337, 0.694). After reuse it took 17.859 ms (1.448, 0.402, 2.141, 4.826, 0.048, 8.341, 0.654). The insert path opens a writer directly. The difference is ordinary timing variation.
+
+Two queries previously opened and closed four readers. Sharing one within a request saved about 0.85 ms of database setup and teardown. No query results or database handles survive the request. The remaining large costs are process isolation for reads and durable commits plus final close for writes.
+
 ## Testing
 
 - uv run tests/run.py checks a built BHB against the cases listed in tests/implemented.txt, and --all also tries the rest. The list only grows: a case goes in when it first passes.
@@ -396,6 +501,12 @@ Throwaway programs built with Blood v0.0.26 on an Apple M4 with macOS. Nothing h
 - Fetches currently buffer all rows during execute, including when a caller will read only one. Use LIMIT for bounded pages. An unbounded 200,000-row list stopped with memory-limit. Cross joins of that table with itself returned database-error within a second and the next HTTP request succeeded. The engine can allocate substantial temporary storage before yielding even one row. A projected cross join reached about 221 MiB RSS, beyond the evaluator's 128 MiB estimate. There is no public bsqlite interrupt hook or per-query memory budget. A single engine call can only be stopped externally by the server deadline. Consider an OS limit or an engine budget before production.
 - The configured data directory must be private and stable. The descriptor walk and identity checks do not protect against a local user adding a hard link after admission. The public API exposes no database descriptor to compare directly. Check for a descriptor-based open at future Blood upgrades.
 - bsqlite has gaps including recursive CTEs, RIGHT, FULL and NATURAL joins, REGEXP and some correlated subqueries. Error detail can be as short as "not found". Keep checked writer admission. The trusted variant skips B-tree and freelist verification and trusts secondary indexes. A damaged database may produce wrong rows and accept writes.
+
+#### Keeping a database open between requests
+
+An idle external SQLite connection reduced the Fieldbook insert mean from 17.859 to 5.142 ms. The query stage fell from 4.826 to 0.651 ms and final close from 8.341 to 0.017 ms. This was an experiment only. A second sqlite3 process could insert while the connection was idle, but changing journal mode to DELETE failed with database is locked until the idle connection closed. The WAL and shared memory files also stayed present. A developer replacing only the main file could leave the wrong sidecars beside it.
+
+A future experiment could use a separate supervised child holding an idle connection to a specifically configured database, with no open transaction. It would have to detect replacement by device and inode, give up the connection on deletion or external maintenance, and preserve committed data through forced termination and recovery. No such child runs today. Retain the checked admission walk and normal durability settings until those guarantees are demonstrated.
 
 ### Local web server
 

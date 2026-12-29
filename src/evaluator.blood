@@ -22,6 +22,7 @@ priv struct State {
     status: u16 = 200,
     headers: Vec<WebHeader> = [],
     header_bytes: u64 = 0,
+    reader: Option<Reader> = .None,
     connections: Vec<Connection> = [],
     statements: Vec<Query> = [],
     database_bytes: u64 = 0,
@@ -137,8 +138,8 @@ priv fn execute(source: [u8], tree: Program) -> State needs { std.sys.Fs, std.sy
 
 priv fn run_program(source: [u8], tree: Program, interval: u64, req: WebInput = WebInput {})
     -> State needs { std.sys.Fs, std.sys.Clock, std.os.Libc, Directory } fails { Error } {
-    let writers: Vec<Writer> = Vec.new_linear()
-    defer close_writers(move writers)
+    let files: Vec<DatabaseFile> = Vec.new_linear()
+    defer close_files(move files)
     let st = State {
         started: if tree.has_database { std.perf.now_ns() } else { 0 },
         seen: Vec.filled(tree.file_count, false),
@@ -287,7 +288,7 @@ priv fn run_program(source: [u8], tree: Program, interval: u64, req: WebInput = 
             .Pdo { method, receiver, arg } => {
                 let obj = if receiver == NONE { Value.Null } else { st.regs[receiver] }
                 let param = if arg == NONE { Value.Missing } else { st.regs[arg] }
-                database_call(mut st, mut writers, tree.data, method, obj, param, line)?
+                database_call(mut st, mut files, tree.data, method, obj, param, line)?
             },
             .Call { function, args } => call(mut st, function, tree.calls[args], line)?,
             .Begin(source_id) => {

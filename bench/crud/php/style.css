@@ -1,0 +1,77 @@
+:root {
+  --ink:#153e37; --paper:#f6f5ee; --line:#dddfd4; --quiet:#596a63; --leaf:#11604e;
+  color:var(--ink); background:var(--paper); font:16px/1.5 system-ui,sans-serif;
+}
+* { box-sizing:border-box }
+body,h1,h2,dd { margin:0 }
+body { display:flex; flex-direction:column; min-height:100vh }
+.wrap { width:min(1080px,92%); margin-inline:auto }
+main { flex:1; padding-block:clamp(2rem,5vw,4rem) }
+header { background:#fffef9; border-bottom:1px solid var(--line) }
+nav,footer,.line,.actions,.filters,.brand { display:flex; align-items:center; gap:1rem }
+nav,footer,.line { flex-wrap:wrap }
+header nav { min-height:5rem; padding-block:.8rem }
+a { color:var(--leaf); text-underline-offset:.2em }
+a:hover { color:#883c1e; text-decoration:underline }
+:focus-visible { outline:3px solid #ad5600; outline-offset:3px }
+.brand { gap:.6rem; margin-right:auto; font:bold 1.65rem Georgia,serif; color:var(--ink); letter-spacing:-.05em }
+nav a,.button,.back,th a { text-decoration:none; font-weight:600 }
+button,.button,input,textarea,select { font:inherit; border-radius:.6rem; padding:.7rem 1rem; min-height:46px }
+button,.button { background:var(--leaf); color:white; border:0; cursor:pointer; font-weight:600; white-space:nowrap; display:inline-block }
+button:hover,.button:hover { background:var(--ink); color:white; text-decoration:none }
+input,select,textarea { color:inherit; background:white; border:1px solid #aebcb3; width:100%; min-width:0 }
+textarea { resize:vertical; display:block; margin-bottom:.75rem }
+.line,footer { justify-content:space-between }
+.line,.narrow h1 { margin-bottom:1.55rem }
+h1,h2 { font:normal clamp(2.4rem,5vw,3.8rem)/1.1 Georgia,serif; letter-spacing:-.045em; overflow-wrap:anywhere }
+h2 { font-size:1.85rem; margin-bottom:1.2rem }
+small { background:#e0eade; font:600 1rem system-ui; padding:.35rem .7rem; border-radius:2rem; vertical-align:middle; letter-spacing:0 }
+.filters { margin-bottom:1.5rem; gap:.65rem }
+.search { position:relative; flex:1 }
+.search input { padding-left:2.9rem }
+.search svg { position:absolute; top:50%; transform:translateY(-50%); left:1rem; color:var(--quiet) }
+.panel { background:#fffefb; border:1px solid var(--line); padding:clamp(1.2rem,3vw,2.1rem); border-radius:1rem; box-shadow:0 4px 12px #20352b05; min-width:0 }
+.directory { padding:0; overflow:hidden }
+table { width:100%; border-collapse:collapse; text-align:left; font-size:.94rem; table-layout:fixed }
+td,th { padding:1rem 1.3rem; overflow-wrap:anywhere; border-bottom:1px solid var(--line) }
+th:nth-child(3) { width:32% }
+th:nth-child(4) { width:20% }
+thead,tbody tr:hover { background:#edf1e8 }
+thead,dt,.label { color:var(--quiet); text-transform:uppercase; font-size:.73rem; font-weight:700; letter-spacing:.11em }
+td,.subtle,footer,.editor span { color:var(--quiet) }
+footer,.subtle,.editor span,.pager { font-size:.9rem }
+footer { border-top:1px solid var(--line); padding:1.5rem 0 }
+.pager { padding:1.1rem 1.3rem }
+.pager span { margin-right:auto }
+.columns { display:grid; grid-template-columns:2fr 3fr; align-items:start; gap:1.4rem }
+dd,.note { overflow-wrap:anywhere }
+dd { margin:.25rem 0 1.3rem }
+.note,details { border-top:1px solid var(--line); padding-top:1.25rem; margin:1.25rem 0 0 }
+.note { white-space:pre-wrap }
+summary,.error,[role=alert] { color:#a3301e }
+summary { cursor:pointer }
+.danger { background:#a3301e }
+.back { display:inline-block; margin-bottom:1.25rem }
+.narrow { max-width:590px; margin:auto }
+.editor label { display:block; margin:1.25rem 0 .4rem; font-weight:600 }
+.editor label:first-child { margin-top:0 }
+.editor span { font-weight:normal; margin-left:.3rem }
+.actions { margin-top:1.7rem }
+[aria-invalid] { border-color:#a3301e }
+.error { margin:.35rem 0; font-size:.9rem }
+.empty { text-align:center; padding-block:4rem }
+.sr,.skip:not(:focus) { position:absolute; width:1px; height:1px; clip-path:inset(50%); overflow:hidden; white-space:nowrap }
+@media(max-width:800px) {
+  .columns { grid-template-columns:1fr }
+  .filters { flex-wrap:wrap }
+  .search { flex-basis:100% }
+  .filters label:nth-child(2) { flex:1 }
+  thead,header nav>a:nth-child(2) { display:none }
+  table,tbody,tr,th,td { display:block; width:100% }
+  tbody tr { padding:1rem; border-bottom:1px solid var(--line) }
+  th,td { padding:.1rem; border:0 }
+  th a { display:block; font-size:1.1rem }
+  .pager { gap:.6rem; padding:1rem }
+  .brand { font-size:1.35rem }
+  header nav { gap:.4rem }
+}

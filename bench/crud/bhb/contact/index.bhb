@@ -1,0 +1,48 @@
+<?php
+$page = 'contact';
+include '../parts/db.bhb';
+include '../parts/find.bhb';
+$note = '';
+$error = '';
+if ($_SERVER['REQUEST_METHOD'] === 'POST') {
+    $note = $_POST['body'] ?? '';
+    if (str_trim($note) === '' || str_length($note) > 2000) {
+        $error = 'Enter a note of up to 2,000 bytes.';
+        http_response_code(422);
+    } else {
+        $db->prepare('INSERT INTO notes (contact_id, body) VALUES (?, ?)')->execute([$id, str_trim($note)]);
+        http_response_code(303);
+        header("Location: /contact/?id=$id");
+        exit;
+    }
+}
+$notes = $db->prepare('SELECT body FROM notes WHERE contact_id = ? ORDER BY id DESC');
+$notes->execute([$id]);
+$entries = $notes->fetchAll(PDO::FETCH_ASSOC);
+$title = $contact['name'];
+include '../parts/top.bhb';
+?>
+<a class="back" href="/">← All contacts</a>
+<div class="line"><h1><?= $title ?></h1><a class="button" href="/edit/?id=<?= $id ?>">Edit contact</a></div>
+<div class="columns">
+<section class="panel"><h2>Details</h2>
+<dl>
+<dt>Company</dt><dd><?= $contact['company'] ?: '—' ?></dd>
+<dt>Email</dt><dd><a href="mailto:<?= $contact['email'] ?>"><?= $contact['email'] ?></a></dd>
+<dt>Phone</dt><dd><?= $contact['phone'] ?: '—' ?></dd>
+</dl>
+<details><summary>Delete contact</summary>
+<p>This will permanently delete the contact and all their notes.</p>
+<form action="/delete/?id=<?= $id ?>" method="post"><button class="danger">Delete permanently</button></form>
+</details></section>
+<section class="panel"><h2>Notes <small><?= array_count($entries) ?></small></h2>
+<form method="post">
+<label for="body" class="sr">New note</label>
+<textarea id="body" name="body" rows="3" placeholder="Add a note…" required><?= $note ?></textarea>
+<?php if ($error): ?><p role="alert"><?= $error ?></p><?php endif; ?>
+<button>Add note</button></form>
+<?php foreach ($entries as $entry): ?>
+<p class="note"><?= $entry['body'] ?></p>
+<?php endforeach; ?>
+</section></div>
+<?php include '../parts/end.bhb'; ?>

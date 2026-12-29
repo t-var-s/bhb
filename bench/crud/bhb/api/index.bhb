@@ -1,0 +1,6 @@
+<?php
+$page = 'api';
+include '../parts/db.bhb';
+include '../parts/list.bhb';
+header('Content-Type: application/json; charset=utf-8');
+echo json_encode(['total' => $total, 'page' => $number, 'contacts' => $rows]);

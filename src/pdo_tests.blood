@@ -100,3 +100,27 @@ test "literal fields fall back to normal insertion for duplicates, numeric keys 
         check_template(r#"<?php $a=['a'=>1,'b'=>2,'a'=>3,'0'=>4,'d'=>5,'e'=>6];echo json_encode($a),$a['e'];"#, r#"{"a":3,"b":2,"0":4,"d":5,"e":6}6"#)?
     }
 }
+
+test "releasing the reader leaves writer indices and transactions intact" {
+    provide { std.sys.Host, std.os.Libc, std.sys.FsSys, Directory } {
+        let tree = compile_test("")?
+        let st = execute("", tree)?
+        let files: Vec<DatabaseFile> = Vec.new_linear()
+        defer close_files(move files)
+        for _ in 0..2 {
+            let dir = std.os.DirFd.open_dir(".")?
+            let db = bsqlite.Database.open_memory_rw_with_key(st.seed) catch {
+                e => { std.os.DirFd.close_quiet(move dir); fail e }
+            }
+            files.push_linear(DatabaseFile { dir, db })
+        }
+        let _ = files[0].db.exec("BEGIN IMMEDIATE")?
+        st.connections.push(Connection { name: "writer", writer: 0 })
+        let location = Location { parent: std.sys.FileId { dev: 1, low: 2 }, file: .Some(std.sys.FileId { dev: 1, low: 3 }) }
+        st.reader = .Some(Reader { connection: 1, location })
+        assert ensure_writer(mut st, mut files, ".", 0, 1)? == 0
+        release_reader(mut st, mut files)
+        assert st.reader.is_none() && files.len_linear() == 1
+        assert files[0].db.is_in_transaction()
+    }
+}

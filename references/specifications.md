@@ -53,7 +53,7 @@ Background for the choice of Blood and for the value-only subset approach is in 
 
 - Proposed: BHB is described publicly as "a small PHP-inspired templating language written in Blood", never as PHP or as PHP-compatible.
 - Proposed naming rule: a function name that also exists in PHP means exactly what it means in PHP. Anything that behaves differently gets a name PHP does not use. This protects PHP developers from familiar names with surprising behavior, and it keeps the official php command usable as a test reference.
-- Proposed: the official php command is an internal test reference only. A small polyfill.php defines BHB's canonical names in terms of PHP's (familiar aliases need nothing, they are PHP's own functions), so every BHB program that runs without errors also runs under PHP 8 (with the polyfill, and with each <?= expr ?> rewritten to escape) and produces the same output.
+- Proposed: the official php command is an internal test reference only. A small polyfill.php defines BHB's canonical names in terms of PHP's (familiar aliases need nothing, they are PHP's own functions), so every BHB program that runs without errors also runs under PHP 8 (with the polyfill, and with each <?bhb rewritten to <?php and each <?= expr ?> rewritten to escape) and produces the same output.
 - Proposed: BHB source files use the extension .bhb, so nobody mistakes them for PHP files and no web server hands them to PHP by accident.
 - Decided: BHB is stricter than PHP where PHP would only warn. Reading an undefined variable or a missing array key, and similar situations PHP reports as warnings or deprecations, stop the request with an error. ?? and isset are the ways to read optional values.
 - Decided: built-in functions throw on failure instead of returning false. For example, reading a missing file is an error, not false.
@@ -118,7 +118,7 @@ Background for the choice of Blood and for the value-only subset approach is in 
 
 ### Templating
 
-- Proposed: text outside BHB tags is output as-is, and the tags are <?php ... ?> and <?= ... ?>, as in PHP.
+- Decided: text outside BHB tags is output as-is. The tags are <?php ... ?>, also written <?bhb ... ?>, and <?= ... ?>.
 - Decided: <?= expr ?> escapes the value for HTML, exactly as html_escape does (escaping &, <, >, double and single quotes; invalid UTF-8 replaced with U+FFFD).
 - Proposed: echo and print inside <?php ... ?> print raw, as in PHP. They are the explicit way to output trusted HTML or other formats such as JSON.
 - Proposed: html_escape stays available for code that builds HTML strings. Wrapping it inside <?= ... ?> escapes twice, so documentation should warn PHP developers about the habit.

@@ -430,6 +430,38 @@ tests:
     expect:
       error: division-by-zero
 
+  - id: semantics.modulo_whole_numbers
+    status: proposed
+    oracle: php
+    source: |-
+      <?php echo '1e3' % 7, '|', '5.0' % 3, '|', 8.0 % 3, '|', '9223372036854775807' % 10;
+    expect:
+      output: "6|2|2|7"
+
+  - id: semantics.modulo_fraction_is_an_error
+    status: decided
+    note: PHP only reports a deprecation and drops the fraction
+    source: |-
+      <?php echo 5.5 % 10;
+    expect:
+      error: type-error
+
+  - id: semantics.modulo_out_of_range_is_an_error
+    status: decided
+    note: PHP 8.5 and later only warn
+    source: |-
+      <?php echo 1e20 % 10;
+    expect:
+      error: type-error
+
+  - id: semantics.modulo_out_of_range_string_is_an_error
+    status: decided
+    note: PHP gives 7 without a warning, because it replaces the number with PHP_INT_MAX
+    source: |-
+      <?php echo '9223372036854775808' % 10;
+    expect:
+      error: type-error
+
   - id: semantics.float_to_string
     status: proposed
     oracle: php

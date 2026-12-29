@@ -251,6 +251,7 @@ Throwaway programs built with Blood v0.0.26 on an Apple M4 with macOS. Nothing h
 - Memory accounting: std.perf.heap_bytes() reports the bytes a thread has allocated so far, but it never goes down, so it can bound total allocation and cannot measure live memory. The memory limit will probably have to be an estimate kept by the evaluator (string bytes, array entries). The estimate must be conservative enough to stop runaway scripts before the host runs out of memory.
 - PHP's float-to-string rules: echo and string conversion use PHP's precision setting (14 significant digits, so 0.1 + 0.2 prints 0.3), while json_encode uses the shortest round-trip form. Blood's std provides fixed, scientific and shortest formatting; a 14-significant-digit formatter in PHP's exact style (including when it switches to exponent notation, as in 9.2233720368548E+18) has to be written and checked against PHP case by case.
 - NAN: arithmetic can produce it, as in PHP, but converting it to a string (echo, <?= ... ?>, concatenation, interpolation) is a type-error, because PHP 8.5 and later warn there. INF converts without a warning in PHP and prints as INF or -INF.
+- Modulo: operands must be whole numbers within the integer range, written as integers, floats or numeric strings. Anything else is a type-error. PHP warns or reports a deprecation for nearly all of these; the exception is a string just past the limit, such as '9223372036854775808', which PHP silently replaces with PHP_INT_MAX. BHB refuses it too, because the result would be wrong.
 - Numeric strings and integer overflow: PHP 8's rules for comparing and converting numeric strings, and for turning integer overflow into floats, have many edge cases. Blood's arithmetic traps on overflow by default, so every BHB arithmetic operation uses checked operations and falls back to floats explicitly.
 - Copying arrays: Blood has no copy-on-write. The planned move-on-last-use optimisation needs a liveness pass over the syntax tree; until it exists, passing large arrays to functions copies them, which may matter for the rendering benchmark.
 
@@ -268,7 +269,7 @@ Throwaway programs built with Blood v0.0.26 on an Apple M4 with macOS. Nothing h
 
 ### Testing
 
-- On 2026-12-29 all 73 oracle cases, including the 4 deferred ones, gave the expected result under PHP 8.6.1. HTTP cases run under php-cgi with CGI environment variables, comparing status, headers and body; the rest run under the php command.
+- On 2026-12-29 all 74 oracle cases, including the 4 deferred ones, gave the expected result under PHP 8.6.1. HTTP cases run under php-cgi with CGI environment variables, comparing status, headers and body; the rest run under the php command.
 - The harness does not run bhb serve yet, so it skips the cases that need a server.
 - Which PHP version is the oracle? Runs so far used PHP 8.6.1. PHP changes details between versions (the JSON syntax error message changed recently, which is why that test checks the error code instead). Record the oracle's PHP version with each run, and treat tests.yaml as the authority when PHP versions disagree.
 - Fuzzing: no fuzzer has been chosen. It must run against the bhb binary from outside (generating sources and checking that every run ends in output or a BHB error), so it does not depend on Blood having fuzzing support.

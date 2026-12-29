@@ -20,6 +20,10 @@ semantics.arithmetic_precedence
 semantics.numeric_strings_in_arithmetic
 semantics.non_numeric_text_in_arithmetic_is_an_error
 semantics.modulo_by_zero_uncaught
+semantics.modulo_whole_numbers
+semantics.modulo_fraction_is_an_error
+semantics.modulo_out_of_range_is_an_error
+semantics.modulo_out_of_range_string_is_an_error
 semantics.float_to_string
 semantics.nan_to_string_is_an_error
 semantics.nan_in_arithmetic

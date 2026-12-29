@@ -1,0 +1,275 @@
+# BHB implementations
+
+Technical decisions and candidates that follow from specifications.md. The Blood toolchain, the test runner and the first slice of the interpreter are in place; the rest is design. Facts about Blood refer to commit a3db1a9d42d7fd0599e1c2976e04a060fa50b4a7 of https://github.com/anomalyco/blood (2026-12-29) or to release v0.0.26. They come from reading, except where this file says measured. They are collected in blood.md.
+
+## Toolchain
+
+- Implementation language: Blood.
+- Pin one exact Blood compiler release (v0.0.26 at the time of writing) and upgrade only through the process under "Keeping up with Blood". Blood has no backward compatibility before 1.0, and in its first public week it removed or changed thousands of public API items.
+- Blood requires Clang 16 or later, or libLLVM 18 or later, and a prebuilt Blood compiler from Anomaly. It targets macOS arm64 and Linux x86-64 and arm64; Windows is experimental.
+- The toolchain lives inside the project; see "Project-level toolchain" below.
+
+## Keeping up with Blood
+
+The specification decides that BHB keeps a small scope and adds no features until Blood is calm. This is the process that makes that workable.
+
+### Project-level toolchain
+
+Blood has its own version manager (a toolchain pin in workspace.blood, compilers in ~/.blood/toolchains, packages cached in ~/.cache/blood). BHB uses the pin but keeps the compiler and the Blood clone inside the project, so each BHB checkout carries exactly the Blood it was tested with. The caches are the one exception: Blood refuses a cache inside the checkout or its Git work tree, so BHB gives them a directory of their own outside it.
+
+Layout (toolchain/ and vendor/ are git-ignored; bin/setup rebuilds toolchain/ on a fresh checkout, and bin/setup --source also rebuilds vendor/):
+
+- toolchain.yaml (committed): the pinned version, the release tag's commit SHA, and the SHA-256 of every release asset BHB uses, copied at pin time rather than trusted from the release on each download.
+- workspace.blood (committed): toolchain: "0.0.26", the same version as toolchain.yaml.
+- package.lock (committed): Blood's lock of package contents. It appears with the first Blood package BHB depends on; std alone needs none.
+- toolchain/v0.0.26/: the extracted release archive for this machine (about 133 MiB for macOS arm64). It includes the compiler, the precompiled std, and share/ with that release's UPGRADE.md, api-diff.txt, rewrite migrations and agent skill.
+- toolchain/archives/: the downloaded archives themselves, kept so the toolchain can be rebuilt offline if a release ever disappears.
+- vendor/blood.git: a bare clone of anomalyco/blood holding at least the pinned release tag. Release tags are cut on a production branch and are not on dev, so bin/setup --source fetches the tag explicitly.
+- vendor/blood/: a worktree of the pinned tag from that clone, for reading std, packages, docs and the language guide at exactly the pinned version. Its AGENTS.md and CLAUDE.md are written for people changing Blood itself and do not apply to BHB.
+- ~/.cache/bhb/blood/ (outside the project): Blood's package and build caches, used by no other project and safe to delete.
+
+The wrapper script bin/blood is the only way the project runs Blood. It:
+
+- checks that the toolchain binary reports the version in toolchain.yaml, and refuses otherwise;
+- sets BLOOD_TOOLCHAIN=local so Blood never switches to another installed compiler;
+- sets BLOOD_PKG_OFFICIAL_REPO to vendor/blood.git, so Blood's own packages (pkg/http, pkg/bsqlite) come from the local clone at the pinned tag (Blood's packages guide documents a clone's full path as a valid value);
+- sets BLOOD_CACHE_DIR to the absolute path of ~/.cache/bhb/blood, which covers both the package cache and the build store, and unsets any inherited BLOOD_PKG_CACHE;
+- sets BLOOD_OFFLINE=1, so builds and tests never reach the network. Running it with BHB_UPGRADE=1 lifts that for an upgrade, and for the first package fetch into an empty cache: Blood refuses that fetch offline even though the packages come from vendor/blood.git.
+
+The test harness, the benchmarks and any coding agent call bin/blood, never a blood found on PATH.
+
+Agents working on BHB read the language guide and skill from vendor/blood (docs/guide, skills/blood) and toolchain/v0.0.26/share, never from the live GitHub repository or from memory. Blood's documentation changes with every release, and models know essentially no Blood.
+
+Host requirement: Clang 16 or later. This machine has Apple clang 21.
+
+Checked on 2026-12-29 on macOS arm64: the release archive runs from the project directory with these settings, bsqlite installs from the bare clone at the pinned commit, and nothing is written to ~/.blood or ~/.cache/blood. The archive's SHA-256 matches the release. No build provenance is published for it, so the hash proves only that the file is the one Anomaly released.
+
+### Patching Blood locally
+
+Blood refuses outside pull requests, so a bug BHB cannot work around might stay unfixed upstream for a while.
+
+- First, report it upstream as an issue (issues are accepted) and work around it in BHB's host adapters.
+- If a Blood package must be patched, commit the fix on a local branch in vendor/blood.git and point that one dependency at it with a Git source (url set to the clone's file:// path, rev set to the patched commit, path set to the package folder). Record every patch, with its upstream issue, in implementations.md. Rebase or drop each patch at every upgrade.
+- Never patch the compiler itself. Rebuilding it requires Anomaly's prebuilt seed compiler and the full self-hosting build, which is far outside BHB's scope.
+
+### Cadence
+
+- Upgrade Blood on a fixed schedule, for example every two weeks, not on every release. Blood shipped one release a day in its first week.
+- Upgrade immediately, outside the schedule, when a Blood security advisory affects the ownership checker or a module BHB uses.
+- Skipping releases is fine. Upgrade straight to the newest release and apply the rewrite rules of every release in between.
+
+### Procedure for one upgrade
+
+1. Fetch the new release tag into vendor/blood.git, download the release archive, check its SHA-256 against the release's SHA256SUMS.txt, then record the hashes and the tag's commit in toolchain.yaml and update workspace.blood. This step alone runs with network access.
+2. Read UPGRADE.md and api-diff.txt of every release since the pinned one (shipped in each archive's share/), especially the Breaking sections, and note the items that touch modules BHB uses.
+3. Run blood pkg update, then blood rewrite with the migrations those releases ship.
+4. Fix what remains by hand, inside the host adapter modules wherever possible (see below).
+5. Run the whole tests.yaml suite, the PHP oracle check and a fixed-length fuzzing run. All three must pass before the upgrade lands.
+6. Record the release's api-diff counts for the modules BHB uses. Those counts are the evidence for the calm criteria in specifications.md.
+7. Run both benchmarks (see Benchmarks) and record the results. Investigate any slowdown above 10% before the upgrade lands.
+8. Land the upgrade as a single commit, separate from any other change, with a message such as "upgrade blood to v0.0.30". It contains toolchain.yaml, workspace.blood, package.lock and the code changes. Git history is then the upgrade log.
+
+### Keeping the Blood surface small
+
+- All use of Blood's std and pkg modules goes through a few BHB host modules, starting with src/host.blood for arguments, files and standard streams; HTTP and SQLite get their own. The interpreter core depends only on those and on basic language features. A breaking change in Blood then lands in one adapter instead of across the interpreter.
+- Write the interpreter core with Blood's plainest features: structs, enums, match, functions, Vec, OrderedMap, Bytes. Avoid compile-time code generation, custom derives, and effects beyond what the host modules need. Those are the parts most likely to change.
+- The Blood modules BHB uses define which api-diff entries count for the calm criteria. Planned list for the first version, to be corrected once code exists:
+  - std collections (Vec, std.OrderedMap), std.bytes, std/text/float.blood (shortest round-trip floats), std file system and clock services
+  - pkg/http (local server only)
+  - pkg/bsqlite
+
+### Keeping the tests independent of Blood
+
+- Write the test harness in Python, run with uv, not in Blood. A Blood upgrade must never be able to break the thing that checks the upgrade.
+- tests.yaml never mentions Blood. It describes BHB's behavior only, so it stays valid across upgrades and across a possible future change of implementation language.
+
+## First slice
+
+The first working BHB is deliberately small. Everything else in specifications.md is refused with an error until it is built.
+
+- Template text, <?php ... ?>, <?= ... ?>, echo and comments.
+- Variables, with assignment (=, .=, +=, -=, *=, /= and %=) usable as an expression.
+- null, bool, int, float and string values; single-quoted and double-quoted strings, with "$name" and "{$name}" interpolation.
+- Arithmetic, concatenation and parentheses.
+- bhb run FILE.
+
+Errors that name something the specification plans but this slice lacks say "not implemented yet"; features BHB refuses by decision do not.
+
+Limits, set in src/syntax.blood until the specification decides them:
+
+- Memory: an estimate of the bytes held by the source, syntax tree, variables, temporaries and output, limited to 128 MiB.
+- Expression nesting: 4,096 levels. A chain such as 1 + 1 + 1 adds one level per operator. Parsing and evaluation do not recurse, so this limit does not depend on the host stack.
+- String copying: 512 MiB in total per run, reported as step-limit. Without loops, repeated copies of a large string are the only way a short script can run for long.
+
+## Command line
+
+bhb run FILE holds the output back until the script ends.
+
+- Success: the body on standard output, nothing on standard error, exit status 0.
+- BHB error: nothing on standard output, exit status 1, and one line on standard error, PATH:LINE: CATEGORY: MESSAGE. PATH is relative to the application directory. The categories are the ones in tests.yaml. Example: index.bhb:1: undefined-variable: $nope is read before it is assigned
+- Wrong usage, or a FILE that cannot be read: exit status 2 and a message on standard error starting with "bhb: ".
+- Any other exit status is a bug in BHB. A Blood trap exits with 101.
+
+## Interpreter shape
+
+- Pipeline: lexer, parser, abstract syntax tree, then an evaluator that walks it. The tree is a flat list of nodes in evaluation order, so expressions are parsed and evaluated in loops, without recursion. A bytecode compiler comes later, only if measurements call for it. The repository's pkg/lua (stack bytecode VM) and apps/bjq (tree-walking evaluator) are the models to read first.
+- Template text outside tags becomes output statements in the tree, so templates and code share one evaluator. The parser turns <?= expr ?> into an escaped-output node and echo into a raw-output node, so escaping is decided at parse time and cannot be bypassed by values at run time.
+- The parser refuses type declarations (parameter types, return types, nullable and union types, declare(strict_types=1)) with an unsupported-feature error pointing at the declaration.
+- Values are an owned Blood enum. Arrays are stored directly inside the value, not as handles into a heap. Because the first version has no references and no objects, Blood's ownership checker guards the BHB data itself, not just the interpreter. See blood.md for why this breaks down once references or shared objects arrive.
+- An array has two forms: a list (a plain vector, for keys 0 to n-1 in order) and an ordered map (a vector of entries in insertion order plus a std.SecureMap from key to position). It starts as a list and converts when a key breaks the pattern. SecureMap's seeded hash makes arrays safe for untrusted keys, which form fields and json_parse(request_body()) both produce. Use one random key per request process.
+- Every string value carries a flag saying whether its text comes from the source code. String literals set it, and joining strings (., .=, interpolation) keeps it only when every part has it. Everything else clears it: input, files, database results, conversions from other types, array keys and results of built-in functions. PDO's prepare refuses a string without the flag. The flag is invisible to scripts and does not affect comparison.
+- Parsing finishes before anything runs, including literal include targets, so unsupported features anywhere in the program are refused before the first statement.
+- Output goes to one response buffer, which is sent only when the script ends normally or through exit. An error discards it and produces the error page.
+- The evaluator has two separate failure paths: BHB exceptions, which try can catch, and fatal errors (language errors and limit hits), which pass through every try and finally without running them.
+- Array keys follow PHP normalization: an integer-like string such as "1" becomes the integer 1, and floats, bools and null used as keys are converted.
+- Blood has no copy-on-write, so copying an array on assignment really copies it. Planned mitigation: when a variable's last use is an assignment or a call argument, move it instead of copying.
+- Built-in functions live in one table mapping each canonical name to its host implementation. Familiar PHP names are entries in the same table, marked as aliases of a canonical entry, or as separate entries when their argument order or comparison differs. Names that cannot exist (sort, ksort) map to an error that names the replacement.
+- tests/polyfill.php mirrors the canonical names that PHP lacks, for the PHP oracle. Familiar names need no polyfill because they are PHP's own functions. A test checks that the polyfill and the table list the same canonical names.
+- When closures are admitted (deferred until Blood is calm), they will be data in the interpreter (a function reference plus copied captured values). They do not depend on Blood gaining storable closures.
+- Map built-in exception types to a BHB-level throw mechanism in the evaluator, not to Blood's typed failures one for one.
+
+## Safety mechanics
+
+- One process per request is the main line of defence. A trap, a stack overflow, runaway memory or an endless loop costs that request only. See Local web server.
+- The interpreter should still never trap. A trap loses the file and line of the BHB error, and bhb run and bhb bench have no parent process to report it. Use checked operations (checked_add, get_view instead of indexing and similar) throughout the evaluator, and turn every failure into a BHB error.
+- The server's parent process must not trap, because a trap there still ends the server and drops every open request. Keep it small: it parses HTTP, maps paths, serves static files and passes requests on. It never parses or runs BHB code.
+- Count steps, allocated bytes and call depth in the evaluator itself, so that these limits give a proper BHB error. The parent enforces the elapsed-time limit by ending the child.
+- Confine file paths to the application's data directory. Open files relative to a directory handle, one path component at a time, refusing symbolic links (std.os has open_dir_at_nofollow and related calls), instead of checking a path string and then opening it. That avoids both spelling tricks on case-insensitive disks and links swapped in between check and use. Blood itself had advisories this month about writes through planted links (GHSA-hx98-jqvw-jc2w), so this deserves its own tests.
+- To decide whether a file lies in the data directory (for serving and for include), compare the device and inode of its parent folders with those of the data directory, not path text.
+- Treat any file whose real name ends in .bhb, in any letter case, as source: run it or refuse it, never serve it as a static file.
+
+## SQLite
+
+- Use pkg/bsqlite, Blood's own SQLite implementation (no C, no unsafe). It reads and writes real SQLite 3 files and supports what CRUD needs: SELECT with joins and subqueries, INSERT, UPDATE, DELETE, RETURNING, upserts, transactions, foreign keys, triggers and JSON1 functions.
+- Its gaps are mostly outside CRUD: WITH RECURSIVE, RIGHT, FULL and NATURAL joins, REGEXP, general correlated subqueries, json_group_array and json_group_object.
+- bsqlite's clock is frozen at 2026-12-15 16:00:00 UTC until the caller sets it. BHB must set the clock before every statement, or CURRENT_TIMESTAMP and 'now' return the frozen time.
+- Use WAL journal mode, set Database.set_busy_timeout on every connection, and retry opening within the same time limit, because opening can fail as busy before a timeout can be set. Measured on 2026-12-29 with 8 processes writing 50 rows each at the same time:
+  - WAL, no timeout: 7 of 8 processes failed with a busy database.
+  - WAL, 5-second timeout, no retry on opening: 1 of 8 failed.
+  - WAL, 5-second timeout and retry on opening: all 8 succeeded in three of three runs, with all 400 rows present and sqlite3's integrity check passing.
+  - Rollback journal (SQLite's default for new files), 5-second timeout and retry on opening: 2 or 3 of 8 failed in each of two runs. A writer holds the file for as long as it is open.
+- Databases that BHB creates are therefore switched to WAL when created; bsqlite can do this itself (checked). For an existing database in rollback mode, BHB has to either switch it or accept unreliable concurrent writes; decide this when the PDO layer is written.
+- Open databases with the *_with_key constructors and a random key. The default constructors use an all-zero hash key, which bsqlite's documentation advises against for untrusted data.
+- bsqlite statements must be consumed explicitly (they are linear values), so a BHB value cannot own one. Keep connections and statements in a table owned by the request, let BHB values hold an index into it, and close everything when the request ends.
+- Fallback if bsqlite falls short: link the C libsqlite3 through Blood's FFI. That gives full compatibility but brings C back into the process and rules out WebAssembly.
+
+## Sessions (deferred; design kept for later)
+
+- Store sessions in a dedicated table (for example bhb_sessions with id, data, expires_at) in a SQLite database in the data directory, through the same bsqlite layer as PDO. Either use a separate sessions.db or the application's own database; a separate file keeps session writes from contending with application writes.
+- Serialize $_SESSION with BHB's own JSON encoding. It only ever holds BHB values, which have no objects, so PHP's serialize format is unnecessary.
+- Generate session IDs from a cryptographically secure random source and compare them in constant time. Regenerate the ID on session_regenerate_id and delete the row on session_destroy.
+- Delete expired rows opportunistically on session_start, with a bounded batch size, so no cleanup process is needed.
+
+## JSON
+
+- Implement json_encode and json_parse in BHB's own code on top of BHB values, not through std.json's typed derive, because PHP's rules are specific:
+  - an array with keys 0 to n-1 in order becomes a JSON array; anything else becomes an object;
+  - "/" is escaped unless JSON_UNESCAPED_SLASHES is given;
+  - non-ASCII characters are escaped as \u sequences unless JSON_UNESCAPED_UNICODE is given;
+  - floats use the shortest form that reads back to the same value (PHP's serialize_precision of -1); a float with an integral value prints without ".0" unless JSON_PRESERVE_ZERO_FRACTION is given.
+- Blood's shortest round-trip float formatting (std/text/float.blood) covers the last point.
+
+## Local web server (first version)
+
+bhb serve DIRECTORY runs Blood's pkg/http server on 127.0.0.1 (pkg/http's default address) as a small parent process. Each request for a .bhb file runs in a child process of the same bhb binary.
+
+- URL paths map to .bhb files the way PHP's built-in server does: /notes.bhb runs notes.bhb, / runs index.bhb, and other existing files are served as static files with a content type from std.mime.
+- The parent sends the request (method, URL, headers, body, limits, application directory) to the child over standard input and reads a status, headers and body back over standard output. The format is private to BHB and versioned with the binary.
+- A child that crashes, is ended for taking too long or returns a malformed answer becomes a 500 development page. Errors reported by the child show message, file and line.
+- There is no cache of parsed files. Each child parses what it needs, so edits always take effect on the next request, and no file watching or shared state is needed. Add a cache only if parsing turns out to be noticeable.
+- Measured on 2026-12-29 (Apple M4): starting a hello-world Blood child and collecting its output takes 1.1 ms. PHP takes about 39 ms to start.
+- The parent checks request size, input variable count, field nesting and multipart/form-data before starting a child.
+- No TLS: the server only listens locally. Blood's own TLS is labeled pre-alpha and unaudited by Anomaly.
+
+## Production (deferred until Blood is calm; candidates)
+
+- The local server hardened for production, behind Caddy or nginx for TLS, compression and static files. It already isolates requests in child processes; the parent still needs a process supervisor.
+- CGI: the web server runs bhb once per request. Total isolation between requests and a match for PHP's share-nothing model. The local server's child process already works this way, so CGI is mostly a different way of passing the request in. The owner judged its tooling worse for development, which is why the local server comes first.
+- FastCGI: Blood ships no FastCGI package, but the protocol is small. It keeps the process model while removing the startup cost.
+- WebAssembly behind a host that speaks CGI over standard I/O. Strong sandboxing, but Blood's WASI target exposes only standard I/O, so files and file-based SQLite would need host-provided interfaces.
+
+## Benchmarks
+
+The specification decides that BHB aims to beat PHP on cold start and on escaped template rendering. The programs live in bench/.
+
+### Rules
+
+- Before timing, check that BHB and PHP produce byte-identical output for the benchmark files.
+- Compare against current PHP 8 with opcache enabled. For rendering, report opcache with the JIT off and with the JIT on.
+- Run on an otherwise idle machine. Report mean, standard deviation, minimum and maximum, plus machine, OS, PHP version and Blood version.
+- Publish every result, including losses and benchmarks where PHP wins. Never quote one number without its comparison and conditions.
+- Cold start is measured with hyperfine (-N, at least 5 warmup runs and 50 measured runs). Rendering is measured in process: bench/render-loop.php for PHP, bhb bench for BHB.
+
+### 1. Cold start
+
+- Programs: bench/hello.bhb and bench/hello.php (the same one line of text), and bench/table.bhb and bench/table.php (the rendering template below, run once).
+- Commands: hyperfine -N --warmup 5 --runs 50 'bhb run bench/hello.bhb' 'php bench/hello.php', and the same for the table files.
+- PHP baseline, measured 2026-12-29 on an Apple M4, macOS 27.3.1, PHP 8.6.1 (Homebrew):
+  - php hello.php: 38.6 ms ± 0.6 ms, 24.3 MiB peak memory (40.2 ms and 27.2 MiB with opcache enabled for the CLI)
+  - php table.php: 42.8 ms ± 1.1 ms, 24.9 MiB
+- BHB's first slice, same machine and date, 50 runs: hello.bhb takes 1.3 ms ± 0.1 ms and 1.7 MiB, against 41.1 ms ± 0.7 ms and 24.3 MiB for PHP in the same run. table.bhb does not run yet.
+- Proposed target: hello.bhb under 5 ms and 5 MiB; table.bhb under 10 ms.
+- Why BHB can win: PHP initializes its engine and compiled-in extensions on every start, about 38 ms here before any user code runs. A native BHB binary has nothing comparable to initialize. This matters for scripts and for CGI-style deployment, not against php-fpm, which keeps warm processes.
+
+### 2. Escaped template rendering
+
+- Programs: bench/table.bhb builds 1,000 rows and renders them as an HTML table with four escaped values per row (about 109 KB of output, 4,000 escapes, 1,000 number_format calls). bench/table.php is the same template written the way a careful PHP developer would, with htmlspecialchars around every value.
+- Commands: php -d opcache.enable_cli=1 -d opcache.jit=disable bench/render-loop.php bench/table.php 300 (and with -d opcache.jit=tracing -d opcache.jit_buffer_size=64M); bhb bench bench/table.bhb --iterations 300.
+- What a render includes: a fresh request state, building the rows, and producing the output, which is then discarded. Parsing is cached, as opcache caches compilation.
+- PHP baseline, same machine and date, three runs each:
+  - opcache off: 0.519 to 0.539 ms per render
+  - opcache on, JIT off: 0.501 to 0.520 ms per render
+  - opcache on, JIT tracing: 0.479 to 0.488 ms per render
+- Proposed targets: first within 2x of PHP with opcache and the JIT off (1 ms per render), then faster than it.
+- Why BHB can win: PHP calls htmlspecialchars as a function and allocates a new string for every value. BHB escapes inside the output node, writing straight into the response buffer. It is a hard target: PHP renders this table in about half a millisecond, and the rest of the evaluator has to stay close to Zend for the escaping advantage to show.
+
+## Testing
+
+- uv run tests/run.py checks a built BHB against the cases listed in tests/implemented.txt, and --all also tries the rest. The list only grows: a case goes in when it first passes.
+- uv run tests/run.py --target php runs the oracle cases under the official php command.
+- tests.yaml lists the expectations. Each case gives a BHB source and, where relevant, a request, and expects specific output, status, headers or error.
+- Cases marked oracle: php also run under the official php command to confirm equal output. Before running PHP, the harness loads tests/polyfill.php first, sets date.timezone to UTC and rewrites each <?= expr ?> to <?= html_escape(expr) ?>, matching BHB's escape-by-default rule.
+- Cases with status deferred are kept for features postponed until Blood is calm. The harness skips them.
+- Fuzz the parser and evaluator with random and mutated programs to check the never-trap rule: every input ends in output or a BHB error, never a process exit.
+
+## Open points
+
+Technical unknowns, listed so nobody builds on them unchecked. Decisions that belong to the owner are in specifications.md, under Open questions.
+
+### First experiments (done 2026-12-29)
+
+Throwaway programs built with Blood v0.0.26 on an Apple M4 with macOS. Nothing has been run on Linux.
+
+- Toolchain setup works as designed; see Project-level toolchain.
+- Cold start: a Blood hello-world takes 1.2 ms ± 0.3 ms and 1.5 MiB, against 1.1 ms for the same program in C and 38.9 ms for PHP. That leaves almost all of the 5 ms target for BHB's own work.
+- Host stack: a minimal recursive evaluator handled a tree 200,000 levels deep and crashed at 400,000 (signal 11, not a trap), on the default 8 MiB stack. A real evaluator uses far more stack per level, so measure again with the real one before choosing the call-depth and expression-nesting limits.
+- Child processes: 1.1 ms each, including start and output.
+- Escaping: writing 1,000 rows of four escaped cells straight into a byte buffer takes 0.09 ms, against 0.36 ms for the equivalent PHP loop with htmlspecialchars. This covers only the output work, not evaluating the template, but it confirms the premise of the rendering benchmark.
+
+### Interpreter
+
+- Memory accounting: std.perf.heap_bytes() reports the bytes a thread has allocated so far, but it never goes down, so it can bound total allocation and cannot measure live memory. The memory limit will probably have to be an estimate kept by the evaluator (string bytes, array entries). The estimate must be conservative enough to stop runaway scripts before the host runs out of memory.
+- PHP's float-to-string rules: echo and string conversion use PHP's precision setting (14 significant digits, so 0.1 + 0.2 prints 0.3), while json_encode uses the shortest round-trip form. Blood's std provides fixed, scientific and shortest formatting; a 14-significant-digit formatter in PHP's exact style (including when it switches to exponent notation, as in 9.2233720368548E+18) has to be written and checked against PHP case by case.
+- Numeric strings and integer overflow: PHP 8's rules for comparing and converting numeric strings, and for turning integer overflow into floats, have many edge cases. Blood's arithmetic traps on overflow by default, so every BHB arithmetic operation uses checked operations and falls back to floats explicitly.
+- Copying arrays: Blood has no copy-on-write. The planned move-on-last-use optimisation needs a liveness pass over the syntax tree; until it exists, passing large arrays to functions copies them, which may matter for the rendering benchmark.
+
+### SQLite through bsqlite
+
+- Named parameters: checked. query_params accepts :name in SQL and takes the values by position, in order of first appearance, with a repeated name using one value. BHB maps names to positions itself while preparing.
+- PHP-compatible result types: PHP 8.1 and later return SQLite integers and floats as native numbers through PDO (tests.yaml relies on this). bsqlite's values map directly (Null, Int(i64), Real(f64), and Text and Blob to strings). BHB strings are arbitrary bytes while bsqlite text is UTF-8: decide what binding a string with invalid UTF-8 does.
+- lastInsertId and rowCount map to last_insert_rowid() and changes(). Explicit transactions still need checking under concurrent requests, in particular a transaction that reads first and writes later.
+- sqlite3 read every test database written by bsqlite and its integrity check passed, but only after a few hundred simple inserts. Repeat this with updates, deletes and larger data. It matters because developers will open their data with standard tools.
+
+### Local web server
+
+- Concurrency: http.serve runs handlers from a poll loop, so the parent must wait for children without blocking it. Find out whether pkg/http's WorkerPool or watching the child's output from the poll loop fits better, and cap the number of children running at once.
+- Static files: pkg/http has routing and forms but no documented static file server. Serving static files with ranges and caching headers may be BHB code; std.mime supplies the content types.
+
+### Testing
+
+- On 2026-12-29 all 71 oracle cases, including the 4 deferred ones, gave the expected result under PHP 8.6.1. HTTP cases run under php-cgi with CGI environment variables, comparing status, headers and body; the rest run under the php command.
+- The harness does not run bhb serve yet, so it skips the cases that need a server.
+- Which PHP version is the oracle? Runs so far used PHP 8.6.1. PHP changes details between versions (the JSON syntax error message changed recently, which is why that test checks the error code instead). Record the oracle's PHP version with each run, and treat tests.yaml as the authority when PHP versions disagree.
+- Fuzzing: no fuzzer has been chosen. It must run against the bhb binary from outside (generating sources and checking that every run ends in output or a BHB error), so it does not depend on Blood having fuzzing support.
+- Several tests.yaml cases use descriptive expectations (setup, requests, output_matches, files_after and others, defined in its conventions) that the harness implements case by case. It reports the ones it cannot check yet as skipped, with the reason.
+

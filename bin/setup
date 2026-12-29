@@ -1,0 +1,120 @@
+#!/bin/sh
+set -eu
+project=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd -P)
+cd "$project"
+
+fail() {
+  echo "bin/setup: $*" >&2
+  exit 1
+}
+
+case "$#:${1:-}" in
+  0:|1:--source) ;;
+  *) fail "usage: bin/setup [--source]" ;;
+esac
+
+machine="$(uname -s) $(uname -m)"
+case "$machine" in
+  "Darwin arm64") platform=macos-arm64 ;;
+  "Linux arm64"|"Linux aarch64") platform=linux-arm64 ;;
+  "Linux x86_64") platform=linux-x86_64 ;;
+  *) fail "unsupported platform: $machine" ;;
+esac
+
+pin() {
+  value=$(sed -n "s/^$1: *//p" toolchain.yaml)
+  [ -n "$value" ] || fail "missing $1 in toolchain.yaml"
+  echo "$value"
+}
+
+asset() {
+  value=$(sed -n "/^  $platform:$/,/^  [^ ]/s/^    $1: *//p" toolchain.yaml)
+  [ -n "$value" ] || fail "missing $platform $1 in toolchain.yaml"
+  echo "$value"
+}
+
+version=$(pin version)
+repository=$(pin repository)
+tag=$(pin tag)
+install="toolchain/v$version"
+cache="toolchain/archives/v$version"
+release="$repository/releases/download/$tag"
+
+command -v clang >/dev/null 2>&1 ||
+  echo "bin/setup: warning: building requires clang 16 or later (Apple clang versions differ)" >&2
+
+download() {
+  curl -q -fsSL -A '' -o "$stage/$1" "$release/$1"
+}
+
+if [ -e "$install" ] || [ -L "$install" ]; then
+  [ -x "$install/blood" ] || fail "$install exists but has no executable blood"
+  bin/blood --version >/dev/null
+  echo "Blood $version is already installed."
+else
+  file=$(asset file)
+  expected=$(asset sha256)
+  mkdir -p "$cache"
+  stage=$(mktemp -d toolchain/.setup.XXXXXX)
+  archive="$cache/$file"
+  if [ ! -f "$archive" ]; then
+    echo "Downloading $file"
+    download "$file"
+    archive="$stage/$file"
+  fi
+
+  if command -v shasum >/dev/null 2>&1; then
+    digest=$(shasum -a 256 < "$archive")
+  else
+    digest=$(sha256sum < "$archive")
+  fi
+  if [ "${digest%% *}" != "$expected" ]; then
+    mv "$archive" "$stage/rejected"
+    fail "SHA-256 mismatch for $file, moved to $stage/rejected"
+  fi
+  if [ "$archive" = "$stage/$file" ]; then
+    mv "$archive" "$cache/$file"
+    if [ ! -f "$cache/SHA256SUMS.txt" ]; then
+      download SHA256SUMS.txt
+      mv "$stage/SHA256SUMS.txt" "$cache/"
+    fi
+  fi
+  mkdir "$stage/compiler"
+  tar -xzf "$cache/$file" -C "$stage/compiler"
+  [ -x "$stage/compiler/blood" ] || fail "$file contains no executable blood"
+  mv "$stage/compiler" "$install"
+  rmdir "$stage"
+fi
+
+if [ "${1:-}" = --source ]; then
+  commit=$(pin commit)
+  bare=vendor/blood.git
+  tree=vendor/blood
+  ref="refs/tags/$tag"
+  if [ -e "$bare" ] || [ -L "$bare" ]; then
+    [ "$(git -C "$bare" rev-parse --is-bare-repository)" = true ] ||
+      fail "$bare is not a bare repository"
+    clone=$bare
+  else
+    mkdir -p vendor
+    clone=$(mktemp -d vendor/.setup.XXXXXX)
+    git init -q --bare "$clone"
+    git -C "$clone" -c http.userAgent=git fetch --depth=1 --no-tags "$repository" "$ref:$ref"
+  fi
+  [ "$(git -C "$clone" rev-parse --verify "$ref^{commit}")" = "$commit" ] ||
+    fail "$clone must contain $tag at $commit"
+  if [ "$clone" != "$bare" ]; then
+    mv "$clone" "$bare"
+  fi
+  if [ -e "$tree" ] || [ -L "$tree" ]; then
+    [ -f "$tree/.git" ] &&
+      [ "$(git -C "$tree" rev-parse --git-common-dir)" = "$project/$bare" ] &&
+      [ "$(git -C "$tree" rev-parse HEAD)" = "$commit" ] ||
+      fail "$tree must be a worktree of $bare at $commit"
+    echo "Blood source $tag is already in place."
+  else
+    git -C "$bare" worktree add --detach "$project/$tree" "$commit"
+  fi
+fi
+
+exec bin/blood --version

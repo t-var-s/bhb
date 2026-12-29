@@ -1,0 +1,1271 @@
+# Verifiable expectations for BHB, grounded in specifications.md and implementations.md.
+# Independent of how they are run: a harness feeds each case to BHB (and, for oracle: php, to PHP 8.3 or later) and compares results.
+
+conventions:
+  source: BHB source of the entry file. Literal blocks strip the final newline.
+  files: extra files in the application directory, by relative path. data/ is the configured data directory.
+  request: the HTTP request. Absent means a plain GET of the entry file with no input.
+  expect.output: the exact response body.
+  expect.error: the request fails with this BHB error category, the process keeps running, and the next request is served normally.
+  oracle: php means the same source must give the same output under the official php command, after the harness prepends tests/polyfill.php, sets date.timezone to UTC and rewrites each <?= expr ?> to <?= html_escape(expr) ?>. Cases without it test behavior where BHB is deliberately stricter than PHP or outside PHP.
+  status: proposed means the case follows a "Proposed" item in specifications.md and changes if the owner decides otherwise. decided means it follows a "Decided" item. deferred means the feature is postponed until Blood is calm; the harness skips these cases and they are kept for later.
+  error_categories:
+    note: the meaning of each expect.error value. Categories marked catchable are exceptions a script can catch, and end the request only when it does not. All others always end the request (specifications.md, Errors).
+    syntax-error: the source cannot be parsed
+    unsupported-feature: the source uses something BHB refuses (references, classes, closures in the first version, eval, type declarations, refused arguments of familiar functions)
+    unknown-function: the function does not exist in BHB; the message names the BHB replacement when one exists
+    undefined-variable: a variable is read before it is assigned
+    undefined-array-key: a missing array key is read without ?? or isset
+    array-to-string: an array is printed or converted to a string
+    type-error: catchable. An operator or function received a value it cannot use, such as non-numeric text in arithmetic
+    division-by-zero: catchable. A number is divided by zero, or a modulo by zero is asked for
+    file-not-found: catchable. A file function names a file that does not exist in the data directory
+    path-outside-data-directory: catchable. A file or database path resolves outside the data directory, including through symbolic links or URLs
+    json-syntax: catchable. JSON input is invalid
+    sql-not-from-source: PDO's prepare received text that was not written in the source code
+    include-from-data-directory: an include or require names a file inside the data directory
+    step-limit: the request ran more evaluation steps, or copied more string data, than allowed
+    depth-limit: the request nested function calls, or the source nested expressions, deeper than allowed
+    time-limit: the request took longer than allowed
+    memory-limit: the request's estimated memory use exceeded the limit
+  descriptive_keys:
+    note: these expectations are written in words and need case-by-case support in the harness
+    setup: state to create before the case runs (files, symbolic links, existing tables, concurrent or repeated requests, server mode)
+    requests: several requests in order against one running server, each with its own expect
+    output_matches: a rule the body must satisfy instead of an exact value
+    output_includes and output_excludes: text that must or must not appear in the body
+    output_each_time, output_first, output_second, second_output: bodies of repeated requests in the same case
+    files_after: files that must exist in the application directory, with their content, after the case
+    after: a condition on the database or files after the case
+    outside_file_unchanged: a file outside the application directory must keep its content
+    listening_addresses: the addresses the local server accepts connections on
+    every_input_ends_in: a property of fuzzing runs
+    log_includes: text that must appear in the server log
+
+tests:
+  # Templating
+  - id: template.echo_tag
+    status: proposed
+    oracle: php
+    source: |-
+      Hello <?= 1 + 2 ?>!
+    expect:
+      output: "Hello 3!"
+
+  - id: template.closing_tag_eats_one_newline
+    status: proposed
+    oracle: php
+    source: "<?php $a = 1; ?>\nX\n"
+    expect:
+      output: "X\n"
+
+  - id: template.alternative_syntax
+    status: proposed
+    oracle: php
+    source: |-
+      <?php $items = ['a' => 1, 'b' => 2]; ?>
+      <ul><?php foreach ($items as $k => $v): ?><li><?= $k ?>=<?= $v ?></li><?php endforeach; ?></ul>
+    expect:
+      output: "<ul><li>a=1</li><li>b=2</li></ul>"
+
+  - id: template.if_else_alternative_syntax
+    status: proposed
+    oracle: php
+    source: |-
+      <?php $n = 0; if ($n > 0): ?>some<?php else: ?>none<?php endif; ?>
+    expect:
+      output: "none"
+
+  - id: template.echo_tag_escapes_html
+    status: decided
+    oracle: php
+    source: |-
+      <?= "<b>x</b> & \"q\" 'a'" ?>
+    expect:
+      output: "&lt;b&gt;x&lt;/b&gt; &amp; &quot;q&quot; &#039;a&#039;"
+
+  - id: template.echo_tag_attribute_value
+    status: decided
+    oracle: php
+    source: |-
+      <?php $v = '" onmouseover="alert(1)'; ?><input value="<?= $v ?>">
+    expect:
+      output: '<input value="&quot; onmouseover=&quot;alert(1)">'
+
+  - id: template.echo_tag_scalars
+    status: decided
+    oracle: php
+    source: |-
+      [<?= null ?>|<?= true ?>|<?= false ?>|<?= 0.1 + 0.2 ?>|<?= 42 ?>]
+    expect:
+      output: "[|1||0.3|42]"
+
+  - id: template.echo_tag_replaces_invalid_utf8
+    status: decided
+    oracle: php
+    source: |-
+      <?= "a\xffb" ?>
+    expect:
+      output: "a\uFFFDb"
+
+  - id: template.echo_statement_is_raw
+    status: proposed
+    oracle: php
+    source: |-
+      <?php echo "<b>x</b>"; ?>
+    expect:
+      output: "<b>x</b>"
+
+  - id: template.html_escape_function
+    status: proposed
+    oracle: php
+    source: |-
+      <?php echo html_escape("<a href='x'>&</a>"); ?>
+    expect:
+      output: "&lt;a href=&#039;x&#039;&gt;&amp;&lt;/a&gt;"
+
+  - id: template.html_escape_inside_echo_tag_escapes_twice
+    status: proposed
+    oracle: php
+    source: |-
+      <?= html_escape('&') ?>
+    expect:
+      output: "&amp;amp;"
+
+  - id: template.echo_tag_array_is_an_error
+    status: proposed
+    note: PHP prints the word Array with a warning
+    source: |-
+      <?= [1, 2] ?>
+    expect:
+      error: array-to-string
+
+  - id: template.include_literal_partial
+    status: proposed
+    oracle: php
+    files:
+      header.bhb: "<h1><?= $title ?></h1>"
+    source: |-
+      <?php $title = "Notes"; include 'header.bhb'; ?>
+    expect:
+      output: "<h1>Notes</h1>"
+
+  - id: template.include_computed_path_refused
+    status: proposed
+    source: |-
+      <?php $name = 'header'; include $name . '.bhb'; ?>
+    expect:
+      error: unsupported-feature
+
+  - id: template.include_once_runs_once
+    status: decided
+    oracle: php
+    files:
+      part.bhb: "x"
+    source: |-
+      <?php include_once 'part.bhb'; require_once 'part.bhb'; include 'part.bhb'; ?>
+    expect:
+      output: "xx"
+
+  - id: template.include_from_data_directory_refused
+    status: decided
+    note: a script must not be able to write code and then run it
+    files:
+      data/written.bhb: "<?php echo 'ran'; ?>"
+    source: |-
+      <?php include 'data/written.bhb'; ?>
+    expect:
+      error: include-from-data-directory
+
+  - id: template.plain_text_unchanged
+    status: proposed
+    oracle: php
+    note: only <?php followed by whitespace and <?= open a tag
+    source: "<?xml version=\"1.0\"?>\n<p title='$a'>{$a} &amp; ?> é</p>\r\n\n"
+    expect:
+      output: "<?xml version=\"1.0\"?>\n<p title='$a'>{$a} &amp; ?> é</p>\r\n\n"
+
+  - id: template.echo_tag_eats_one_newline
+    status: proposed
+    oracle: php
+    source: "<?php $a = 1; ?>\r\n<?= $a ?>\n\n<?= $a; ?> \nend<?= $a ?>\r\r"
+    expect:
+      output: "1\n1 \nend1\r"
+
+  - id: template.comments
+    status: proposed
+    oracle: php
+    note: a closing tag ends a line comment but not a block comment or a string
+    source: |-
+      <?php // one ?>a<?php # two ?>b<?php /* ?> */ echo '?>'; ?>c
+    expect:
+      output: "ab?>c"
+
+  # Arrays
+  - id: arrays.insertion_order
+    status: proposed
+    oracle: php
+    source: |-
+      <?php $a = ['b' => 1, 'a' => 2]; $a['c'] = 3;
+      foreach ($a as $k => $v) { echo "$k=$v,"; }
+    expect:
+      output: "b=1,a=2,c=3,"
+
+  - id: arrays.integer_like_string_keys_normalize
+    status: proposed
+    oracle: php
+    source: |-
+      <?php $a = []; $a["1"] = 'x'; $a[1] = 'y'; $a["08"] = 'z';
+      echo array_count($a), json_encode(array_keys($a));
+    expect:
+      output: '2[1,"08"]'
+
+  - id: arrays.copy_on_assignment
+    status: proposed
+    oracle: php
+    source: |-
+      <?php $a = [1]; $b = $a; $b[] = 2; echo array_count($a), array_count($b);
+    expect:
+      output: "12"
+
+  - id: arrays.passed_by_value
+    status: proposed
+    oracle: php
+    source: |-
+      <?php function add($arr) { $arr[] = 9; return array_count($arr); }
+      $a = [1, 2]; echo add($a), array_count($a);
+    expect:
+      output: "32"
+
+  - id: arrays.foreach_by_value_does_not_modify
+    status: proposed
+    oracle: php
+    source: |-
+      <?php $a = [1, 2]; foreach ($a as $v) { $v = 0; } echo json_encode($a);
+    expect:
+      output: "[1,2]"
+
+  - id: arrays.append_after_highest_int_key
+    status: proposed
+    oracle: php
+    source: |-
+      <?php $a = [5 => 'a']; $a[] = 'b'; echo json_encode(array_keys($a));
+    expect:
+      output: "[5,6]"
+
+  - id: arrays.map_filter_column
+    status: deferred
+    oracle: php
+    source: |-
+      <?php $rows = [['id' => 1, 'ok' => true], ['id' => 2, 'ok' => false], ['id' => 3, 'ok' => true]];
+      echo json_encode(array_map(fn($n) => $n * 10, array_column(array_values(array_filter($rows, fn($r) => $r['ok'])), 'id')));
+    expect:
+      output: "[10,30]"
+
+  - id: arrays.usort
+    status: deferred
+    oracle: php
+    source: |-
+      <?php $a = [3, 1, 2]; usort($a, fn($x, $y) => $x <=> $y); echo array_join($a, ',');
+    expect:
+      output: "1,2,3"
+
+  - id: arrays.sorted_returns_new_array
+    status: proposed
+    oracle: php
+    source: |-
+      <?php $a = [3, 1, 2]; $b = array_sorted($a); echo array_join($a, ','), '|', array_join($b, ',');
+      $m = ['b' => 1, 'a' => 2]; echo '|', json_encode(array_sorted_by_key($m)), json_encode($m);
+    expect:
+      output: '3,1,2|1,2,3|{"a":2,"b":1}{"b":1,"a":2}'
+
+  - id: arrays.contains_and_has_key_take_array_first
+    status: proposed
+    oracle: php
+    source: |-
+      <?php $a = ['x' => 'apple', 'y' => null];
+      foreach ([array_contains($a, 'apple'), array_contains($a, 'pear'), array_has_key($a, 'y'), isset($a['y']), array_has_key($a, 'z')] as $b) { echo $b ? 'T' : 'F'; }
+    expect:
+      output: "TFTFF"
+
+  - id: arrays.missing_key_is_an_error
+    status: decided
+    note: PHP only warns and continues with null
+    source: |-
+      <?php $a = []; echo $a['nope'];
+    expect:
+      error: undefined-array-key
+
+  - id: arrays.null_coalescing_on_missing_key
+    status: proposed
+    oracle: php
+    source: |-
+      <?php $a = []; echo $a['nope'] ?? 'default';
+    expect:
+      output: "default"
+
+  # Values and PHP 8 semantics
+  - id: semantics.loose_comparisons_php8
+    status: proposed
+    oracle: php
+    source: |-
+      <?php foreach ([0 == "a", "1" == "01", "10" == "1e1", 100 == "1e2", null == false, "abc" == 0] as $b) { echo $b ? 'T' : 'F'; }
+    expect:
+      output: "FTTTTF"
+
+  - id: semantics.strict_comparison
+    status: proposed
+    oracle: php
+    source: |-
+      <?php echo (1 === 1.0) ? 'T' : 'F', ("1" === "1") ? 'T' : 'F';
+    expect:
+      output: "FT"
+
+  - id: semantics.echo_float_precision
+    status: proposed
+    oracle: php
+    source: |-
+      <?php echo 0.1 + 0.2, "|", 1.0, "|", 7 / 2, "|", 6 / 2, "|", "x" . 1.5;
+    expect:
+      output: "0.3|1|3.5|3|x1.5"
+
+  - id: semantics.integer_overflow_becomes_float
+    status: proposed
+    oracle: php
+    source: |-
+      <?php echo PHP_INT_MAX + 1;
+    expect:
+      output: "9.2233720368548E+18"
+
+  - id: semantics.binary_safe_strings
+    status: proposed
+    oracle: php
+    source: |-
+      <?php echo str_length("é"), str_length("a\0b");
+    expect:
+      output: "23"
+
+  - id: semantics.division_by_zero
+    status: decided
+    oracle: php
+    source: |-
+      <?php try { echo 1 / 0; } catch (DivisionByZeroError $e) { echo $e->getMessage(); }
+    expect:
+      output: "Division by zero"
+
+  - id: semantics.unhandled_match
+    status: proposed
+    oracle: php
+    source: |-
+      <?php try { echo match (3) { 1 => 'a', 2 => 'b' }; } catch (UnhandledMatchError $e) { echo 'unhandled'; }
+    expect:
+      output: "unhandled"
+
+  - id: semantics.undefined_variable_is_an_error
+    status: decided
+    note: PHP only warns and continues with null
+    source: |-
+      <?php echo $nope;
+    expect:
+      error: undefined-variable
+
+  - id: semantics.string_interpolation
+    status: decided
+    oracle: php
+    source: |-
+      <?php $row = ['name' => 'Ana']; $n = 2; echo "$row[name] {$row['name']} $n";
+    expect:
+      output: "Ana Ana 2"
+
+  - id: semantics.heredoc_refused
+    status: decided
+    source: "<?php echo <<<TEXT\nhello\nTEXT;\n"
+    expect:
+      error: unsupported-feature
+
+  - id: semantics.assignment_and_reassignment
+    status: proposed
+    oracle: php
+    source: |-
+      <?php $a = $b = 2; $a .= 'x'; $b += 3; $c = $b; $b = 'new'; echo $a, '|', $b, '|', $c;
+    expect:
+      output: "2x|new|5"
+
+  - id: semantics.arithmetic_precedence
+    status: proposed
+    oracle: php
+    source: |-
+      <?php echo 1 + 2 * 3, '|', (1 + 2) * 3, '|', 10 - 4 - 3, '|', -7 % 3, '|', 5 + -3, '|', 'n=' . 1 + 2 . '!';
+    expect:
+      output: "7|9|3|-1|2|n=3!"
+
+  - id: semantics.numeric_strings_in_arithmetic
+    status: proposed
+    oracle: php
+    source: |-
+      <?php echo '5' + '1.5', '|', ' 5 ' * 2, '|', '1e2' + 1, '|', null + 1, '|', true + 1;
+    expect:
+      output: "6.5|10|101|1|2"
+
+  - id: semantics.non_numeric_text_in_arithmetic_is_an_error
+    status: proposed
+    note: PHP only warns and uses the leading number
+    source: |-
+      <?php echo '5 apples' + 1;
+    expect:
+      error: type-error
+
+  - id: semantics.modulo_by_zero_uncaught
+    status: proposed
+    source: |-
+      <?php echo 1 % 0;
+    expect:
+      error: division-by-zero
+
+  - id: semantics.float_to_string
+    status: proposed
+    oracle: php
+    source: |-
+      <?php echo 1 / 3, '|', 1e14, '|', 10000000000000.0, '|', 0.0001, '|', 0.00001, '|', -0.0, '|', 123456789012345678.0, '|', 1.5e-7, '|', 9223372036854775807 * 2;
+    expect:
+      output: "0.33333333333333|1.0E+14|10000000000000|0.0001|1.0E-5|-0|1.2345678901235E+17|1.5E-7|1.844674407371E+19"
+
+  - id: semantics.string_escapes
+    status: proposed
+    oracle: php
+    source: |-
+      <?php $n = 'N'; echo 'it\'s \n \\ $n', "|\x41\101\u{e9}\q\$n|{$n}|{ $n }|$n's";
+    expect:
+      output: "it's \\n \\ $n|AAé\\q$n|N|{ N }|N's"
+
+  # Errors
+  - id: errors.built_in_failure_is_catchable
+    status: decided
+    note: PHP warns and returns false
+    source: |-
+      <?php try { file_get_contents('missing.txt'); } catch (RuntimeException $e) { echo 'caught'; }
+    expect:
+      output: "caught"
+
+  - id: errors.language_error_is_not_catchable
+    status: decided
+    source: |-
+      <?php try { echo $nope; } catch (Throwable $e) { echo 'caught'; } finally { echo 'finally'; }
+    expect:
+      error: undefined-variable
+
+  - id: errors.limit_is_not_catchable
+    status: decided
+    source: |-
+      <?php try { while (true) {} } catch (Throwable $e) { echo 'caught'; }
+    expect:
+      error: step-limit
+
+  - id: errors.unsupported_feature_refused_before_running
+    status: decided
+    source: |-
+      <?php file_put_contents('ran.txt', '1'); if (false) { $a = 1; $b = &$a; }
+    expect:
+      error: unsupported-feature
+      after: data/ran.txt does not exist
+
+  - id: errors.partial_output_is_discarded
+    status: decided
+    source: |-
+      <p>before</p><?php echo $nope;
+    expect:
+      status: 500
+      error: undefined-variable
+      output_excludes: ["<p>before</p>"]
+
+  - id: errors.previous_exception
+    status: decided
+    oracle: php
+    source: |-
+      <?php try { try { throw new Exception('inner', 7); } catch (Exception $e) { throw new RuntimeException('outer', 0, $e); } }
+      catch (Exception $e) { echo $e->getMessage(), $e->getPrevious()->getMessage(), $e->getPrevious()->getCode(); }
+    expect:
+      output: "outerinner7"
+
+  - id: errors.syntax_error
+    status: proposed
+    source: "text\n<?php echo 1 echo 2;"
+    expect:
+      error: syntax-error
+
+  # Functions and closures
+  - id: functions.defaults_and_return
+    status: proposed
+    oracle: php
+    source: |-
+      <?php function greet($name, $greeting = 'Hi') { return "$greeting, $name"; } echo greet('Ana'), '|', greet('Rui', 'Olá');
+    expect:
+      output: "Hi, Ana|Olá, Rui"
+
+  - id: functions.arrow_function_captures_by_value
+    status: deferred
+    oracle: php
+    source: |-
+      <?php $x = 1; $f = fn() => $x; $x = 2; echo $f();
+    expect:
+      output: "1"
+
+  - id: functions.closure_use_by_value
+    status: deferred
+    oracle: php
+    source: |-
+      <?php $x = 1; $f = function () use ($x) { return $x + 1; }; $x = 10; echo $f();
+    expect:
+      output: "2"
+
+  - id: functions.try_finally_order
+    status: proposed
+    oracle: php
+    source: |-
+      <?php function f() { try { throw new Exception('boom'); } finally { echo 'finally,'; } }
+      try { f(); } catch (Exception $e) { echo $e->getMessage(); }
+    expect:
+      output: "finally,boom"
+
+  # Refused features
+  - id: refused.references
+    status: proposed
+    source: |-
+      <?php $a = 1; $b = &$a;
+    expect:
+      error: unsupported-feature
+
+  - id: refused.closures_in_first_version
+    status: proposed
+    note: closures are deferred until Blood is calm
+    source: |-
+      <?php $f = fn($x) => $x + 1;
+    expect:
+      error: unsupported-feature
+
+  - id: refused.closure_use_by_reference
+    status: proposed
+    source: |-
+      <?php $n = 0; $f = function () use (&$n) { $n++; };
+    expect:
+      error: unsupported-feature
+
+  - id: refused.class_declaration
+    status: proposed
+    source: |-
+      <?php class Note {}
+    expect:
+      error: unsupported-feature
+
+  - id: refused.eval
+    status: proposed
+    source: |-
+      <?php eval('echo 1;');
+    expect:
+      error: unsupported-feature
+
+  - id: refused.variable_variables
+    status: proposed
+    source: |-
+      <?php $name = 'x'; $$name = 1;
+    expect:
+      error: unsupported-feature
+
+  - id: refused.type_declarations
+    status: decided
+    note: refused rather than ignored, so they can be added later without changing existing programs
+    source: |-
+      <?php function add(int $a, int $b): int { return $a + $b; } echo add(1, 2);
+    expect:
+      error: unsupported-feature
+
+  - id: refused.strict_types
+    status: decided
+    source: |-
+      <?php declare(strict_types=1); echo 1;
+    expect:
+      error: unsupported-feature
+
+  - id: refused.extract
+    status: proposed
+    source: |-
+      <?php extract(['a' => 1]);
+    expect:
+      error: unsupported-feature
+
+  # Strings
+  - id: strings.common_functions
+    status: proposed
+    oracle: php
+    source: |-
+      <?php echo array_join(str_split_by('a,b,c', ','), '-'), '|', str_trim('  x  '), '|', str_upper('abc'), '|', str_replace_all('banana', 'a', 'o'), '|', str_slice('hello', 1, 3), '|', str_lower('ÀB'), '|', url_encode('a b&c');
+    expect:
+      output: "a-b-c|x|ABC|bonono|ell|Àb|a%20b%26c"
+
+  - id: strings.number_format
+    status: proposed
+    oracle: php
+    source: |-
+      <?php echo number_format(1234567.891, 2), '|', number_format(0.5);
+    expect:
+      output: "1,234,567.89|1"
+
+  # Dates and times
+  - id: dates.format_in_utc
+    status: decided
+    oracle: php
+    source: |-
+      <?php echo date('Y-m-d H:i:s', 0), '|', date('D, j M Y g:i a', 3942000), '|', date('\Y\e\a\r Y', 0);
+    expect:
+      output: "1970-01-01 00:00:00|Sun, 15 Feb 1970 3:00 pm|Year 1970"
+
+  - id: dates.unsupported_format_letter_refused
+    status: proposed
+    note: PHP prints the time zone name
+    source: |-
+      <?php echo date('e', 0);
+    expect:
+      error: unsupported-feature
+
+  - id: dates.time_is_current
+    status: decided
+    source: |-
+      <?= time() ?>
+    expect:
+      output_matches: the Unix time of the request, within 60 seconds
+
+  # JSON
+  - id: json.list_versus_object
+    status: proposed
+    oracle: php
+    source: |-
+      <?php $a = [1, 2, 3]; echo json_encode($a); unset($a[1]); echo json_encode($a), json_encode([]), json_encode(['a' => null, 'b' => true]);
+    expect:
+      output: '[1,2,3]{"0":1,"2":3}[]{"a":null,"b":true}'
+
+  - id: json.escaping_defaults_and_flags
+    status: proposed
+    oracle: php
+    source: |-
+      <?php echo json_encode("a/b é"), json_encode("a/b é", JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE);
+    expect:
+      output: '"a\/b \u00e9""a/b é"'
+
+  - id: json.float_formatting
+    status: proposed
+    oracle: php
+    source: |-
+      <?php echo json_encode([1.0, 0.1 + 0.2, 1e100, -0.0]), json_encode([1.0, -0.0], JSON_PRESERVE_ZERO_FRACTION);
+    expect:
+      output: "[1,0.30000000000000004,1.0e+100,-0][1.0,-0.0]"
+
+  - id: json.pretty_print
+    status: proposed
+    oracle: php
+    source: |-
+      <?php echo json_encode(['a' => 1, 'b' => [1, 2]], JSON_PRETTY_PRINT);
+    expect:
+      output: "{\n    \"a\": 1,\n    \"b\": [\n        1,\n        2\n    ]\n}"
+
+  - id: json.parse_to_arrays
+    status: proposed
+    oracle: php
+    source: |-
+      <?php $d = json_parse('{"a":{"b":[1,2]},"c":"x"}'); echo $d['a']['b'][1], $d['c'];
+    expect:
+      output: "2x"
+
+  - id: names.aliases_match_canonical
+    status: proposed
+    oracle: php
+    source: |-
+      <?php $a = ['x' => 1, 'y' => 2];
+      echo strlen("héllo"), str_length("héllo"), '|', substr('hello', 1, 3), str_slice('hello', 1, 3), '|';
+      echo strtolower('AbC'), str_lower('AbC'), strtoupper('aBc'), str_upper('aBc'), '|';
+      echo trim(' x '), str_trim(' x '), ltrim('--x', '-'), str_trim_start('--x', '-'), rtrim('x..', '.'), str_trim_end('x..', '.'), '|';
+      echo htmlspecialchars("<'&\">"), html_escape("<'&\">"), '|', rawurlencode('a b'), url_encode('a b'), '|';
+      echo count($a), array_count($a), '|', json_encode(json_decode('{"k":[1]}', true)), json_encode(json_parse('{"k":[1]}'));
+    expect:
+      output: '66|ellell|abcabcABCABC|xxxxxx|&lt;&#039;&amp;&quot;&gt;&lt;&#039;&amp;&quot;&gt;|a%20ba%20b|22|{"k":[1]}{"k":[1]}'
+
+  - id: names.unlink_alias_deletes
+    status: proposed
+    oracle: php
+    source: |-
+      <?php file_put_contents('a.txt', '1'); file_put_contents('b.txt', '2'); unlink('a.txt'); file_delete('b.txt');
+      echo file_exists('a.txt') ? 'T' : 'F', file_exists('b.txt') ? 'T' : 'F';
+    expect:
+      output: "FF"
+
+  - id: names.familiar_functions_keep_php_argument_order
+    status: proposed
+    oracle: php
+    source: |-
+      <?php echo str_replace('a', 'o', 'banana'), str_replace_all('banana', 'a', 'o'), '|';
+      echo implode('-', explode(',', 'a,b,c')), array_join(str_split_by('a,b,c', ','), '-'), '|';
+      echo array_key_exists('k', ['k' => 1]) ? 'T' : 'F', array_has_key(['k' => 1], 'k') ? 'T' : 'F';
+    expect:
+      output: "bononobonono|a-b-ca-b-c|TT"
+
+  - id: names.in_array_loose_array_contains_strict
+    status: proposed
+    oracle: php
+    source: |-
+      <?php echo in_array('1', [1]) ? 'T' : 'F', array_contains([1], '1') ? 'T' : 'F', array_contains([1], 1) ? 'T' : 'F';
+    expect:
+      output: "TFT"
+
+  - id: names.extra_php_arguments_refused
+    status: proposed
+    note: never silently ignored
+    source: |-
+      <?php echo count([[1, 2]], COUNT_RECURSIVE);
+    expect:
+      error: unsupported-feature
+
+  - id: names.explode_limit_refused
+    status: proposed
+    source: |-
+      <?php explode(',', 'a,b,c', 2);
+    expect:
+      error: unsupported-feature
+
+  - id: names.json_decode_without_assoc_refused
+    status: proposed
+    note: BHB has no objects; the error message suggests json_parse
+    source: |-
+      <?php $d = json_decode('{"a":1}');
+    expect:
+      error: unsupported-feature
+
+  - id: names.json_decode_alias_throws_on_invalid_input
+    status: decided
+    note: PHP returns null without a warning; BHB's strictness makes failures throw
+    source: |-
+      <?php $d = json_decode('{bad', true);
+    expect:
+      error: json-syntax
+
+  - id: names.by_reference_sort_unavailable
+    status: proposed
+    note: the error message names array_sorted
+    source: |-
+      <?php $a = [2, 1]; sort($a);
+    expect:
+      error: unknown-function
+
+  - id: names.unlisted_php_function_unavailable
+    status: proposed
+    source: |-
+      <?php echo ucfirst('x');
+    expect:
+      error: unknown-function
+
+  - id: json.parse_throws_on_invalid_input
+    status: decided
+    oracle: php
+    source: |-
+      <?php try { json_parse('{bad'); } catch (JsonException $e) { echo $e->getCode() === JSON_ERROR_SYNTAX ? "syntax" : "other"; }
+    note: the message text differs between PHP versions, so the case checks the error code
+    expect:
+      output: "syntax"
+
+  # Files
+  - id: files.round_trip
+    status: proposed
+    oracle: php
+    note: under PHP the oracle runs with data/ as the working directory
+    source: |-
+      <?php echo file_put_contents('notes.txt', 'hi'); echo file_get_contents('notes.txt');
+    expect:
+      output: "2hi"
+      files_after:
+        data/notes.txt: "hi"
+
+  - id: files.append
+    status: proposed
+    oracle: php
+    source: |-
+      <?php file_put_contents('log.txt', 'a'); file_put_contents('log.txt', 'b', FILE_APPEND); echo file_get_contents('log.txt');
+    expect:
+      output: "ab"
+
+  - id: files.missing_file_is_an_error
+    status: decided
+    note: PHP warns and returns false
+    source: |-
+      <?php echo file_get_contents('missing.txt');
+    expect:
+      error: file-not-found
+
+  - id: files.parent_directory_escape_refused
+    status: decided
+    source: |-
+      <?php echo file_get_contents('../specifications.md');
+    expect:
+      error: path-outside-data-directory
+
+  - id: files.absolute_path_outside_refused
+    status: decided
+    source: |-
+      <?php echo file_get_contents('/etc/passwd');
+    expect:
+      error: path-outside-data-directory
+
+  - id: files.symlink_out_of_data_directory_refused
+    status: decided
+    setup: data/link is a symbolic link to a file outside the application directory
+    source: |-
+      <?php echo file_get_contents('link');
+    expect:
+      error: path-outside-data-directory
+
+  - id: files.write_through_symlink_refused
+    status: decided
+    setup: data/link is a symbolic link to a file outside the application directory
+    source: |-
+      <?php file_put_contents('link', 'x');
+    expect:
+      error: path-outside-data-directory
+      outside_file_unchanged: true
+
+  - id: files.urls_refused
+    status: proposed
+    source: |-
+      <?php echo file_get_contents('http://example.com/');
+    expect:
+      error: path-outside-data-directory
+
+  # SQLite through the PDO subset
+  - id: sqlite.crud_round_trip
+    status: decided
+    oracle: php
+    source: |-
+      <?php $db = new PDO('sqlite:app.db');
+      $db->prepare('CREATE TABLE notes (id INTEGER PRIMARY KEY, title TEXT NOT NULL)')->execute();
+      $db->prepare('INSERT INTO notes (title) VALUES (?)')->execute(['first']);
+      echo $db->lastInsertId(), '|';
+      $st = $db->prepare('UPDATE notes SET title = :t WHERE id = :id'); $st->execute(['t' => 'edited', 'id' => 1]);
+      $st = $db->prepare('SELECT id, title FROM notes'); $st->execute();
+      echo json_encode($st->fetchAll(PDO::FETCH_ASSOC)), '|';
+      $db->prepare('DELETE FROM notes WHERE id = ?')->execute([1]);
+      $st = $db->prepare('SELECT * FROM notes WHERE id = ?'); $st->execute([1]);
+      echo json_encode($st->fetch(PDO::FETCH_ASSOC));
+    expect:
+      output: '1|[{"id":1,"title":"edited"}]|false'
+
+  - id: sqlite.transaction_rollback
+    status: decided
+    oracle: php
+    source: |-
+      <?php $db = new PDO('sqlite:app.db');
+      $db->prepare('CREATE TABLE t (v INTEGER)')->execute();
+      $db->beginTransaction(); $db->prepare('INSERT INTO t VALUES (1)')->execute(); $db->rollBack();
+      $st = $db->prepare('SELECT COUNT(*) AS n FROM t'); $st->execute(); echo $st->fetch(PDO::FETCH_ASSOC)['n'];
+    expect:
+      output: "0"
+
+  - id: sqlite.parameters_are_never_interpolated
+    status: decided
+    oracle: php
+    source: |-
+      <?php $db = new PDO('sqlite:app.db');
+      $db->prepare('CREATE TABLE u (name TEXT)')->execute();
+      $db->prepare('INSERT INTO u VALUES (?)')->execute(["x'); DROP TABLE u; --"]);
+      $st = $db->prepare('SELECT name FROM u'); $st->execute(); echo $st->fetch(PDO::FETCH_ASSOC)['name'];
+    expect:
+      output: "x'); DROP TABLE u; --"
+
+  - id: sqlite.row_count
+    status: decided
+    oracle: php
+    source: |-
+      <?php $db = new PDO('sqlite:app.db');
+      $db->prepare('CREATE TABLE t (v INTEGER)')->execute();
+      $db->prepare('INSERT INTO t VALUES (1), (2), (3)')->execute();
+      $st = $db->prepare('UPDATE t SET v = 0 WHERE v > ?'); $st->execute([1]); echo $st->rowCount();
+    expect:
+      output: "2"
+
+  - id: sqlite.query_joined_from_source_texts
+    status: decided
+    oracle: php
+    note: joining texts written in the source keeps them usable, so filters can be added in a loop
+    source: |-
+      <?php $db = new PDO('sqlite:app.db');
+      $db->prepare('CREATE TABLE t (v INTEGER)')->execute();
+      $db->prepare('INSERT INTO t VALUES (1), (2), (3)')->execute();
+      $sql = 'SELECT COUNT(*) AS n FROM t WHERE 1 = 1'; $values = [];
+      foreach ([1, 2] as $v) { $sql .= ' AND v <> ?'; $values[] = $v; }
+      $order = 'v'; $sql = "$sql ORDER BY $order";
+      $st = $db->prepare($sql); $st->execute($values); echo $st->fetch(PDO::FETCH_ASSOC)['n'];
+    expect:
+      output: "1"
+
+  - id: sqlite.request_input_in_sql_refused
+    status: decided
+    note: PHP runs this and returns every row
+    request:
+      method: GET
+      path: /index.bhb?id=0%20OR%201%3D1
+    source: |-
+      <?php $db = new PDO('sqlite:app.db'); $db->prepare("SELECT * FROM notes WHERE id = {$_GET['id']}");
+    expect:
+      error: sql-not-from-source
+
+  - id: sqlite.input_array_key_in_sql_refused
+    status: decided
+    request:
+      method: GET
+      path: /index.bhb?title%3D1--=x
+    source: |-
+      <?php $db = new PDO('sqlite:app.db'); foreach ($_GET as $column => $value) { $db->prepare('UPDATE notes SET ' . $column . ' = ?'); }
+    expect:
+      error: sql-not-from-source
+
+  - id: sqlite.function_result_in_sql_refused
+    status: decided
+    source: |-
+      <?php $db = new PDO('sqlite:app.db'); $db->prepare(str_trim('SELECT 1'));
+    expect:
+      error: sql-not-from-source
+
+  - id: sqlite.foreign_keys_enforced
+    status: proposed
+    note: PHP and SQLite leave foreign keys off by default
+    source: |-
+      <?php $db = new PDO('sqlite:app.db');
+      $db->prepare('CREATE TABLE p (id INTEGER PRIMARY KEY)')->execute();
+      $db->prepare('CREATE TABLE c (p INTEGER REFERENCES p(id))')->execute();
+      try { $db->prepare('INSERT INTO c VALUES (5)')->execute(); echo 'inserted'; } catch (PDOException $e) { echo 'refused'; }
+    expect:
+      output: "refused"
+
+  - id: sqlite.query_and_exec_refused
+    status: proposed
+    source: |-
+      <?php $db = new PDO('sqlite:app.db'); $db->exec('CREATE TABLE t (v)');
+    expect:
+      error: unsupported-feature
+
+  - id: sqlite.current_timestamp_is_not_frozen
+    status: proposed
+    note: bsqlite's clock is frozen at 2026-12-15 16:00:00 UTC unless set (implementations.md, SQLite)
+    source: |-
+      <?php $db = new PDO('sqlite:app.db'); $st = $db->prepare('SELECT CURRENT_TIMESTAMP AS now'); $st->execute(); echo $st->fetch(PDO::FETCH_ASSOC)['now'];
+    expect:
+      output_matches: UTC wall-clock time of the request, within 60 seconds
+
+  - id: sqlite.database_outside_data_directory_refused
+    status: decided
+    source: |-
+      <?php $db = new PDO('sqlite:/tmp/elsewhere.db');
+    expect:
+      error: path-outside-data-directory
+
+  - id: sqlite.concurrent_writers_both_succeed
+    status: proposed
+    setup: two requests run this source at the same time against the same database, which already has table t (v INTEGER)
+    source: |-
+      <?php $db = new PDO('sqlite:app.db'); $db->prepare('INSERT INTO t VALUES (1)')->execute(); echo 'ok';
+    expect:
+      output: "ok"
+      after: table t has 2 rows
+
+  - id: sqlite.sessions_stored_in_sqlite_only
+    status: deferred
+    note: applies only if sessions are in the first version
+    setup: two requests in a row; the second sends back the session cookie set by the first
+    source: |-
+      <?php session_start(); $_SESSION['n'] = ($_SESSION['n'] ?? 0) + 1; echo $_SESSION['n'];
+    expect:
+      output_first: "1"
+      output_second: "2"
+      files_after: no files in data/ other than SQLite database files (the database and its -wal, -shm or -journal files)
+
+  - id: sqlite.session_cookie_flags
+    status: deferred
+    note: applies only if sessions are in the first version
+    source: |-
+      <?php session_start(); echo 'ok';
+    expect:
+      headers:
+        Set-Cookie: contains HttpOnly and SameSite=Lax, and Secure only when the request arrived over HTTPS
+
+  # Requests and responses
+  - id: http.query_string
+    status: proposed
+    oracle: php
+    request:
+      method: GET
+      path: /index.bhb?name=%3Cb%3EAna
+    source: |-
+      Hello, <?= $_GET['name'] ?>
+    expect:
+      status: 200
+      headers:
+        Content-Type: text/html; charset=UTF-8
+      output: "Hello, &lt;b&gt;Ana"
+
+  - id: http.form_post
+    status: proposed
+    oracle: php
+    request:
+      method: POST
+      path: /index.bhb
+      headers:
+        Content-Type: application/x-www-form-urlencoded
+      body: "title=Buy+milk&done=1"
+    source: |-
+      <?= $_SERVER['REQUEST_METHOD'] ?>:<?= $_POST['title'] ?>:<?= $_POST['done'] ?>
+    expect:
+      output: "POST:Buy milk:1"
+
+  - id: http.redirect
+    status: proposed
+    oracle: php
+    source: |-
+      <?php http_response_code(302); header('Location: /notes.bhb'); exit; echo 'never';
+    expect:
+      status: 302
+      headers:
+        Location: /notes.bhb
+      output: ""
+
+  - id: http.json_response
+    status: proposed
+    oracle: php
+    source: |-
+      <?php header('Content-Type: application/json'); echo json_encode(['ok' => true]);
+    expect:
+      headers:
+        Content-Type: application/json
+      output: '{"ok":true}'
+
+  - id: http.too_many_input_variables_refused
+    status: proposed
+    request:
+      method: POST
+      path: /index.bhb
+      body: 2,000 distinct urlencoded fields, above the default cap of 1,000
+    source: |-
+      <?= array_count($_POST) ?>
+    expect:
+      status: 400
+
+  - id: http.array_fields
+    status: decided
+    oracle: php
+    request:
+      method: GET
+      path: /index.bhb?tags[]=a&tags[]=b&item[id]=7&item[name]=x&user.name=y
+    source: |-
+      <?php echo json_encode($_GET);
+    expect:
+      output: '{"tags":["a","b"],"item":{"id":"7","name":"x"},"user_name":"y"}'
+
+  - id: http.fields_nested_too_deeply_refused
+    status: decided
+    note: PHP drops the field silently
+    request:
+      method: GET
+      path: a query with one field nested one level deeper than the limit
+    source: |-
+      <?= array_count($_GET) ?>
+    expect:
+      status: 400
+
+  - id: http.raw_request_body
+    status: decided
+    oracle: php
+    request:
+      method: POST
+      path: /index.bhb
+      headers:
+        Content-Type: application/json
+      body: '{"title":"Buy milk"}'
+    source: |-
+      <?= json_parse(request_body())['title'] ?>
+    expect:
+      output: "Buy milk"
+
+  - id: http.multipart_refused
+    status: decided
+    request:
+      method: POST
+      path: /index.bhb
+      headers:
+        Content-Type: multipart/form-data; boundary=x
+      body: "--x--"
+    source: |-
+      never runs
+    expect:
+      status: 415
+      output_excludes: ["never runs"]
+
+  - id: http.headers_after_output
+    status: decided
+    note: PHP allows this only when output buffering is on
+    source: |-
+      <p>text</p><?php http_response_code(404); header('X-Test: 1'); ?>
+    expect:
+      status: 404
+      headers:
+        X-Test: "1"
+      output: "<p>text</p>"
+
+  # Isolation and limits
+  - id: isolation.no_state_between_requests
+    status: proposed
+    setup: the same source is requested twice in a row
+    source: |-
+      <?php $count = ($count ?? 0) + 1; echo $count;
+    expect:
+      output_each_time: "1"
+
+  - id: limits.infinite_loop_hits_step_limit
+    status: proposed
+    source: |-
+      <?php while (true) {}
+    expect:
+      error: step-limit
+      status: 500
+
+  - id: limits.deep_recursion_hits_depth_limit
+    status: proposed
+    source: |-
+      <?php function f($n) { return f($n + 1); } f(0);
+    expect:
+      error: depth-limit
+      status: 500
+
+  - id: isolation.slow_request_does_not_block_others
+    status: decided
+    setup: one request runs a long loop within its limits while a second request asks for a page that prints ok
+    expect:
+      second_output: "ok, received before the first request finishes"
+
+  - id: isolation.crashed_request_leaves_server_running
+    status: decided
+    setup: the process running one request is killed from outside while another request is open
+    expect:
+      status: 500 for the killed request, while the other request and later requests are answered normally
+
+  - id: limits.memory_limit
+    status: proposed
+    source: |-
+      <?php $a = []; while (true) { $a[] = 'xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx'; }
+    expect:
+      error: memory-limit
+      status: 500
+
+  - id: limits.parser_never_crashes_the_process
+    status: proposed
+    setup: fuzzed and mutated sources, including truncated tags, unterminated strings and deeply nested expressions
+    expect:
+      every_input_ends_in: output or a BHB error response, never a process exit
+
+  - id: limits.deeply_nested_expression
+    status: proposed
+    note: refused by the parser, before the interpreter's own stack runs out
+    setup: the source is <?= followed by 200,000 opening parentheses, 1, 200,000 closing parentheses and ?>
+    expect:
+      error: depth-limit
+
+  - id: errors.production_mode_hides_details
+    status: deferred
+    setup: production mode
+    source: |-
+      <?php echo $nope;
+    expect:
+      status: 500
+      output_excludes: [the source file path, the variable name, a stack trace]
+      log_includes: [undefined-variable, the source file path, the line number]
+
+  # Local development server
+  - id: serve.listens_on_localhost_only
+    status: proposed
+    setup: bhb serve app/ with default options
+    expect:
+      listening_addresses: [127.0.0.1]
+
+  - id: serve.maps_paths_to_files
+    status: decided
+    files:
+      index.bhb: "home"
+      notes.bhb: "notes"
+      style.css: "body{}"
+    requests:
+      - path: /
+        expect: {status: 200, output: "home"}
+      - path: /notes.bhb
+        expect: {status: 200, output: "notes"}
+      - path: /style.css
+        expect: {status: 200, output: "body{}", headers: {Content-Type: text/css}}
+      - path: /missing.bhb
+        expect: {status: 404}
+
+  - id: serve.edits_take_effect_without_restart
+    status: decided
+    setup: request /index.bhb, then change index.bhb on disk, then request it again on the same running server
+    expect:
+      second_output: the new content
+
+  - id: serve.error_page_shows_details
+    status: proposed
+    source: |-
+      <?php echo $nope;
+    expect:
+      status: 500
+      output_includes: [undefined-variable, index.bhb, "line 1"]
+
+  - id: serve.data_files_not_served
+    status: decided
+    note: the data directory holds the database and written files and must never be downloadable
+    files:
+      data/app.db: "(a SQLite database)"
+    request:
+      path: /data/app.db
+    expect:
+      status: 404
+
+  - id: serve.data_files_not_served_under_other_spellings
+    status: decided
+    note: on a case-insensitive disk these name the same file
+    files:
+      data/app.db: "(a SQLite database)"
+    requests:
+      - path: /DATA/app.db
+        expect: {status: 404}
+      - path: /%64ata/app.db
+        expect: {status: 404}
+      - path: /x/../data/app.db
+        expect: {status: 404}
+
+  - id: serve.source_never_sent_as_text
+    status: decided
+    setup: on a case-insensitive disk
+    files:
+      index.bhb: "<?php $secret = 'hidden'; ?>home"
+    request:
+      path: /INDEX.BHB
+    expect:
+      output_excludes: ["hidden"]
+
+  # Command line
+  - id: run.prints_body_only
+    status: decided
+    setup: bhb run index.bhb
+    source: |-
+      <?php http_response_code(404); header('X-Test: 1'); echo array_count($_GET);
+    expect:
+      output: "0"
+
+  - id: run.error_goes_to_standard_error
+    status: proposed
+    setup: bhb run index.bhb
+    source: |-
+      before<?php echo $nope;
+    expect:
+      output: ""
+      after: standard error names undefined-variable, index.bhb and line 1, and the exit status is not zero

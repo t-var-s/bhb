@@ -1,0 +1,30 @@
+#!/bin/sh
+set -eu
+project=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd -P)
+version=$(sed -n 's/^version: *//p' "$project/toolchain.yaml")
+compiler="$project/toolchain/v$version/blood"
+
+if [ ! -x "$compiler" ]; then
+  echo "bin/blood: Blood $version is missing from toolchain/ (references/implementations.md, Project-level toolchain)" >&2
+  exit 1
+fi
+
+unset BLOOD_PKG_CACHE BLOOD_STD_STORE BLOOD_DB
+export BLOOD_TOOLCHAIN=local
+if [ "${BHB_UPGRADE:-}" = 1 ]; then
+  unset BLOOD_OFFLINE
+else
+  export BLOOD_OFFLINE=1
+fi
+export BLOOD_CACHE_DIR="$HOME/.cache/bhb/blood"
+if [ -d "$project/vendor/blood.git" ]; then
+  export BLOOD_PKG_OFFICIAL_REPO="$project/vendor/blood.git"
+fi
+
+reported=$("$compiler" --version)
+case "$reported" in
+  *"$version"*) ;;
+  *) echo "bin/blood: expected Blood $version, found: $reported" >&2; exit 1 ;;
+esac
+
+exec "$compiler" "$@"

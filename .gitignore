@@ -1,0 +1,15 @@
+# Pinned Blood toolchain and clone, rebuilt by the setup script
+/toolchain/
+/vendor/
+/.blood/
+
+# Build output
+/build/
+
+# Python test harness
+__pycache__/
+.venv/
+
+# OS and editor files
+.DS_Store
+*.swp

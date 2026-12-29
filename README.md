@@ -1,0 +1,62 @@
+# BHB
+
+A small PHP-inspired templating language for server-rendered CRUD web applications, implemented in [Blood](https://github.com/anomalyco/blood) instead of C. BHB is not PHP and does not run PHP files. It escapes HTML by default, stops on mistakes PHP only warns about, and gives functions consistent names.
+
+```php
+<?php $name = "Ana <admin>"; $total = 3 * 1.25; ?>
+<p>Hello, <?= $name ?>. You owe <?= $total ?>.</p>
+```
+
+```html
+<p>Hello, Ana &lt;admin&gt;. You owe 3.75.</p>
+```
+
+## Status
+
+This is an early experiment, not ready for real applications. What works today:
+
+- template text, <?php ... ?>, and <?= ... ?> with HTML escaping
+- variables, assignment, strings with "$name" interpolation, numbers, arithmetic and concatenation
+- echo and comments
+- bhb run FILE, which prints the rendered file
+
+Arrays, control flow, functions, includes, JSON, files, SQLite and the local web server are specified but not built. Using them stops with an error before anything runs. bench/table.bhb needs them too, so it does not run yet.
+
+Blood is very young and changes constantly, so BHB keeps a small first-version scope and adds nothing beyond it until Blood calms down. Blood's memory-safety checks also have known holes, described in references/blood.md. Do not run templates you do not trust.
+
+## Build
+
+You need macOS on Apple Silicon, or Linux on x86-64 or arm64, with Clang 16 or later (Xcode's command line tools are enough on macOS), curl and git. BHB has only been built and tested on macOS so far.
+
+```sh
+bin/setup
+bin/blood build --release -o build/bhb
+build/bhb run bench/hello.bhb
+```
+
+bin/setup downloads the pinned Blood compiler into the project and checks its SHA-256. Blood's caches go to ~/.cache/bhb. bin/setup --source also fetches Blood's source and guides into vendor/, for working on BHB itself.
+
+## Test
+
+The tests need [uv](https://docs.astral.sh/uv/). The second command also needs PHP 8.3 or later with php-cgi: it checks the expectations themselves against the official PHP.
+
+```sh
+uv run tests/run.py
+uv run tests/run.py --target php
+bin/blood test
+```
+
+## Where things are
+
+- references/specifications.md: purpose, decisions, scope and open questions (owned by the project owner)
+- references/implementations.md: technical design, including the process for keeping up with Blood
+- references/tests.yaml: verifiable expectations; cases marked oracle: php must give the same output under the official php command
+- references/blood.md: what we know about Blood, why BHB starts from a value-only subset of PHP, and the risks that come with the choice
+- src/: the interpreter
+- tests/: the test runner, the list of cases that pass today, and BHB's canonical names defined in PHP for the oracle
+- bench/: the two benchmarks where BHB aims to beat PHP (cold start, escaped template rendering)
+- bin/blood: the only way this project runs Blood; it checks the version pinned in toolchain.yaml and keeps Blood offline
+
+## License
+
+MIT, see LICENSE.

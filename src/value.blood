@@ -3,16 +3,25 @@ namespace bhb
 @derive(Copy)
 priv enum Number { Integer(i64), Float(f64) }
 
-priv enum Value { Null, Boolean(bool), Numeric(Number), Text { bytes: std.bytes.Bytes } }
+@derive(Copy)
+priv enum Value { Missing, Null, Boolean(bool), Numeric(Number), Text { id: u64, source: bool }, Array(u64) }
 
-priv fn size(value: Value) -> u64 {
-    if value is .Text(s) { s.len() } else { 0 }
+priv fn truth(st: State, value: Value) -> bool {
+    match value {
+        .Null | .Missing => false,
+        .Boolean(v) => v,
+        .Numeric(.Integer(i)) => i != 0,
+        .Numeric(.Float(x)) => x != 0.0,
+        .Text { id, .. } => !st.strings[id].is_empty() && !(std.bytes.cmp(st.strings[id], "0") is .Equal),
+        .Array(id) => st.arrays[id].count != 0,
+    }
 }
 
-priv fn into_text(move value: Value, line: u64) -> std.bytes.Bytes fails { Error } {
-    let b = std.bytes.Bytes.new()
-    match move value {
-        .Null => (),
+priv fn append_text(mut b: std.bytes.Bytes, strings: Vec<std.bytes.Bytes>, value: Value, line: u64) fails { Error } {
+    match value {
+        .Missing | .Null => (),
+        .Array(_) => fail Error { line, category: "array-to-string", message: "cannot convert array to string" },
+        .Text { id, .. } => b.push_bytes(strings[id]),
         .Boolean(v) => { if v { b.push_byte('1') } },
         .Numeric(num) => match num {
             .Integer(n) => b.push_i64(n),
@@ -21,22 +30,29 @@ priv fn into_text(move value: Value, line: u64) -> std.bytes.Bytes fails { Error
                 b.push_str(float_text(x))
             },
         },
-        .Text { bytes } => return move bytes,
     }
-    b
+}
+
+priv fn string_value(mut st: State, move bytes: std.bytes.Bytes, source: bool, line: u64) -> Value fails { Error } {
+    if bytes.len() >= 128 { step(mut st, bytes.len() / 128, line)? }
+    charge(mut st, 48 + bytes.cap(), line)?
+    let id = st.strings.len()
+    st.strings.push(move bytes)
+    .Text { id, source }
 }
 
 priv fn type_error(line: u64, move message: str) -> Error {
     Error { line, category: "type-error", message }
 }
 
-priv fn numeric(value: Value, line: u64) -> Number fails { Error } {
+priv fn numeric(st: State, value: Value, line: u64) -> Number fails { Error } {
     match value {
-        .Null => .Integer(0),
+        .Missing | .Null => .Integer(0),
+        .Array(_) => fail type_error(line, "expected number"),
         .Boolean(v) => .Integer(if v { 1 } else { 0 }),
         .Numeric(n) => n,
-        .Text(s) => {
-            let bytes = s.view_of()
+        .Text { id, .. } => {
+            let bytes = st.strings[id].view_of()
             let start: u64 = 0
             let end = bytes.len()
             while start < end && numeric_space(bytes[start]) { start += 1 }
@@ -111,4 +127,28 @@ priv fn arithmetic(op: Operator, a: Number, b: Number, line: u64) -> Number fail
         },
         _ => fail type_error(line, "invalid arithmetic operator"),
     }
+}
+
+priv fn extend_text(mut st: State, old: Value, suffix: Value, line: u64) -> Value fails { Error } {
+    let .Text { id, source } = old else { fail type_error(line, "expected a string") }
+    if suffix is .Text { id: other, .. } && other == id { return combine(mut st, .Join, old, suffix, line)? }
+    check_memory(st.used + st.output.len() + joined_size(st, suffix), line)?
+    let bytes = std.mem.replace(mut st.strings[id], std.bytes.Bytes.new())
+    let cap = bytes.cap()
+    let start = bytes.len()
+    append_text(mut bytes, st.strings, suffix, line)?
+    if bytes.len() - start >= 128 { step(mut st, (bytes.len() - start) / 128, line)? }
+    charge(mut st, bytes.cap() - cap, line)?
+    st.strings[id] = move bytes
+    .Text { id, source: source && suffix is .Text { source: true, .. } }
+}
+
+priv fn append_variable(mut st: State, tree: Program, slot: u64, suffix: Value, line: u64) fails { Error } {
+    let old = st.vars[slot]
+    if old is .Missing { fail undefined(tree, slot, line) }
+    let joined = if st.builders[slot] {
+        extend_text(mut st, old, suffix, line)?
+    } else { combine(mut st, .Join, old, suffix, line)? }
+    st.vars[slot] = joined
+    st.builders[slot] = true
 }

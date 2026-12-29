@@ -2,5 +2,5 @@ Package {
     name: "bhb"
     entry: "bhb.main"
     src: "src"
-    caps: [.Env, .Fs, .Stdio]
+    caps: [.Env, .Fs, .Stdio, .Random]
 }

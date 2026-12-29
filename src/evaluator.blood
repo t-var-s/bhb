@@ -1,160 +1,271 @@
 namespace bhb
 
 priv struct State {
-    vars: Vec<Option<Value>>,
-    names: Vec<str>,
+    vars: Vec<Value>,
+    regs: Vec<Value>,
+    builders: Vec<bool>,
+    collect_at: u64,
+    strings: Vec<std.bytes.Bytes>,
+    arrays: Vec<Array> = [],
+    seed: std.crypto.SipKey,
     used: u64,
-    copied: u64 = 0,
+    constants: u64,
+    steps: u64 = 0,
     output: std.bytes.Bytes = std.bytes.Bytes.new(),
 }
 
-priv fn undefined(state: State, slot: u64, line: u64) -> Error {
-    let name = display_name(state.names[slot])
+priv fn undefined(tree: Program, slot: u64, line: u64) -> Error {
+    let name = display_name(tree.names[slot])
     Error { line, category: "undefined-variable", message: "$$$name is read before it is assigned" }
 }
 
-priv fn charge_copy(mut state: State, count: u64, line: u64) fails { Error } {
-    state.copied += count
-    if state.copied > COPY_LIMIT {
-        fail Error { line, category: "step-limit", message: "string copies exceed 512 MiB" }
+priv fn charge(mut st: State, bytes: u64, line: u64) fails { Error } {
+    st.used += bytes
+    check_memory(st.used + st.output.len(), line)?
+}
+
+priv fn step(mut st: State, n: u64, line: u64) fails { Error } {
+    st.steps += n
+    if st.steps > STEP_LIMIT { fail Error { line, category: "step-limit", message: "execution budget exhausted" } }
+}
+
+priv fn joined_size(st: State, v: Value) -> u64 {
+    if v is .Text { id, .. } { st.strings[id].len() } else { 32 }
+}
+
+priv fn combine(mut st: State, op: Operator, a: Value, b: Value, line: u64) -> Value fails { Error } {
+    match op {
+        .Extend => extend_text(mut st, a, b, line)?,
+        .Join => {
+            let source = a is .Text { source: true, .. } && b is .Text { source: true, .. }
+            let cap = joined_size(st, a) + joined_size(st, b)
+            check_memory(st.used + st.output.len() + cap, line)?
+            let bytes = std.bytes.Bytes.with_capacity(cap)
+            append_text(mut bytes, st.strings, a, line)?
+            append_text(mut bytes, st.strings, b, line)?
+            string_value(mut st, move bytes, source, line)?
+        },
+        .Add if a is .Array(_) && b is .Array(_) => fail unsupported(line, "joining arrays with +, use array_merge", false),
+        .Add | .Subtract | .Multiply | .Divide | .Modulo => .Numeric(arithmetic(op, numeric(st, a, line)?, numeric(st, b, line)?, line)?),
+        .And | .Or => .Boolean(truth(st, b)),
+        .Xor => .Boolean(truth(st, a) != truth(st, b)),
+        .Coalesce => b,
+        .BitOr => .Numeric(.Integer(exact_integer(numeric(st, a, line)?, line)? | exact_integer(numeric(st, b, line)?, line)?)),
+        _ => comparison(mut st, op, a, b, line)?,
     }
 }
 
-priv fn read_variable(mut state: State, slot: u64, line: u64) -> Value fails { Error } {
-    let .Some(value) = state.vars[slot] else { fail undefined(state, slot, line) }
-    let bytes = size(value)
-    state.used += bytes
-    check_memory(state.used + state.output.len(), line)?
-    charge_copy(mut state, bytes, line)?
-    value.clone()
-}
-
-priv fn take_operand(mut state: State, mut nodes: Vec<Node>, id: u64) -> Value fails { Error } {
-    let line = nodes[id].line
-    let expr = std.mem.replace(mut nodes[id].expr, Expression.Literal(.Null))
-    match move expr {
-        .Literal(value) => move value,
-        .Variable(slot) => read_variable(mut state, slot, line)?,
-        _ => fail syntax(line, "expected a value"),
+priv fn updated(mut st: State, old: Value, op: Operator, right: u64, line: u64) -> Value fails { Error } {
+    match op {
+        .Set | .SetDefault => st.regs[right],
+        .Remove => .Missing,
+        .Increment | .Decrement => {
+            if old is .Boolean(_) || old is .Null && op is .Decrement { fail type_error(line, "cannot increment or decrement this value") }
+            combine(mut st, if op is .Increment { .Add } else { .Subtract }, old, .Numeric(.Integer(1)), line)?
+        },
+        _ => combine(mut st, op, old, st.regs[right], line)?,
     }
 }
 
-priv fn combine(mut state: State, op: Operator, move left: Value, move right: Value, line: u64) -> Value fails { Error } {
-    let consumed = size(left) + size(right)
-    if op is .Join {
-        let a = into_text(move left, line)?
-        let b = into_text(move right, line)?
-        check_memory(state.used + state.output.len() - consumed + a.len() + 2 * b.len(), line)?
-        charge_copy(mut state, b.len(), line)?
-        a.push_bytes(b)
-        state.used = state.used - consumed + a.len()
-        return .Text(move a)
+priv fn store_value(mut st: State, tree: Program, path: Path, op: Operator, right: u64, post: bool, line: u64) -> Value fails { Error } {
+    let slot = path.slot
+    let old = st.vars[slot]
+    let create = op is .Set | .SetDefault
+    if old is .Missing && !create && !(op is .Remove) { fail undefined(tree, slot, line) }
+    if path.keys.is_empty() {
+        let v = updated(mut st, old, op, right, line)?
+        st.vars[slot] = v
+        return if post { old } else { v }
     }
-    let a = numeric(left, line)?
-    let b = numeric(right, line)?
-    state.used -= consumed
-    .Numeric(arithmetic(op, a, b, line)?)
-}
-
-priv fn assign(mut state: State, slot: u64, compound: Option<Operator>, move right: Value, line: u64) fails { Error } {
-    let old = std.mem.replace(mut state.vars[slot], Option.None)
-    if compound is .Some(op) {
-        let .Some(left) = move old else { fail undefined(state, slot, line) }
-        let result = combine(mut state, op, move left, move right, line)?
-        state.vars[slot] = .Some(move result)
-    } else {
-        if old is .Some(v) { state.used -= size(v) }
-        state.vars[slot] = .Some(move right)
-    }
-}
-
-priv fn reused_slot(nodes: Vec<Node>, id: u64, left: u64) -> Option<u64> {
-    let .Variable(slot) = nodes[left].expr else { return .None }
-    let .Some(parent) = nodes.get_view(id + 1) else { return .None }
-    if parent.expr is .Assign { slot: target, compound: .None, right } {
-        if right == id && target == slot { return .Some(slot) }
-    }
-    .None
-}
-
-priv fn evaluate_binary(mut state: State, mut nodes: Vec<Node>, id: u64, op: Operator, left: u64, right: u64) -> Value fails { Error } {
-    let line = nodes[id].line
-    if reused_slot(nodes, id, left) is .Some(slot) {
-        if state.vars[slot].is_none() { fail undefined(state, slot, nodes[left].line) }
-        let b = take_operand(mut state, mut nodes, right)?
-        let .Some(a) = std.mem.replace(mut state.vars[slot], Option.None) else {
-            fail undefined(state, slot, nodes[left].line)
+    if old is .Missing | .Null && op is .Remove { return .Null }
+    let id = separate(mut st, old, line)?
+    st.vars[slot] = .Array(id)
+    let i = path.keys.len()
+    while i > 0 {
+        i -= 1
+        let k = path.keys[i]
+        let key = if k == NONE { Value.Missing } else { normalize(st, st.regs[k], line)? }
+        let pos = if key is .Missing { NONE } else { position(st, id, key) }
+        if pos == NONE && op is .Remove { return .Null }
+        if pos == NONE && !create { fail missing(line) }
+        let before = if pos == NONE { Value.Missing } else { st.arrays[id].values[pos] }
+        if i == 0 {
+            if op is .Remove {
+                remove_entry(mut st, id, pos, line)?
+                return .Null
+            }
+            let v = updated(mut st, before, op, right, line)?
+            if pos == NONE { let _ = put(mut st, id, key, v, line)? }
+            else { st.arrays[id].values[pos] = v }
+            return if post { before } else { v }
         }
-        return combine(mut state, op, move a, move b, line)?
+        if op is .Remove && before is .Null { return .Null }
+        let child = separate(mut st, before, line)?
+        if pos == NONE { let _ = put(mut st, id, key, .Array(child), line)? }
+        else { st.arrays[id].values[pos] = .Array(child) }
+        id = child
     }
-    let a = take_operand(mut state, mut nodes, left)?
-    let b = take_operand(mut state, mut nodes, right)?
-    combine(mut state, op, move a, move b, line)?
+    .Null
 }
 
-priv fn evaluate(mut state: State, mut nodes: Vec<Node>, start: u64, root: u64, discard: bool) -> Value fails { Error } {
-    for id in start..=root {
-        let line = nodes[id].line
-        if nodes[id].expr is .Literal | .Variable { continue }
-        let expr = std.mem.replace(mut nodes[id].expr, Expression.Literal(.Null))
-        let result: Value = match move expr {
-            .Unary { negative, child } => {
-                let v = take_operand(mut state, mut nodes, child)?
-                let n = numeric(v, line)?
-                state.used -= size(v)
-                if negative { .Numeric(arithmetic(.Multiply, .Integer(-1), n, line)?) } else { .Numeric(n) }
-            },
-            .Binary { op, left, right } => evaluate_binary(mut state, mut nodes, id, op, left, right)?,
-            .Assign { slot, compound, right } => {
-                let v = take_operand(mut state, mut nodes, right)?
-                assign(mut state, slot, compound, move v, line)?
-                if discard && id == root { return .Null }
-                read_variable(mut state, slot, line)?
-            },
-            _ => fail syntax(line, "expected an operation"),
-        }
-        nodes[id].expr = .Literal(move result)
+priv fn output(mut st: State, v: Value, escaped: bool, line: u64) fails { Error } {
+    if v is .Text { id, .. } && escaped {
+        escape_html(mut st.output, st.strings[id], st.used, line)?
+        return
     }
-    take_operand(mut state, mut nodes, root)?
+    check_memory(st.used + st.output.len() + joined_size(st, v), line)?
+    append_text(mut st.output, st.strings, v, line)?
 }
 
-priv fn emit(mut state: State, move value: Value, escaped: bool, line: u64) fails { Error } {
-    let held = size(value)
-    let bytes = into_text(move value, line)?
-    if escaped {
-        escape_html(mut state.output, bytes, state.used, line)?
-    } else {
-        check_memory(state.used + state.output.len() + bytes.len(), line)?
-        state.output.push_bytes(bytes)
-    }
-    state.used -= held
+priv fn execute(source: [u8], tree: Program) -> State fails { Error } {
+    run_program(source, tree, COLLECTION_INTERVAL)?
 }
 
-priv fn render(source: [u8]) -> std.bytes.Bytes fails { Error } {
-    let tree = parse(source)?
-    let state = State {
-        vars: Vec.filled(tree.names.len(), .None),
-        names: move tree.names,
-        used: tree.bytes,
+priv fn run_program(source: [u8], tree: Program, interval: u64) -> State fails { Error } {
+    let st = State {
+        vars: Vec.filled(tree.names.len(), .Missing),
+        regs: tree.initial.clone(),
+        builders: Vec.filled(tree.names.len(), false),
+        collect_at: tree.bytes + interval,
+        strings: tree.literals.clone(),
+        constants: tree.literals.len(),
+        used: tree.bytes, seed: tree.seed,
     }
-    let next: u64 = 0
-    for statement in tree.statements {
-        let root = match statement {
-            .Text { start, end, line } => {
-                check_memory(state.used + state.output.len() + (end - start), line)?
-                state.output.push_bytes(source[start..end])
+    let pc = tree.entry
+    while pc < tree.nodes.len() {
+        let node = tree.nodes[pc]
+        let line = node.line
+        step(mut st, 1, line)?
+        pc = node.next
+        let v: Value = match node.op {
+            .Skip => continue,
+            .Back => {
+                pc = node.target
+                if st.used >= st.collect_at { collect(mut st, tree, pc, interval, line)? }
                 continue
             },
-            .Echo(id) | .Escaped(id) | .Discard(id) => id,
+            .Jump => {
+                pc = node.target
+                continue
+            },
+            .IsNull(id) => {
+                if !(st.regs[id] is .Null | .Missing) { continue }
+                pc = node.target
+                .Boolean(false)
+            },
+            .Unless(id) => {
+                if !truth(st, st.regs[id]) { pc = node.target }
+                continue
+            },
+            .Guard { op, left } => {
+                let x = st.regs[left]
+                if op is .Coalesce | .SetDefault {
+                    if x is .Null | .Missing { continue }
+                } else if truth(st, x) != !(op is .And) { continue }
+                pc = node.target
+                if op is .And | .Or { .Boolean(op is .Or) } else { x }
+            },
+            .Yield(id) => {
+                if node.target != 0 { pc = node.target }
+                st.regs[id]
+            },
+            .Choice { subject, pattern } => {
+                if comparison(mut st, .Same, st.regs[subject], st.regs[pattern], line)? is .Boolean(true) { pc = node.target }
+                continue
+            },
+            .Unhandled => fail Error { line, category: "unhandled-match", message: "no matching arm" },
+            .Literal(x) => x,
+            .Inspect(slot) => {
+                if st.vars[slot] is .Missing { fail undefined(tree, slot, line) }
+                st.vars[slot]
+            },
+            .Load { slot, quiet } => {
+                let x = st.vars[slot]
+                if x is .Missing {
+                    if !quiet { fail undefined(tree, slot, line) }
+                    .Null
+                } else {
+                    if x is .Text { .. } { st.builders[slot] = false }
+                    share(mut st, x)
+                }
+            },
+            .ReadKey { slot, key, quiet } => {
+                let base = st.vars[slot]
+                if base is .Missing && !quiet { fail undefined(tree, slot, line) }
+                lookup(mut st, base, st.regs[key], quiet, line)?
+            },
+            .Index { base, key, quiet } => lookup(mut st, st.regs[base], st.regs[key], quiet, line)?,
+            .NewArray => .Array(new_array(mut st, line)?),
+            .Insert { array, key, value } => {
+                let .Array(id) = st.regs[array] else { fail type_error(line, "expected array") }
+                let k = if key == NONE { Value.Missing } else { normalize(st, st.regs[key], line)? }
+                let _ = put(mut st, id, k, st.regs[value], line)?
+                continue
+            },
+            .Unary { op, child } => {
+                let x = st.regs[child]
+                if op is .Not { .Boolean(!truth(st, x)) }
+                else {
+                    let n = numeric(st, x, line)?
+                    .Numeric(if op is .Negative { arithmetic(.Multiply, .Integer(-1), n, line)? } else { n })
+                }
+            },
+            .Binary { op, left, right } => combine(mut st, op, st.regs[left], st.regs[right], line)?,
+            .Store { path, op, right, post } => {
+                let location = tree.paths[path]
+                if location.keys.is_empty() && op is .Join && node.target == NONE {
+                    append_variable(mut st, tree, location.slot, st.regs[right], line)?
+                    continue
+                }
+                let x = store_value(mut st, tree, location, op, right, post, line)?
+                st.builders[location.slot] = false
+                if node.target == NONE { continue }
+                share(mut st, x)
+            },
+            .Output { value, escaped } => {
+                output(mut st, st.regs[value], escaped, line)?
+                continue
+            },
+            .Text { start, end } => {
+                check_memory(st.used + st.output.len() + (end - start), line)?
+                st.output.push_bytes(source[start..end])
+                continue
+            },
+            .Call { function, args } => call(mut st, function, tree.calls[args], line)?,
+            .Begin(source_id) => {
+                let _ = share(mut st, st.regs[source_id])
+                .Numeric(.Integer(0))
+            },
+            .Iterate { source: input, key, value } => {
+                let .Array(id) = st.regs[input] else { fail type_error(line, "foreach expects an array") }
+                let cursor = node.dest - 1
+                let .Numeric(.Integer(n)) = st.regs[cursor] else { fail syntax(line, "invalid iterator") }
+                let i = n.to_u64()
+                while i < st.arrays[id].values.len() && st.arrays[id].values[i] is .Missing {
+                    step(mut st, 1, line)?
+                    i += 1
+                }
+                if i == st.arrays[id].values.len() {
+                    pc = node.target
+                    continue
+                }
+                if key != NONE {
+                    st.vars[key] = key_at(st.arrays[id], i)
+                    st.builders[key] = false
+                }
+                st.builders[value] = false
+                let item = share(mut st, st.arrays[id].values[i])
+                st.vars[value] = item
+                st.regs[cursor] = .Numeric(.Integer(i.to_i64() + 1))
+                continue
+            },
         }
-        let line = tree.nodes[root].line
-        let result = evaluate(mut state, mut tree.nodes, next, root, statement is .Discard)?
-        next = root + 1
-        if statement is .Discard {
-            state.used -= size(result)
-        } else {
-            emit(mut state, move result, statement is .Escaped, line)?
-        }
+        st.regs[node.dest] = v
     }
-    move state.output
+    st
+}
+
+priv fn render(source: [u8], tree: Program) -> std.bytes.Bytes fails { Error } {
+    let st = execute(source, tree)?
+    move st.output
 }

@@ -1,0 +1,147 @@
+namespace bhb
+
+priv fn hex_unit(mut out: std.bytes.Bytes, code: u64) {
+    out.push_str("\\u")
+    for i in 0..4 {
+        let digit = (code >> ((3 - i) * 4)) & 15
+        out.push_byte(if digit < 10 { '0' + digit.to_u8() } else { 'a' + (digit - 10).to_u8() })
+    }
+}
+
+priv fn json_text(mut out: std.bytes.Bytes, bytes: [u8], flags: i64, used: u64, line: u64) fails { Error } {
+    let i: u64 = 0
+    out.push_byte('"')
+    while i < bytes.len() {
+        check_memory(used + out.len() + 12, line)?
+        let c = bytes[i]
+        let at = i
+        i += 1
+        match c {
+            '"' | '\\' => {
+                out.push_byte('\\')
+                out.push_byte(c)
+            },
+            '/' if flags & 64 == 0 => out.push_str("\\/"),
+            8 => out.push_str("\\b"), 12 => out.push_str("\\f"),
+            '\n' => out.push_str("\\n"), '\r' => out.push_str("\\r"), '\t' => out.push_str("\\t"),
+            _ if c < 32 => hex_unit(mut out, c.to_u64()),
+            _ if c < 128 => out.push_byte(c),
+            _ => {
+                let (end, valid) = utf8_sequence(bytes, at)
+                if !valid { fail Error { line, category: "json-syntax", message: "invalid UTF-8" } }
+                let code = c.to_u64() & (127 >> (end - at))
+                while i < end {
+                    code = code * 64 + (bytes[i] & 63).to_u64()
+                    i += 1
+                }
+                if flags & 256 != 0 && code != 0x2028 && code != 0x2029 { out.push_bytes(bytes[at..end]) }
+                else if code < 65536 { hex_unit(mut out, code) }
+                else {
+                    hex_unit(mut out, 0xd800 + ((code - 65536) >> 10))
+                    hex_unit(mut out, 0xdc00 + (code & 1023))
+                }
+            },
+        }
+    }
+    out.push_byte('"')
+}
+
+priv fn json_float(mut out: std.bytes.Bytes, x: f64, preserve: bool, line: u64) fails { Error } {
+    if (x.to_bits() >> 52) & 2047 == 2047 {
+        fail Error { line, category: "json-syntax", message: "cannot encode INF or NAN" }
+    }
+    let text = ""
+    if preserve { text.push_f64_shortest(x) } else { text.push_f64_shortest_compact(x) }
+    if (try text.find("e")) is .Ok(i) {
+        let e = std.num.parse_i64(text[i + 1..]) ?? 0
+        if e == 16 {
+            let digits = text[..i].clone().replace(".", "")
+            out.push_str(digits)
+            let n = digits.len() - (if x < 0.0 { 1 } else { 0 })
+            for _ in n..17 { out.push_byte('0') }
+            if preserve { out.push_str(".0") }
+        } else {
+            out.push_str(text[..i])
+            if !text.contains(".") { out.push_str(".0") }
+            out.push_str(if e < 0 { "e" } else { "e+" })
+            out.push_i64(e)
+        }
+    } else { out.push_str(text) }
+}
+
+priv fn list_shape(a: Array) -> bool {
+    if a.keys.is_empty() { return true }
+    let n: i64 = 0
+    for i in 0..a.values.len() {
+        if a.values[i] is .Missing { continue }
+        let .Numeric(.Integer(k)) = a.keys[i] else { return false }
+        if k != n { return false }
+        n += 1
+    }
+    true
+}
+
+@derive(Copy)
+priv struct JsonFrame { id: u64, list: bool, index: u64 = 0, emitted: u64 = 0 }
+
+priv fn indent(mut out: std.bytes.Bytes, depth: u64) {
+    out.push_byte('\n')
+    for _ in 0..depth { out.push_str("    ") }
+}
+
+priv fn encode(mut st: State, first: Value, args: Vec<u64>, mut out: std.bytes.Bytes, line: u64) fails { Error } {
+    let flags: i64 = if args.len() < 2 { 0 } else { exact_integer(numeric(st, st.regs[args[1]], line)?, line)? }
+    if flags & 1472 != flags { fail unsupported(line, "these json_encode flags", false) }
+    let pretty = flags & 128 != 0
+    let stack: Vec<JsonFrame> = []
+    let value = first
+    let used = st.used + st.output.len()
+    loop {
+        check_memory(used + out.len(), line)?
+        step(mut st, 1, line)?
+        match value {
+            .Missing | .Null => out.push_str("null"),
+            .Boolean(v) => out.push_str(if v { "true" } else { "false" }),
+            .Numeric(.Integer(i)) => out.push_i64(i),
+            .Numeric(.Float(x)) => json_float(mut out, x, flags & 1024 != 0, line)?,
+            .Text { id, .. } => json_text(mut out, st.strings[id], flags, used, line)?,
+            .Array(id) => {
+                if stack.len() >= 512 { fail Error { line, category: "depth-limit", message: "JSON nesting exceeds 512" } }
+                let list = list_shape(st.arrays[id])
+                out.push_byte(if list { '[' } else { '{' })
+                stack.push(JsonFrame { id, list })
+            },
+        }
+        loop {
+            if stack.is_empty() { return }
+            let top = stack.len() - 1
+            let f = stack[top]
+            let a = st.arrays[f.id]
+            if f.index == a.values.len() {
+                if pretty && f.emitted > 0 { indent(mut out, top) }
+                out.push_byte(if f.list { ']' } else { '}' })
+                stack.truncate(top)
+                continue
+            }
+            stack[top].index += 1
+            value = a.values[f.index]
+            if value is .Missing { continue }
+            if f.emitted > 0 { out.push_byte(',') }
+            stack[top].emitted += 1
+            if pretty { indent(mut out, stack.len()) }
+            if !f.list {
+                match key_at(a, f.index) {
+                    .Numeric(.Integer(i)) => {
+                        out.push_byte('"')
+                        out.push_i64(i)
+                        out.push_byte('"')
+                    },
+                    .Text { id, .. } => json_text(mut out, st.strings[id], flags, used, line)?,
+                    _ => fail type_error(line, "invalid key"),
+                }
+                out.push_str(if pretty { ": " } else { ":" })
+            }
+            break
+        }
+    }
+}

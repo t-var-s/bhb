@@ -14,14 +14,17 @@ In its current scope, BHB is a small PHP-inspired templating language for server
 
 ## Status
 
-This is an early experiment, not ready for real applications. What works today:
+This is an early experiment, not ready for real applications. It can now render bench/table.bhb, including all 1,000 rows and 4,000 escaped values.
 
-- template text, code in <?php ... ?> or <?bhb ... ?> (both mean the same), and <?= ... ?> with HTML escaping
-- variables, assignment, strings with "$name" interpolation, numbers, arithmetic and concatenation
-- echo and comments
-- bhb run FILE, which prints the rendered file
+- Template text, <?php ... ?> and <?bhb ... ?> code islands, escaped <?= ... ?> output, raw echo and comments
+- Variables, arithmetic, concatenation, comparisons, logical operators, ternaries, null coalescing and interpolation of variables and array elements
+- Lists and ordered maps, nested reads and writes, append, unset, isset and empty
+- if, elseif, else, while, for, foreach by value, break, continue, alternative template syntax and match
+- array_count, html_escape, number_format and json_encode, plus the count and htmlspecialchars aliases
 
-Arrays, control flow, functions, includes, JSON, files, SQLite and the local web server are specified but not built. Using them stops with an error before anything runs. bench/table.bhb needs them too, so it does not run yet.
+Run a template with build/bhb run FILE. To measure rendering with one parse and fresh request state each time, use build/bhb bench bench/table.bhb --iterations 300.
+
+User-defined functions, includes, exceptions, the remaining built-ins, files, SQLite and the local web server are still planned. Unsupported code is refused during parsing.
 
 Blood is very young and changes constantly, so BHB keeps a small first-version scope and adds nothing beyond it until Blood becomes more predictable. Blood's memory-safety checks also have known holes, described in references/blood.md. Do not run templates you do not trust.
 

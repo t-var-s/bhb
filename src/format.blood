@@ -1,0 +1,83 @@
+namespace bhb
+
+priv fn separator(st: State, args: Vec<u64>, index: u64, fallback: str, line: u64) -> std.bytes.Bytes fails { Error } {
+    let b = std.bytes.Bytes.new()
+    if args.len() <= index || st.regs[args[index]] is .Null { b.push_str(fallback) }
+    else { append_text(mut b, st.strings, st.regs[args[index]], line)? }
+    b
+}
+
+priv fn integer_digits(i: i64, decimals: i64) -> str {
+    let magnitude = if i < 0 { (-(i + 1)).to_u64() + 1 } else { i.to_u64() }
+    let digits = ""
+    if decimals < 0 {
+        let scale: u64 = 1
+        for _ in 0..(-decimals).to_u64() { scale *= 10 }
+        magnitude = ((magnitude + scale / 2) / scale) * scale
+    }
+    digits.push_u64(magnitude)
+    if decimals > 0 {
+        digits.push(".")
+        for _ in 0..decimals.to_u64() { digits.push("0") }
+    }
+    digits
+}
+
+priv fn format_number(st: State, args: Vec<u64>, mut out: std.bytes.Bytes, line: u64) fails { Error } {
+    if st.regs[args[0]] is .Null || args.len() > 1 && st.regs[args[1]] is .Null {
+        fail type_error(line, "number_format requires non-null numeric arguments")
+    }
+    let number = numeric(st, st.regs[args[0]], line)?
+    let x = as_float(number)
+    let decimals: i64 = if args.len() < 2 { 0 } else { exact_integer(numeric(st, st.regs[args[1]], line)?, line)? }
+    if decimals > 18 || decimals < -18 { fail unsupported(line, "number_format precision beyond 18 places", false) }
+    let places = std.num.max(0, decimals).to_u64()
+    let magnitude = if x == 0.0 { 0.0 } else if x < 0.0 { -x } else { x }
+    if x.is_nan() {
+        out.push_str("nan")
+        return
+    }
+    if magnitude > 1.7976931348623157e308 {
+        out.push_str("inf")
+        return
+    }
+    let scale: f64 = 1.0
+    for _ in 0..(if decimals >= 0 { places } else { (-decimals).to_u64() }) { scale *= 10.0 }
+    let scaled = if decimals >= 0 { magnitude * scale } else { magnitude / scale }
+    let rounded = if scaled >= 4503599627370496.0 { magnitude } else {
+        let half = scaled.floor() + 0.5
+        let tie = if decimals >= 0 { half / scale } else { half * scale }
+        let integer = if magnitude >= tie { scaled.floor() + 1.0 } else { scaled.floor() }
+        if decimals >= 0 { integer / scale } else { integer * scale }
+    }
+    let fixed = if number is .Integer(i) { integer_digits(i, decimals) } else { std.text.fmt_f64_fixed(rounded, places) }
+    let point = if places > 0 && fixed.len() > places { fixed.len() - places - 1 } else { fixed.len() }
+    let bytes: [u8] = fixed
+    if x < 0.0 {
+        for c in bytes {
+            if c >= '1' && c <= '9' {
+                out.push_byte('-')
+                break
+            }
+        }
+    }
+    if args.len() <= 2 {
+        for i in 0..point {
+            if i > 0 && (point - i) % 3 == 0 { out.push_byte(',') }
+            out.push_byte(bytes[i])
+        }
+        out.push_bytes(bytes[point..])
+        return
+    }
+    let dot = separator(st, args, 2, ".", line)?
+    let group = separator(st, args, 3, ",", line)?
+    check_memory(st.used + st.output.len() + dot.len() + group.len() * (point / 3), line)?
+    for i in 0..point {
+        if i > 0 && (point - i) % 3 == 0 { out.push_bytes(group) }
+        out.push_byte(bytes[i])
+    }
+    if point < bytes.len() {
+        out.push_bytes(dot)
+        out.push_bytes(bytes[point + 1..])
+    }
+}

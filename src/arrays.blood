@@ -1,0 +1,206 @@
+namespace bhb
+
+priv struct Array {
+    values: Vec<Value> = [],
+    keys: Vec<Value> = [],
+    index: std.SecureMap<Vec<u8>, u64>,
+    count: u64 = 0,
+    highest: Option<i64> = .None,
+    shared: bool = false,
+    cost: u64 = 512,
+}
+
+priv fn new_array(mut st: State, line: u64) -> u64 fails { Error } {
+    charge(mut st, 512, line)?
+    let id = st.arrays.len()
+    st.arrays.push(Array { index: std.SecureMap.with_key(st.seed) })
+    id
+}
+
+priv fn share(mut st: State, value: Value) -> Value {
+    if value is .Array(id) { st.arrays[id].shared = true }
+    value
+}
+
+priv fn separate(mut st: State, value: Value, line: u64) -> u64 fails { Error } {
+    if value is .Missing | .Null { return new_array(mut st, line)? }
+    let .Array(id) = value else { fail type_error(line, "expected array") }
+    if !st.arrays[id].shared { return id }
+    charge(mut st, st.arrays[id].cost, line)?
+    step(mut st, st.arrays[id].cost / 128, line)?
+    let copy = st.arrays[id].clone()
+    copy.shared = false
+    for v in copy.values { let _ = share(mut st, v) }
+    let next = st.arrays.len()
+    st.arrays.push(move copy)
+    next
+}
+
+@inline(always)
+priv fn normalize(st: State, v: Value, line: u64) -> Value fails { Error } {
+    match v {
+        .Missing => .Missing,
+        .Null => fail type_error(line, "null cannot be used as an array key"),
+        .Boolean(b) => .Numeric(.Integer(if b { 1 } else { 0 })),
+        .Numeric(n) => .Numeric(.Integer(exact_integer(n, line)?)),
+        .Array(_) => fail type_error(line, "illegal array key"),
+        .Text { id, .. } => {
+            let b = st.strings[id].view_of()
+            if b.len() > 0 && b.len() <= 20 && (digit(b[0]) || b[0] == '-') && !(b.len() > 1 && (b[0] == '0' || b[0] == '-' && b[1] == '0')) {
+                let parsed: Option<i64> = try std.num.parse_i64_bytes(b)
+                if parsed is .Some(i) { return .Numeric(.Integer(i)) }
+            }
+            .Text { id, source: false }
+        },
+    }
+}
+
+priv fn key_at(a: Array, i: u64) -> Value {
+    if a.keys.is_empty() { .Numeric(.Integer(i.to_i64())) } else { a.keys[i] }
+}
+
+@inline(always)
+priv fn same_key(st: State, a: Value, b: Value) -> bool {
+    match (a, b) {
+        (.Numeric(.Integer(x)), .Numeric(.Integer(y))) => x == y,
+        (.Text { id: x, .. }, .Text { id: y, .. }) => x == y || (x >= st.constants || y >= st.constants) && std.bytes.cmp(st.strings[x], st.strings[y]) is .Equal,
+        _ => false,
+    }
+}
+
+priv fn key_bytes(strings: Vec<std.bytes.Bytes>, key: Value) -> Vec<u8> {
+    if key is .Text { id, .. } { return strings[id].view_of().to_vec() }
+    let b = std.bytes.Bytes.new()
+    if key is .Numeric(.Integer(i)) { b.push_i64(i) }
+    b.into_vec()
+}
+
+priv fn position(st: State, id: u64, key: Value) -> u64 {
+    let a = st.arrays[id]
+    if a.keys.is_empty() {
+        if key is .Numeric(.Integer(i)) && i.to_u64() < a.values.len() { return i.to_u64() }
+        return NONE
+    }
+    if a.keys.len() > 4 {
+        let map = a.index
+        if key is .Text { id: text, .. } {
+            if map.index_of_slice_opt(st.strings[text]) is .Some(i) { return map.values_view()[i] }
+            return NONE
+        }
+        return map.get_cloned(key_bytes(st.strings, key)) ?? NONE
+    }
+    for i in 0..a.keys.len() {
+        if !(a.values[i] is .Missing) && same_key(st, a.keys[i], key) { return i }
+    }
+    NONE
+}
+
+priv fn promote(mut st: State, id: u64, line: u64) fails { Error } {
+    let n = st.arrays[id].values.len()
+    charge(mut st, n * 64, line)?
+    st.arrays[id].cost += n * 64
+    for i in 0..n { st.arrays[id].keys.push(.Numeric(.Integer(i.to_i64()))) }
+}
+
+priv fn index_entry(mut st: State, id: u64, pos: u64, line: u64) fails { Error } {
+    let key = st.arrays[id].keys[pos]
+    let cost: u64 = 192 + (if key is .Text { id: k, .. } { st.strings[k].len() } else { 24 })
+    charge(mut st, cost, line)?
+    st.arrays[id].cost += cost
+    let bytes = key_bytes(st.strings, key)
+    st.arrays[id].index.insert(move bytes, pos)
+}
+
+priv fn build_index(mut st: State, id: u64, line: u64) fails { Error } {
+    for i in 0..st.arrays[id].keys.len() {
+        if !(st.arrays[id].values[i] is .Missing) { index_entry(mut st, id, i, line)? }
+    }
+}
+
+priv fn put(mut st: State, id: u64, raw: Value, value: Value, line: u64) -> u64 fails { Error } {
+    let key = raw
+    let n = st.arrays[id].values.len()
+    if key is .Missing {
+        let highest = st.arrays[id].highest ?? -1
+        if highest == std.i64.MAX { fail type_error(line, "array append would overflow") }
+        key = .Numeric(.Integer(highest + 1))
+    } else {
+        let pos = position(st, id, key)
+        if pos != NONE {
+            st.arrays[id].values[pos] = value
+            return pos
+        }
+    }
+    if key is .Numeric(.Integer(k)) {
+        if st.arrays[id].highest.is_none() || k > (st.arrays[id].highest ?? 0) { st.arrays[id].highest = .Some(k) }
+    }
+    let list = st.arrays[id].keys.is_empty() && same_key(st, key, .Numeric(.Integer(n.to_i64())))
+    let converting = !list && st.arrays[id].keys.is_empty()
+    if converting { promote(mut st, id, line)? }
+    let cost: u64 = if list { 64 } else { 128 }
+    charge(mut st, cost, line)?
+    st.arrays[id].cost += cost
+    st.arrays[id].values.push(value)
+    st.arrays[id].count += 1
+    if !list {
+        st.arrays[id].keys.push(key)
+        if n == 4 || n > 4 && converting { build_index(mut st, id, line)? }
+        else if n > 4 { index_entry(mut st, id, n, line)? }
+    }
+    n
+}
+
+priv fn remove_entry(mut st: State, id: u64, pos: u64, line: u64) fails { Error } {
+    if st.arrays[id].keys.is_empty() {
+        promote(mut st, id, line)?
+        if st.arrays[id].keys.len() > 4 { build_index(mut st, id, line)? }
+    }
+    let bytes = key_bytes(st.strings, st.arrays[id].keys[pos])
+    if st.arrays[id].index.remove(bytes).is_some() {
+        st.arrays[id].cost -= bytes.len()
+        st.used -= bytes.len()
+    }
+    st.arrays[id].keys[pos] = .Missing
+    st.arrays[id].values[pos] = .Missing
+    st.arrays[id].count -= 1
+    let size = st.arrays[id].values.len()
+    if size >= 32 && st.arrays[id].count * 2 < size {
+        let old = std.mem.replace(mut st.arrays[id], Array { index: std.SecureMap.with_key(st.seed) })
+        st.used -= old.cost - 512
+        for i in 0..size {
+            if old.values[i] is .Missing { continue }
+            let _ = put(mut st, id, old.keys[i], old.values[i], line)?
+        }
+        st.arrays[id].highest = old.highest
+    }
+}
+
+priv fn missing(line: u64) -> Error {
+    Error { line, category: "undefined-array-key", message: "array key does not exist" }
+}
+
+priv fn integer_offset(st: State, key: Value) -> bool {
+    let .Text { id, .. } = key else { return key is .Numeric(_) | .Boolean(_) }
+    let bytes = st.strings[id].view_of()
+    let i: u64 = 0
+    while i < bytes.len() && numeric_space(bytes[i]) { i += 1 }
+    if i < bytes.len() && (bytes[i] == '-' || bytes[i] == '+') { i += 1 }
+    if i == bytes.len() { return false }
+    while i < bytes.len() {
+        if !digit(bytes[i]) { return false }
+        i += 1
+    }
+    true
+}
+
+priv fn lookup(mut st: State, base: Value, raw: Value, quiet: bool, line: u64) -> Value fails { Error } {
+    if base is .Array(id) {
+        let pos = position(st, id, normalize(st, raw, line)?)
+        if pos != NONE { return share(mut st, st.arrays[id].values[pos]) }
+    } else if raw is .Null { fail type_error(line, "null cannot be used as an array key") }
+    else if base is .Text { .. } && integer_offset(st, raw) {
+        fail type_error(line, "BHB does not support string offsets")
+    } else if !quiet { fail type_error(line, "expected an array") }
+    if quiet { return .Null }
+    fail missing(line)
+}

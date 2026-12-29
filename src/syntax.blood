@@ -3,7 +3,6 @@ namespace bhb
 // references/implementations.md, Safety mechanics
 priv const MEMORY_LIMIT: u64 = 134_217_728
 priv const DEPTH_LIMIT: u64 = 4096
-priv const COPY_LIMIT: u64 = 536_870_912
 
 priv struct Error { line: u64, category: str, message: str }
 
@@ -28,53 +27,90 @@ priv fn check_depth(depth: u64, line: u64) fails { Error } {
     }
 }
 
-@derive(Copy)
-priv enum Operator { Add, Subtract, Multiply, Divide, Modulo, Join }
+priv const STEP_LIMIT: u64 = 20_000_000
+priv const NONE: u64 = std.u64.MAX
 
-priv enum Expression {
+@derive(Copy)
+priv enum Operator {
+    Add, Subtract, Multiply, Divide, Modulo, Join, Extend, BitOr,
+    Eq, Ne, Same, Different, Lt, Le, Gt, Ge, Compare,
+    And, Or, Xor, Coalesce, Not, Positive, Negative,
+    Set, SetDefault, Increment, Decrement, Remove, Ternary,
+}
+
+@derive(Copy)
+priv enum Instruction {
     Literal(Value),
-    Variable(u64),
-    Unary { negative: bool, child: u64 },
+    Load { slot: u64, quiet: bool },
+    Inspect(u64),
+    Index { base: u64, key: u64, quiet: bool },
+    ReadKey { slot: u64, key: u64, quiet: bool },
+    NewArray,
+    Insert { array: u64, key: u64, value: u64 },
+    Unary { op: Operator, child: u64 },
     Binary { op: Operator, left: u64, right: u64 },
-    Assign { slot: u64, compound: Option<Operator>, right: u64 },
+    Store { path: u64, op: Operator, right: u64, post: bool },
+    Call { function: Builtin, args: u64 },
+    Output { value: u64, escaped: bool },
+    Text { start: u64, end: u64 },
+    Jump, Back, Skip,
+    Unless(u64),
+    IsNull(u64),
+    Guard { op: Operator, left: u64 },
+    Yield(u64),
+    Choice { subject: u64, pattern: u64 },
+    Unhandled,
+    Iterate { source: u64, key: u64, value: u64 },
+    Begin(u64),
 }
 
-priv struct Node { line: u64, expr: Expression, depth: u64 }
+priv struct Node { line: u64, op: Instruction, depth: u64, next: u64 = 0, target: u64 = 0, dest: u64 = 0 }
 
-@derive(Copy)
-priv enum Statement {
-    Text { start: u64, end: u64, line: u64 },
-    Echo(u64),
-    Escaped(u64),
-    Discard(u64),
-}
+priv struct Path { slot: u64, keys: Vec<u64> }
 
-// references/implementations.md, Interpreter shape
 priv struct Program {
     nodes: Vec<Node> = [],
-    statements: Vec<Statement> = [],
+    initial: Vec<Value> = [],
+    entry: u64 = 0,
+    iterators: Vec<u64> = [],
     names: Vec<str> = [],
+    literals: Vec<std.bytes.Bytes> = [],
+    intern: std.SecureMap<Vec<u8>, u64>,
+    paths: Vec<Path> = [],
+    calls: Vec<Vec<u64>> = [],
     bytes: u64,
+    seed: std.crypto.SipKey,
 }
 
-priv fn add_node(mut tree: Program, line: u64, move expr: Expression, depth: u64) -> u64 fails { Error } {
+priv fn add_node(mut tree: Program, line: u64, op: Instruction, depth: u64) -> u64 fails { Error } {
     check_depth(depth, line)?
-    tree.bytes += 96
+    tree.bytes += 256
     check_memory(tree.bytes, line)?
     let id = tree.nodes.len()
-    tree.nodes.push(Node { line, expr, depth })
+    tree.nodes.push(Node { line, op, depth, dest: id })
     id
 }
 
-priv fn add_statement(mut tree: Program, line: u64, statement: Statement) fails { Error } {
-    tree.bytes += 32
-    check_memory(tree.bytes, line)?
-    tree.statements.push(statement)
+priv fn emit(mut tree: Program, line: u64, op: Instruction) -> u64 fails { Error } {
+    add_node(mut tree, line, op, 0)?
 }
 
-priv fn variable(mut tree: Program, mut slots: Map<str, u64>, move name: str, line: u64) -> u64 fails { Error } {
+priv fn literal(mut tree: Program, line: u64, move bytes: std.bytes.Bytes) -> u64 fails { Error } {
+    if tree.intern.index_of_slice_opt(bytes) is .Some(i) {
+        let id = tree.intern.values_view()[i]
+        return emit(mut tree, line, .Literal(.Text { id, source: true }))?
+    }
+    tree.bytes += 3 * bytes.len() + 192
+    check_memory(tree.bytes, line)?
+    let id = tree.literals.len()
+    tree.intern.insert(bytes.view_of().to_vec(), id)
+    tree.literals.push(move bytes)
+    emit(mut tree, line, .Literal(.Text { id, source: true }))?
+}
+
+priv fn variable(mut tree: Program, mut slots: std.SecureMap<str, u64>, move name: str, line: u64) -> u64 fails { Error } {
     if slots.get_view(name) is .Some(id) { return id }
-    tree.bytes += 192 + name.len() * 2
+    tree.bytes += 256 + name.len() * 2
     check_memory(tree.bytes, line)?
     let id = tree.names.len()
     slots.insert(name.clone(), id)
@@ -85,4 +121,101 @@ priv fn variable(mut tree: Program, mut slots: Map<str, u64>, move name: str, li
 priv fn binary(mut tree: Program, line: u64, op: Operator, left: u64, right: u64) -> u64 fails { Error } {
     let depth = 1 + std.num.max(tree.nodes[left].depth, tree.nodes[right].depth)
     add_node(mut tree, line, .Binary { op, left, right }, depth)?
+}
+
+priv fn quiet_read(mut tree: Program, root: u64) {
+    let id = root
+    loop {
+        match tree.nodes[id].op {
+            .Index { base, key, .. } => {
+                tree.nodes[id].op = .Index { base, key, quiet: true }
+                id = base
+            },
+            .Load { slot, .. } => {
+                tree.nodes[id].op = .Load { slot, quiet: true }
+                return
+            },
+            _ => return,
+        }
+    }
+}
+
+priv fn writable(tree: Program, slot: u64, line: u64) fails { Error } {
+    if tree.names[slot] == "this" { fail syntax(line, "cannot assign to $$this") }
+    if tree.names[slot] == "GLOBALS" { fail unsupported(line, "writes to $$GLOBALS", false) }
+}
+
+priv fn write_path(mut tree: Program, root: u64, op: Operator, line: u64) -> u64 fails { Error } {
+    let keys: Vec<u64> = []
+    let id = root
+    if op is .SetDefault { quiet_read(mut tree, root) }
+    loop {
+        let item = tree.nodes[id].op
+        if !(op is .SetDefault) { tree.nodes[id].op = .Skip }
+        match item {
+            .Index { base, key, .. } => {
+                if key == NONE && !(op is .Set) { fail syntax(line, "cannot read an append position") }
+                keys.push(key)
+                id = base
+            },
+            .Load { slot, .. } => {
+                writable(tree, slot, line)?
+                let path = tree.paths.len()
+                tree.paths.push(Path { slot, keys: move keys })
+                return path
+            },
+            _ => fail syntax(line, "expected writable variable"),
+        }
+    }
+}
+
+priv fn prepare(mut tree: Program) {
+    let last_store: u64 = 0
+    for i in 0..tree.nodes.len() {
+        let op = tree.nodes[i].op
+        if op is .Binary { op: .Join, left, right } {
+            if tree.nodes[left].op is .Binary { op: previous, .. } && previous is .Join | .Extend {
+                tree.nodes[i].op = .Binary { op: .Extend, left, right }
+            }
+        }
+        if op is .Iterate { .. } { tree.iterators.push(i) }
+        if op is .Store { path, op: change, right, .. } {
+            if change is .Set && tree.paths[path].keys.is_empty() {
+                let variable = tree.paths[path].slot
+                if tree.nodes[right].op is .Binary { op: .Join, left, right: suffix } && left >= last_store {
+                    if tree.nodes[left].op is .Load { slot, .. } && slot == variable {
+                        tree.nodes[left].op = .Inspect(slot)
+                        tree.nodes[right].op = .Skip
+                        tree.nodes[i].op = .Store { path, op: .Join, right: suffix, post: false }
+                    }
+                }
+            }
+            last_store = i + 1
+        }
+        if op is .Index { base, key, quiet } && tree.nodes[key].op is .Literal(_) | .Load { .. } {
+            if tree.nodes[base].op is .Load { slot, .. } {
+                tree.nodes[base].op = .Skip
+                tree.nodes[i].op = .ReadKey { slot, key, quiet }
+            }
+        }
+        if op is .Call { function: .Count, args } {
+            let input = tree.calls[args][0]
+            if tree.nodes[input].op is .Load { slot, .. } { tree.nodes[input].op = .Inspect(slot) }
+        }
+        tree.initial.push(if op is .Literal(v) { v } else { .Missing })
+    }
+    let next = tree.nodes.len()
+    let i = next
+    while i > 0 {
+        i -= 1
+        tree.nodes[i].next = next
+        if !(tree.nodes[i].op is .Literal(_) | .Skip) { next = i }
+    }
+    tree.entry = next
+    for i in 0..tree.nodes.len() {
+        let target = tree.nodes[i].target
+        if target != NONE && target < tree.nodes.len() && tree.nodes[target].op is .Literal(_) | .Skip {
+            if target != 0 || tree.nodes[i].op is .Jump | .Back { tree.nodes[i].target = tree.nodes[target].next }
+        }
+    }
 }

@@ -19,14 +19,28 @@ priv fn read_source(path: str) -> std.bytes.Bytes needs { std.sys.Fs } fails { E
     }
 }
 
-priv fn command() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+priv fn command() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Random } {
     let args = std.os.args()
-    if args.len() != 2 || args[0] != "run" { return report("bhb: usage: bhb run FILE", 2) }
+    let bench = args.len() == 4 && args[0] == "bench" && args[2] == "--iterations"
+    let iterations: u64 = if bench { std.num.parse_u64(args[3]) ?? 0 } else { 1 }
+    if iterations == 0 || !bench && (args.len() != 2 || args[0] != "run") {
+        return report("bhb: usage: bhb run FILE | bhb bench FILE --iterations N", 2)
+    }
+    let seed = std.crypto.SipKey.random() catch { std.os.Errno { .. } => return report("bhb: no random seed", 2) }
     let path = args[1]
     let name = (std.path.file_name(path) ?? "input").replace("\n", "\\n").replace("\r", "\\r").replace(":", "\\x3a")
     let output = try {
         let source = read_source(path)?
-        render(source)?
+        let tree = parse(source, seed)?
+        if bench {
+            let bytes = render(source, tree)?.len()
+            let start = std.perf.now_ns()
+            for _ in 0..iterations { let _ = render(source, tree)? }
+            let ms = (std.perf.now_ns() - start).to_f64() / iterations.to_f64() / 1000000.0
+            let result = std.bytes.Bytes.new()
+            result.push_str("${std.text.fmt_f64_fixed(ms, 4)} ms per render, $bytes bytes, $iterations iterations\n")
+            result
+        } else { render(source, tree)? }
     } catch {
         std.sys.IoError { .. } => return report("bhb: cannot read $name", 2),
         Error { line, category, message } => return report("$name:$line: $category: $message", 1)

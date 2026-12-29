@@ -68,24 +68,44 @@ priv fn escape(mut s: Scanner, quote: u8, mut out: std.bytes.Bytes) fails { Erro
     s.at += 1
 }
 
-priv fn interpolate(mut s: Scanner, mut tree: Program, mut slots: Map<str, u64>) -> u64 fails { Error } {
+priv fn interpolate(mut s: Scanner, mut tree: Program, mut slots: std.SecureMap<str, u64>) -> u64 fails { Error } {
     let line = s.line
     let braced = peek(s, 0) == '{'
     s.at += if braced { 2 } else { 1 }
     if !name_start(peek(s, 0)) { fail unsupported(line, "complex interpolation", false) }
     let name = take_name(mut s, tree.bytes)?
-    if peek(s, 0) == '[' { fail unsupported(line, "array interpolation", true) }
+    let slot = variable(mut tree, mut slots, move name, line)?
+    let id = emit(mut tree, line, .Load { slot, quiet: false })?
+    if peek(s, 0) == '[' {
+        s.at += 1
+        let key = std.bytes.Bytes.new()
+        if braced && peek(s, 0) == '\'' {
+            s.at += 1
+            while s.at < s.src.len() && peek(s, 0) != '\'' {
+                let c = advance(mut s)
+                if c == '\\' { escape(mut s, '\'', mut key)? } else { key.push_byte(c) }
+            }
+            if peek(s, 0) != '\'' { fail syntax(line, "missing quote") }
+            s.at += 1
+        } else {
+            if !digit(peek(s, 0)) && (braced || !name_start(peek(s, 0))) { fail unsupported(line, "complex interpolation", false) }
+            while name_start(peek(s, 0)) || digit(peek(s, 0)) { key.push_byte(advance(mut s)) }
+        }
+        if peek(s, 0) != ']' || peek(s, 1) == '[' { fail unsupported(line, "complex interpolation", false) }
+        s.at += 1
+        let index = literal(mut tree, line, move key)?
+        id = add_node(mut tree, line, .Index { base: id, key: index, quiet: false }, 1)?
+    }
     if braced {
         if peek(s, 0) != '}' { fail unsupported(line, "complex interpolation", false) }
         s.at += 1
     } else if (starts(s, "->") && name_start(peek(s, 2))) || (starts(s, "?->") && name_start(peek(s, 3))) {
         fail unsupported(line, "property interpolation", false)
     }
-    let slot = variable(mut tree, mut slots, move name, line)?
-    add_node(mut tree, line, .Variable(slot), 0)?
+    id
 }
 
-priv fn string_literal(mut s: Scanner, mut tree: Program, mut slots: Map<str, u64>) -> u64 fails { Error } {
+priv fn string_literal(mut s: Scanner, mut tree: Program, mut slots: std.SecureMap<str, u64>) -> u64 fails { Error } {
     let line = s.line
     let quote = advance(mut s)
     let out = std.bytes.Bytes.new()
@@ -94,8 +114,7 @@ priv fn string_literal(mut s: Scanner, mut tree: Program, mut slots: Map<str, u6
         let c = peek(s, 0)
         if c == quote || (quote == '"' && (starts(s, "{$$") || (c == '$' && name_start(peek(s, 1))))) {
             if !out.is_empty() || prefix.is_none() {
-                tree.bytes += out.len()
-                let literal = add_node(mut tree, line, .Literal(.Text(move out)), 0)?
+                let literal = literal(mut tree, line, move out)?
                 out = std.bytes.Bytes.new()
                 prefix = .Some(if prefix is .Some(id) { binary(mut tree, line, .Join, id, literal)? } else { literal })
             }

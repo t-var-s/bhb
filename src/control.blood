@@ -1,0 +1,266 @@
+namespace bhb
+
+@derive(Copy)
+priv enum BlockKind { If, Else, While, For, Foreach, Plain }
+
+@derive(Copy)
+priv enum Body { Single, Braces, Alternative }
+
+priv struct Block {
+    kind: BlockKind,
+    body: Body = .Single,
+    branch: u64 = NONE,
+    again: u64 = NONE,
+    exits: Vec<u64> = [],
+}
+
+priv fn open_body(mut s: Scanner, mut block: Block, alternative: bool) fails { Error } {
+    skip(mut s)?
+    if peek(s, 0) == ':' {
+        block.body = .Alternative
+        s.at += 1
+    } else if alternative { fail syntax(s.line, "expected colon") }
+    else if peek(s, 0) == '{' {
+        block.body = .Braces
+        s.at += 1
+    } else { block.body = .Single }
+}
+
+priv fn end_statement(mut s: Scanner) fails { Error } {
+    skip(mut s)?
+    if !starts(s, "?>") { expect(mut s, ';')? }
+}
+
+priv fn sequence(mut s: Scanner, mut tree: Program, mut slots: std.SecureMap<str, u64>, end: u8, condition: bool) -> u64 fails { Error } {
+    skip(mut s)?
+    if peek(s, 0) == end {
+        s.at += 1
+        return NONE
+    }
+    loop {
+        let id = expression(mut s, mut tree, mut slots)?
+        if (!condition || peek(s, 0) == ',') && tree.nodes[id].op is .Store { tree.nodes[id].target = NONE }
+        if peek(s, 0) == end {
+            s.at += 1
+            return id
+        }
+        expect(mut s, ',')?
+    }
+}
+
+priv fn header(mut s: Scanner, mut tree: Program, mut slots: std.SecureMap<str, u64>, kind: BlockKind) -> Block fails { Error } {
+    let line = s.line
+    skip(mut s)?
+    expect(mut s, '(')?
+    let b = Block { kind }
+    if kind is .For {
+        let _ = sequence(mut s, mut tree, mut slots, ';', false)?
+        let condition = tree.nodes.len()
+        let id = sequence(mut s, mut tree, mut slots, ';', true)?
+        if id != NONE { b.branch = emit(mut tree, line, .Unless(id))? }
+        let enter = emit(mut tree, line, .Jump)?
+        b.again = tree.nodes.len()
+        let _ = sequence(mut s, mut tree, mut slots, ')', false)?
+        let back = emit(mut tree, line, .Jump)?
+        tree.nodes[back].target = condition
+        tree.nodes[enter].target = tree.nodes.len()
+    } else {
+        if kind is .While { b.again = tree.nodes.len() }
+        let id = expression(mut s, mut tree, mut slots)?
+        if kind is .Foreach {
+            if !matches_word(s, "as") { fail syntax(line, "expected as") }
+            s.at += 2
+            skip(mut s)?
+            let value = take_slot(mut s, mut tree, mut slots)?
+            writable(tree, value, line)?
+            let key = NONE
+            skip(mut s)?
+            if starts(s, "=>") {
+                s.at += 2
+                skip(mut s)?
+                key = value
+                value = take_slot(mut s, mut tree, mut slots)?
+                writable(tree, value, line)?
+                skip(mut s)?
+            }
+            let _ = emit(mut tree, line, .Begin(id))?
+            b.again = tree.nodes.len()
+            b.branch = emit(mut tree, line, .Iterate { source: id, key, value })?
+        } else { b.branch = emit(mut tree, line, .Unless(id))? }
+        expect(mut s, ')')?
+    }
+    b
+}
+
+priv fn transfer(mut s: Scanner, mut tree: Program, mut blocks: Vec<Block>, again: bool) fails { Error } {
+    let line = s.line
+    s.at += if again { 8 } else { 5 }
+    skip(mut s)?
+    let level: i64 = 1
+    if digit(peek(s, 0)) {
+        let .Integer(n) = number(mut s, tree.bytes)? else { fail syntax(line, "invalid loop level") }
+        level = n
+    }
+    end_statement(mut s)?
+    let i = blocks.len()
+    while i > 0 && level > 0 {
+        i -= 1
+        if blocks[i].again == NONE { continue }
+        level -= 1
+        if level == 0 {
+            let jump = emit(mut tree, line, .Jump)?
+            if again {
+                tree.nodes[jump].op = .Back
+                tree.nodes[jump].target = blocks[i].again
+            }
+            else { blocks[i].exits.push(jump) }
+            return
+        }
+    }
+    fail syntax(line, "invalid loop level")
+}
+
+priv fn parse(source: [u8], seed: std.crypto.SipKey) -> Program fails { Error } {
+    let s = Scanner { src: source }
+    let tree = Program { bytes: source.len(), seed, intern: std.SecureMap.with_key(seed) }
+    tree.intern.insert([], 0)
+    tree.literals.push(std.bytes.Bytes.new())
+    let slots: std.SecureMap<str, u64> = std.SecureMap.with_key(seed)
+    let blocks: Vec<Block> = []
+    let code = false
+    let done = false
+    loop {
+        check_depth(blocks.len(), s.line)?
+        if code { skip(mut s)? }
+        let line = s.line
+        if !blocks.is_empty() {
+            let top = blocks.len() - 1
+            let body = blocks[top].body
+            let brace = code && peek(s, 0) == '}' && body is .Braces
+            let alt = body is .Alternative
+            let branch = code && (matches_word(s, "elseif") || matches_word(s, "else"))
+            let end = match blocks[top].kind {
+                .If | .Else => "endif", .For => "endfor", .While => "endwhile",
+                .Foreach => "endforeach", .Plain => "",
+            }
+            let ending = code && alt && matches_word(s, end)
+            if brace || done && body is .Single || alt && branch || ending {
+                let b = blocks.pop() ?? Block { kind: .Plain }
+                if brace {
+                    s.at += 1
+                    skip(mut s)?
+                }
+                if b.kind is .If && code && (matches_word(s, "elseif") || matches_word(s, "else")) {
+                    let more = matches_word(s, "elseif")
+                    s.at += if more { 6 } else { 4 }
+                    b.exits.push(emit(mut tree, line, .Jump)?)
+                    tree.nodes[b.branch].target = tree.nodes.len()
+                    if more {
+                        let next = header(mut s, mut tree, mut slots, .If)?
+                        b.branch = next.branch
+                    } else {
+                        b.branch = NONE
+                        b.kind = .Else
+                    }
+                    open_body(mut s, mut b, alt)?
+                    blocks.push(move b)
+                    done = false
+                    continue
+                }
+                if alt {
+                    if !ending { fail syntax(line, "expected $end") }
+                    s.at += end.len()
+                    end_statement(mut s)?
+                }
+                if b.again != NONE {
+                    let back = emit(mut tree, line, .Back)?
+                    tree.nodes[back].target = b.again
+                }
+                if b.branch != NONE { tree.nodes[b.branch].target = tree.nodes.len() }
+                for jump in b.exits { tree.nodes[jump].target = tree.nodes.len() }
+                done = true
+                continue
+            }
+        }
+        if s.at == source.len() { break }
+        done = false
+        if code && starts(s, "?>") {
+            s.at += 2
+            if starts(s, "\r\n") { s.at += 1 }
+            if peek(s, 0) == '\n' || peek(s, 0) == '\r' { let _ = advance(mut s) }
+            code = false
+            continue
+        }
+        if !code {
+            let start = s.at
+            while s.at < source.len() && !at_tag(s) { let _ = advance(mut s) }
+            if s.at > start {
+                let _ = emit(mut tree, line, .Text { start, end: s.at })?
+                done = true
+                continue
+            }
+            code = true
+            let escaped = peek(s, 2) == '='
+            s.at += if escaped { 3 } else { 5 }
+            if escaped {
+                let value = expression(mut s, mut tree, mut slots)?
+                let _ = emit(mut tree, line, .Output { value, escaped: true })?
+                if peek(s, 0) == ';' { s.at += 1 }
+                skip(mut s)?
+                if s.at != source.len() && !starts(s, "?>") { fail syntax(s.line, "expected end of echo tag") }
+                done = true
+            }
+            continue
+        }
+        if peek(s, 0) == '{' {
+            blocks.push(Block { kind: .Plain, body: .Braces })
+            s.at += 1
+            continue
+        }
+        let kind: Option<BlockKind> = if matches_word(s, "if") {
+            s.at += 2
+            .Some(.If)
+        } else if matches_word(s, "while") {
+            s.at += 5
+            .Some(.While)
+        } else if matches_word(s, "for") {
+            s.at += 3
+            .Some(.For)
+        } else if matches_word(s, "foreach") {
+            s.at += 7
+            .Some(.Foreach)
+        } else { .None }
+        if kind is .Some(k) {
+            let b = header(mut s, mut tree, mut slots, k)?
+            open_body(mut s, mut b, false)?
+            blocks.push(move b)
+            continue
+        }
+        done = true
+        if matches_word(s, "break") || matches_word(s, "continue") {
+            transfer(mut s, mut tree, mut blocks, matches_word(s, "continue"))?
+            continue
+        }
+        if peek(s, 0) == ';' {
+            s.at += 1
+            continue
+        }
+        let echo = matches_word(s, "echo")
+        if echo { s.at += 4 }
+        loop {
+            let value = expression(mut s, mut tree, mut slots)?
+            if !echo && tree.nodes[value].op is .Store { tree.nodes[value].target = NONE }
+            if echo { let _ = emit(mut tree, line, .Output { value, escaped: false })? }
+            if !echo || peek(s, 0) != ',' { break }
+            s.at += 1
+        }
+        if peek(s, 0) != ';' && !starts(s, "?>") && s.at < source.len() { fail unexpected(s, false) }
+        end_statement(mut s)?
+    }
+    if !blocks.is_empty() { fail syntax(s.line, "unclosed block") }
+    for node in tree.nodes {
+        if node.op is .Index { key, .. } && key == NONE { fail syntax(node.line, "cannot read an append position") }
+    }
+    prepare(mut tree)
+    tree
+}

@@ -1,0 +1,83 @@
+namespace bhb
+
+priv const COLLECTION_INTERVAL: u64 = 2_097_152
+
+priv struct Trace {
+    arrays: Vec<u64>,
+    strings: Vec<u64>,
+    pending: Vec<u64> = [],
+    next_string: u64,
+    constants: u64,
+}
+
+priv fn relocate(mut trace: Trace, value: Value) -> Value {
+    match value {
+        .Array(id) => {
+            if trace.arrays[id] == NONE {
+                trace.arrays[id] = trace.pending.len()
+                trace.pending.push(id)
+            }
+            .Array(trace.arrays[id])
+        },
+        .Text { id, source } if id >= trace.constants => {
+            let at = id - trace.constants
+            if trace.strings[at] == NONE {
+                trace.strings[at] = trace.next_string
+                trace.next_string += 1
+            }
+            .Text { id: trace.strings[at], source }
+        },
+        _ => value,
+    }
+}
+
+// references/implementations.md, Interpreter shape
+priv fn collect(mut st: State, tree: Program, pc: u64, interval: u64, line: u64) fails { Error } {
+    let trace = Trace {
+        arrays: Vec.filled(st.arrays.len(), NONE),
+        strings: Vec.filled(st.strings.len() - st.constants, NONE),
+        next_string: st.constants,
+        constants: st.constants,
+    }
+    for i in 0..st.vars.len() { st.vars[i] = relocate(mut trace, st.vars[i]) }
+    let regs = tree.initial.clone()
+    for i in tree.iterators {
+        if i <= pc && pc < tree.nodes[i].target {
+            if tree.nodes[i].op is .Iterate { source, .. } {
+                regs[source] = relocate(mut trace, st.regs[source])
+                regs[i - 1] = st.regs[i - 1]
+            }
+        }
+    }
+    st.regs = move regs
+    let arrays: Vec<Array> = []
+    let used = tree.bytes
+    while arrays.len() < trace.pending.len() {
+        let id = trace.pending[arrays.len()]
+        let a = std.mem.replace(mut st.arrays[id], Array { index: std.SecureMap.with_key(st.seed) })
+        used += a.cost
+        for i in 0..a.values.len() {
+            a.values[i] = relocate(mut trace, a.values[i])
+            if !a.keys.is_empty() { a.keys[i] = relocate(mut trace, a.keys[i]) }
+        }
+        arrays.push(move a)
+    }
+    st.arrays = move arrays
+    let strings = Vec.filled(trace.next_string, std.bytes.Bytes.new())
+    for i in 0..st.constants {
+        strings[i] = std.mem.replace(mut st.strings[i], std.bytes.Bytes.new())
+    }
+    for i in 0..trace.strings.len() {
+        let dest = trace.strings[i]
+        if dest == NONE { continue }
+        let bytes = std.mem.replace(mut st.strings[i + st.constants], std.bytes.Bytes.new())
+        used += 48 + bytes.cap()
+        strings[dest] = move bytes
+    }
+    st.strings = move strings
+    st.used = used
+    check_memory(used + st.output.len(), line)?
+    let available = MEMORY_LIMIT - used - st.output.len()
+    let growth = std.num.max(interval, std.num.min(used - tree.bytes, available / 2))
+    st.collect_at = if interval == 0 { 0 } else { used + growth }
+}

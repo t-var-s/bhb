@@ -1,0 +1,75 @@
+namespace bhb
+
+@derive(Copy)
+priv enum Builtin { Count, Escape, Format, Json, Isset, Empty, Unset }
+
+priv fn builtin(name: str) -> Option<Builtin> {
+    match name {
+        "array_count" | "count" => .Some(.Count),
+        "html_escape" | "htmlspecialchars" => .Some(.Escape),
+        "number_format" => .Some(.Format),
+        "json_encode" => .Some(.Json),
+        "isset" => .Some(.Isset),
+        "empty" => .Some(.Empty),
+        "unset" => .Some(.Unset),
+        _ => .None,
+    }
+}
+
+priv fn canonical(fun: Builtin) -> str {
+    match fun {
+        .Count => "array_count", .Escape => "html_escape", .Format => "number_format",
+        .Json => "json_encode", .Isset => "isset", .Empty => "empty", .Unset => "unset",
+    }
+}
+
+priv fn max_args(fun: Builtin) -> u64 {
+    match fun {
+        .Count | .Escape | .Empty => 1,
+        .Json => 2,
+        .Format => 4,
+        .Isset | .Unset => NONE,
+    }
+}
+
+priv fn finish_call(mut tree: Program, function: Builtin, move frame: Frame, line: u64) -> u64 fails { Error } {
+    let ids = move frame.ends
+    if ids.is_empty() { fail syntax(line, "missing argument to ${canonical(function)}") }
+    let args = tree.calls.len()
+    tree.calls.push(move ids)
+    let id = emit(mut tree, line, .Call { function, args })?
+    for jump in frame.matches {
+        tree.nodes[jump].dest = id
+        tree.nodes[jump].target = id + 1
+    }
+    id
+}
+
+priv fn call(mut st: State, function: Builtin, args: Vec<u64>, line: u64) -> Value fails { Error } {
+    let first = st.regs[args[0]]
+    let out = std.bytes.Bytes.new()
+    match function {
+        .Count => {
+            let .Array(id) = first else { fail type_error(line, "array_count expects an array") }
+            return .Numeric(.Integer(st.arrays[id].count.to_i64()))
+        },
+        .Empty => return .Boolean(!truth(st, first)),
+        .Unset => return .Null,
+        .Isset => {
+            for id in args { if st.regs[id] is .Null | .Missing { return .Boolean(false) } }
+            return .Boolean(true)
+        },
+        .Escape => {
+            if first is .Text { id, .. } {
+                escape_html(mut out, st.strings[id], st.used + st.output.len(), line)?
+            } else {
+                let b = std.bytes.Bytes.new()
+                append_text(mut b, st.strings, first, line)?
+                escape_html(mut out, b, st.used + st.output.len(), line)?
+            }
+        },
+        .Format => format_number(st, args, mut out, line)?,
+        .Json => encode(mut st, first, args, mut out, line)?,
+    }
+    string_value(mut st, move out, false, line)?
+}

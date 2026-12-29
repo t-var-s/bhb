@@ -1,6 +1,6 @@
 # BHB implementations
 
-Technical decisions and candidates that follow from specifications.md. The Blood toolchain, the test runner and the first slice of the interpreter are in place; the rest is design. Facts about Blood refer to commit a3db1a9d42d7fd0599e1c2976e04a060fa50b4a7 of https://github.com/anomalyco/blood (2026-12-29) or to release v0.0.26. They come from reading, except where this file says measured. They are collected in blood.md.
+Technical decisions and candidates that follow from specifications.md. The Blood toolchain, the test runner and the interpreter through arrays and control flow are in place; the rest is design. Facts about Blood refer to commit a3db1a9d42d7fd0599e1c2976e04a060fa50b4a7 of https://github.com/anomalyco/blood (2026-12-29) or to release v0.0.26. They come from reading, except where this file says measured. They are collected in blood.md.
 
 ## Toolchain
 
@@ -74,7 +74,7 @@ Blood refuses outside pull requests, so a bug BHB cannot work around might stay 
 - All use of Blood's std and pkg modules goes through a few BHB host modules, starting with src/host.blood for arguments, files and standard streams; HTTP and SQLite get their own. The interpreter core depends only on those and on basic language features. A breaking change in Blood then lands in one adapter instead of across the interpreter.
 - Write the interpreter core with Blood's plainest features: structs, enums, match, functions, Vec, OrderedMap, Bytes. Avoid compile-time code generation, custom derives, and effects beyond what the host modules need. Those are the parts most likely to change.
 - The Blood modules BHB uses define which api-diff entries count for the calm criteria. Planned list for the first version, to be corrected once code exists:
-  - std collections (Vec, std.OrderedMap), std.bytes, std/text/float.blood (shortest round-trip floats), std file system and clock services
+  - std collections (Vec, std.SecureMap), std.bytes, std/text/float.blood (shortest round-trip floats), std file system and clock services
   - pkg/http (local server only)
   - pkg/bsqlite
 
@@ -85,23 +85,24 @@ Blood refuses outside pull requests, so a bug BHB cannot work around might stay 
 
 ## First slice
 
-The first working BHB is deliberately small. Everything else in specifications.md is refused with an error until it is built.
+The first milestone renders bench/table.bhb. Parsing covers template text and code islands, escaped output, echo, comments, variables and assignments, scalar values, arithmetic, string concatenation and simple interpolation including one array level.
 
-- Template text, <?php ... ?> or <?bhb ... ?> (the same tag under two names), <?= ... ?>, echo and comments.
-- Variables, with assignment (=, .=, +=, -=, *=, /= and %=) usable as an expression.
-- null, bool, int, float and string values; single-quoted and double-quoted strings, with "$name" and "{$name}" interpolation.
-- Arithmetic, concatenation and parentheses.
-- bhb run FILE.
+- Lists and ordered maps support nested assignment, compound assignment, append, unset, isset and empty.
+- Expressions include comparison, short-circuit logic, and, or, xor, conditional expressions, null coalescing and assignment, prefix and postfix increment and decrement, and strict match.
+- if, elseif, else, while, for and foreach by value accept braced and alternative template syntax. break and continue accept literal loop levels.
+- The built-in table accepts array_count, html_escape, number_format and json_encode. count and htmlspecialchars are aliases. JSON supports the four specified flags, combined with integer bitwise OR.
+- User functions, includes, exceptions, files, dates, SQLite and the remaining planned functions are refused at parse time with a message saying they are not implemented yet.
 
-Errors that name something the specification plans but this slice lacks say "not implemented yet"; features BHB refuses by decision do not.
+### Limits
 
-Limits, set in src/syntax.blood until the specification decides them:
-
-- Memory: an estimate of the bytes held by the source, syntax tree, variables, temporaries and output, limited to 128 MiB.
-- Expression nesting: 4,096 levels. A chain such as 1 + 1 + 1 adds one level per operator. Parsing and evaluation do not recurse, so this limit does not depend on the host stack.
-- String copying: 512 MiB in total per run, reported as step-limit. Without loops, repeated copies of a large string are the only way a short script can run for long.
+- The memory estimate is 128 MiB per render. It includes the source, program, variable slots, registers, request strings, arrays, indexes and buffered output. Arrays are charged on creation, insertion, list promotion, indexing and separation. At loop boundaries the evaluator reclaims unreachable storage after at least 2 MiB of growth. The next interval scales with the live heap and shrinks as the memory limit approaches. Temporary tracing tables, allocator overhead and unused buffer capacity mean that this estimate can differ from process RSS. A single iteration can still hit the limit before the next collection.
+- Parser frames, expression chains and nested blocks have a limit of 4,096. Parsing, evaluation, comparison and JSON traversal use loops. In release tests, 4,096 nested parentheses, unary operators, array literals and if blocks each ran successfully. Each failed with depth-limit at 4,097. JSON encoding has a separate depth limit of 512.
+- The default is 20 million steps, counting dispatched instructions and additional work during traversal. A table render used 39,011 instructions on 2026-12-29. An empty infinite while loop stopped in about 60 ms on an Apple M4. A budget of 10 million steps initially interrupted the array growth fixture before its memory error. The higher limit leaves room for both tests and roughly 500 table renders worth of instructions.
+- String construction and array separation charge extra steps for each 128 bytes of work. This limits repeated copying even when the copied values die quickly.
 
 ## Command line
+
+bhb bench FILE --iterations N parses once, runs one untimed warmup like bench/render-loop.php, then times N fresh renders and reports milliseconds per render, output bytes and iterations. N must be positive.
 
 bhb run FILE holds the output back until the script ends.
 
@@ -112,19 +113,21 @@ bhb run FILE holds the output back until the script ends.
 
 ## Interpreter shape
 
-- Pipeline: lexer, parser, abstract syntax tree, then an evaluator that walks it. The tree is a flat list of nodes in evaluation order, so expressions are parsed and evaluated in loops, without recursion. A bytecode compiler comes later, only if measurements call for it. The repository's pkg/lua (stack bytecode VM) and apps/bjq (tree-walking evaluator) are the models to read first.
-- Template text outside tags becomes output statements in the tree, so templates and code share one evaluator. The parser turns <?= expr ?> into an escaped-output node and echo into a raw-output node, so escaping is decided at parse time and cannot be bypassed by values at run time.
-- The parser refuses type declarations (parameter types, return types, nullable and union types, declare(strict_types=1)) with an unsupported-feature error pointing at the declaration.
-- Values are an owned Blood enum. Arrays are stored directly inside the value, not as handles into a heap. Because the first version has no references and no objects, Blood's ownership checker guards the BHB data itself, not just the interpreter. See blood.md for why this breaks down once references or shared objects arrive.
-- An array has two forms: a list (a plain vector, for keys 0 to n-1 in order) and an ordered map (a vector of entries in insertion order plus a std.SecureMap from key to position). It starts as a list and converts when a key breaks the pattern. SecureMap's seeded hash makes arrays safe for untrusted keys, which form fields and json_parse(request_body()) both produce. Use one random key per request process.
-- Every string value carries a flag saying whether its text comes from the source code. String literals set it, and joining strings (., .=, interpolation) keeps it only when every part has it. Everything else clears it: input, files, database results, conversions from other types, array keys and results of built-in functions. PDO's prepare refuses a string without the flag. The flag is invisible to scripts and does not affect comparison.
-- Parsing finishes before anything runs, including literal include targets, so unsupported features anywhere in the program are refused before the first statement.
-- Output goes to one response buffer, which is sent only when the script ends normally or through exit. An error discards it and produces the error page.
-- The evaluator has two separate failure paths: BHB exceptions, which try can catch, and fatal errors (language errors and limit hits), which pass through every try and finally without running them.
-- Array keys follow PHP normalization: an integer-like string such as "1" becomes the integer 1, and floats, bools and null used as keys are converted.
-- Blood has no copy-on-write, so copying an array on assignment really copies it. Planned mitigation: when a variable's last use is an assignment or a call argument, move it instead of copying.
+- The parser compiles directly to a flat register program. Expression frames handle precedence and delimiters. A separate stack keeps blocks open across template tags. Forward branches are resolved when the corresponding block or lazy expression closes. A final pass preloads literal registers, skips inert nodes and combines simple variable and index reads.
+- The evaluator borrows that immutable program. Each render starts with fresh variables, registers, string and array storage, step counter and output buffer. Each node names a source line and the next instruction. Branches can jump back into a loop or skip unevaluated operands. Output instructions distinguish raw echo, escaped echo and literal source spans.
+- A value is a small copyable enum. Strings and arrays use indices into request vectors. Those indices stay stable between collections. The Blood ownership checker cannot prove index validity, so the evaluator tests also run with collection forced on every loop back-edge.
+- Only a jump from a loop body or continue to its next iteration can trigger collection. Expressions have finished at these points. The collector resets temporary registers to their initial values and retains each active foreach source and cursor, identified by whether the destination lies in that loop. A jump inside a match expression cannot trigger collection.
+- The collector starts with variables and active foreach snapshots. An iterative work list visits each live array once, including its values and keys. Each old index maps to one new index, preserving aliases. String literals keep fixed indices. The collector moves live buffers and rewrites all reachable indices before resuming execution. The secure indexes own their key bytes and store positions within an array, so moving an array does not invalidate its lookup index.
+- A discarded string append into a variable creates an exclusive buffer. Later appends can grow it in place until a read can expose the value or another assignment replaces it. The compiler recognizes $s = $s . x when no intervening store can change $s. It also reuses the temporary result of a concatenation as the left operand of the next join.
+- Arrays start as a vector of values with implicit keys. A gap, unset or non-list key adds parallel keys in insertion order. Up to four positions use a bounded scan. Larger maps have a std.SecureMap index. One random SipKey per process seeds the indexes, variable lookup and literal interning. Removal releases the key and leaves a skipped slot. After removal, maps with at least 32 slots and more than half their slots vacant are rebuilt in order. The greatest integer key is remembered across removal, and an append past PHP_INT_MAX fails.
+- Copies share array storage until a write. Reading an array into a potentially escaping value marks it shared. Foreach retains its original snapshot and a cursor. Writing through a shared path shallow-copies each shared array along that path and marks its children shared. Other rows and strings stay in place. Direct key lookup and count can inspect a variable without marking its container shared.
+- Every string value carries a flag saying whether its text comes from the source code. String literals set it, and joining strings (., .=, interpolation) keeps it only when every part has it. Everything else clears it: input, files, database results, conversions from other types, array keys and results of built-in functions. PDO's prepare will refuse a string without the flag. The flag is invisible to scripts and does not affect comparison.
+- Parsing finishes before anything runs, so unsupported features anywhere in the program are refused before the first statement.
+- Output goes to one response buffer, which is sent only when the script ends normally or, in a later milestone, through exit. An error discards it. The CLI writes a diagnostic to standard error.
+- When exception handling is added, the evaluator will need two separate failure paths for BHB exceptions, which try can catch, and fatal errors (language errors and limit hits), which pass through every try and finally without running them.
+- Array keys follow PHP normalization: an integer-like string such as "1" becomes the integer 1, and integral floats and bools used as keys are converted. Null keys and fractional floats cause a type-error because PHP 8.6 reports a deprecation. String offsets are unsupported. Optional reads of a string with an integer or integer-like key give a type-error, while other string keys count as absent.
 - Built-in functions live in one table mapping each canonical name to its host implementation. Familiar PHP names are entries in the same table, marked as aliases of a canonical entry, or as separate entries when their argument order or comparison differs. Names that cannot exist (sort, ksort) map to an error that names the replacement.
-- tests/polyfill.php mirrors the canonical names that PHP lacks, for the PHP oracle. Familiar names need no polyfill because they are PHP's own functions. A test checks that the polyfill and the table list the same canonical names.
+- tests/polyfill.php mirrors the canonical names that PHP lacks, for the PHP oracle. Familiar names need no polyfill because they are PHP's own functions. A future test should check the polyfill against the completed table.
 - When closures are admitted (deferred until Blood is calm), they will be data in the interpreter (a function reference plus copied captured values). They do not depend on Blood gaining storable closures.
 - Map built-in exception types to a BHB-level throw mechanism in the evaluator, not to Blood's typed failures one for one.
 
@@ -207,7 +210,7 @@ The specification decides that BHB aims to beat PHP on cold start and on escaped
 - PHP baseline, measured 2026-12-29 on an Apple M4, macOS 27.3.1, PHP 8.6.1 (Homebrew):
   - php hello.php: 38.6 ms ± 0.6 ms, 24.3 MiB peak memory (40.2 ms and 27.2 MiB with opcache enabled for the CLI)
   - php table.php: 42.8 ms ± 1.1 ms, 24.9 MiB
-- BHB's first slice, same machine and date, 50 runs: hello.bhb takes 1.3 ms ± 0.1 ms and 1.7 MiB, against 41.1 ms ± 0.7 ms and 24.3 MiB for PHP in the same run. table.bhb does not run yet.
+- BHB's first slice, same machine and date, 50 runs: hello.bhb takes 1.3 ms ± 0.1 ms and 1.7 MiB, against 41.1 ms ± 0.7 ms and 24.3 MiB for PHP in the same run. The first milestone timings below supersede this baseline.
 - Proposed target: hello.bhb under 5 ms and 5 MiB; table.bhb under 10 ms.
 - Why BHB can win: PHP initializes its engine and compiled-in extensions on every start, about 38 ms here before any user code runs. A native BHB binary has nothing comparable to initialize. This matters for scripts and for CGI-style deployment, not against php-fpm, which keeps warm processes.
 
@@ -222,6 +225,32 @@ The specification decides that BHB aims to beat PHP on cold start and on escaped
   - opcache on, JIT tracing: 0.479 to 0.488 ms per render
 - Proposed targets: first within 2x of PHP with opcache and the JIT off (1 ms per render), then faster than it.
 - Why BHB can win: PHP calls htmlspecialchars as a function and allocates a new string for every value. BHB escapes inside the output node, writing straight into the response buffer. It is a hard target: PHP renders this table in about half a millisecond, and the rest of the evaluator has to stay close to Zend for the escaping advantage to show.
+
+### Milestone 1 measurements
+
+Measured on 2026-12-29, Apple M4, macOS 27.3.1, Blood v0.0.26 release build and PHP 8.6.1 with CLI opcache enabled. cmp verified both bodies before timing. Hello produced 14 bytes and the table produced 109,340 bytes.
+
+In-process table rendering, three runs of 300 iterations, in milliseconds per render. The spread is the sample standard deviation of the three run means.
+
+- BHB ran in 0.4718, 0.4736 and 0.4683 ms, averaging 0.4712 ± 0.0027 ms.
+- PHP with JIT disabled ran in 0.513, 0.520 and 0.522 ms, averaging 0.5183 ± 0.0047 ms.
+- PHP with tracing JIT and a 64 MiB JIT buffer ran in 0.478, 0.493 and 0.483 ms, averaging 0.4847 ± 0.0076 ms.
+
+Cold start measured with hyperfine -N, five warmups and 50 runs, with PHP's default JIT setting.
+
+- Hello averaged 1.1 ± 0.0 ms for BHB (1.1 to 1.3 ms, 1.8 MiB) and 39.8 ± 0.4 ms for PHP (39.1 to 40.7 ms, 27.2 MiB).
+- Table averaged 1.7 ± 0.0 ms for BHB (1.6 to 1.8 ms, 3.1 MiB) and 45.3 ± 0.4 ms for PHP (44.3 to 46.7 ms, 27.9 MiB).
+
+The earliest warmed BHB runs were slower than PHP, at 0.5310 to 0.5577 ms against PHP's 0.509 to 0.516 ms with JIT off. Blood's sampling profile pointed to repeated key normalization, key comparison and instruction dispatch. Interning literals, checking candidate numeric keys before parsing them and skipping inactive instructions reduced that work. The small final advantage over tracing JIT may vary with system load.
+
+After adding collection and reusing exclusive string buffers, the same comparison was repeated with the earlier binary interleaved as a control. Each result covers three runs of 300 renders.
+
+- Earlier BHB ran in 0.4757, 0.4682 and 0.4718 ms, averaging 0.4719 ± 0.0038 ms.
+- Revised BHB ran in 0.4629, 0.4528 and 0.4540 ms, averaging 0.4566 ± 0.0055 ms.
+- PHP with JIT disabled ran in 0.5130, 0.5110 and 0.5220 ms, averaging 0.5153 ± 0.0059 ms.
+- PHP with tracing JIT ran in 0.4730, 0.4890 and 0.4880 ms, averaging 0.4833 ± 0.0090 ms.
+
+Hello cold start over 50 runs stayed at 1.1 ± 0.0 ms and 1.8 MiB for both BHB builds. The earlier build ranged from 1.1 to 1.3 ms and the revised build from 1.1 to 1.2 ms. PHP with CLI opcache enabled averaged 40.0 ± 0.4 ms (39.2 to 41.0 ms, 27.2 MiB).
 
 ## Testing
 
@@ -248,12 +277,12 @@ Throwaway programs built with Blood v0.0.26 on an Apple M4 with macOS. Nothing h
 
 ### Interpreter
 
-- Memory accounting: std.perf.heap_bytes() reports the bytes a thread has allocated so far, but it never goes down, so it can bound total allocation and cannot measure live memory. The memory limit will probably have to be an estimate kept by the evaluator (string bytes, array entries). The estimate must be conservative enough to stop runaway scripts before the host runs out of memory.
-- PHP's float-to-string rules: echo and string conversion use PHP's precision setting (14 significant digits, so 0.1 + 0.2 prints 0.3), while json_encode uses the shortest round-trip form. Blood's std provides fixed, scientific and shortest formatting; a 14-significant-digit formatter in PHP's exact style (including when it switches to exponent notation, as in 9.2233720368548E+18) has to be written and checked against PHP case by case.
+- Memory accounting estimates reserved storage. The collector currently runs only at loop back-edges. Check peak memory again as larger straight-line programs and additional built-ins become available. std.perf.heap_bytes() is cumulative and cannot measure the live set.
+- Float output uses 14 significant digits. JSON uses shortest round-trip digits with PHP exponent formatting. number_format currently accepts precision from -18 to 18, matching the fixed precision range available in Blood. More differential testing is needed at rounding boundaries.
+- Evaluation order can differ for expressions that both read and reassign a variable. For example, with $a initially 1, $a + ($a = 2) gives 3 in BHB and 4 on the current PHP CLI. Avoid depending on the order of those side effects.
 - NAN: arithmetic can produce it, as in PHP, but converting it to a string (echo, <?= ... ?>, concatenation, interpolation) is a type-error, because PHP 8.5 and later warn there. INF converts without a warning in PHP and prints as INF or -INF.
 - Modulo: operands must be whole numbers within the integer range, written as integers, floats or numeric strings. Anything else is a type-error. PHP warns or reports a deprecation for nearly all of these; the exception is a string just past the limit, such as '9223372036854775808', which PHP silently replaces with PHP_INT_MAX. BHB refuses it too, because the result would be wrong.
 - Numeric strings and integer overflow: PHP 8's rules for comparing and converting numeric strings, and for turning integer overflow into floats, have many edge cases. Blood's arithmetic traps on overflow by default, so every BHB arithmetic operation uses checked operations and falls back to floats explicitly.
-- Copying arrays: Blood has no copy-on-write. The planned move-on-last-use optimisation needs a liveness pass over the syntax tree; until it exists, passing large arrays to functions copies them, which may matter for the rendering benchmark.
 
 ### SQLite through bsqlite
 

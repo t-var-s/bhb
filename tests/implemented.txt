@@ -1,5 +1,6 @@
 # BHB cases expected to pass, one id per line.
 template.echo_tag
+template.bhb_open_tag
 template.closing_tag_eats_one_newline
 template.echo_tag_escapes_html
 template.echo_tag_attribute_value

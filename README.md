@@ -15,7 +15,7 @@ A small PHP-inspired templating language for server-rendered CRUD web applicatio
 
 This is an early experiment, not ready for real applications. What works today:
 
-- template text, <?php ... ?>, and <?= ... ?> with HTML escaping
+- template text, code in <?php ... ?> or <?bhb ... ?> (both mean the same), and <?= ... ?> with HTML escaping
 - variables, assignment, strings with "$name" interpolation, numbers, arithmetic and concatenation
 - echo and comments
 - bhb run FILE, which prints the rendered file

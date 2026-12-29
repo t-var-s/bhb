@@ -53,10 +53,9 @@ priv fn matches_word(s: Scanner, word: str) -> bool {
 priv fn at_tag(s: Scanner) -> bool {
     if peek(s, 0) != '<' || peek(s, 1) != '?' { return false }
     if peek(s, 2) == '=' { return true }
-    let c = peek(s, 5)
-    std.text.ascii_lower(peek(s, 2)) == 'p' && std.text.ascii_lower(peek(s, 3)) == 'h' &&
-        std.text.ascii_lower(peek(s, 4)) == 'p' &&
-        (s.at + 5 == s.src.len() || code_space(c))
+    let name = Scanner { src: s.src, at: s.at + 2 }
+    (matches_word(name, "php") || matches_word(name, "bhb")) &&
+        (s.at + 5 == s.src.len() || code_space(peek(s, 5)))
 }
 
 priv fn skip(mut s: Scanner) fails { Error } {

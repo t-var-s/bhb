@@ -193,7 +193,7 @@ def invoke(case, app, args):
                               check=False, capture_output=True, timeout=args.timeout)
 
     deadline = time.monotonic() + args.timeout
-    templates = [p for p in app.rglob("*.bhb") if p.is_file() and b"<?=" in p.read_bytes()]
+    templates = [p for p in app.rglob("*.bhb") if p.is_file() and re.search(rb"<\?(=|bhb)", p.read_bytes(), re.I)]
     if templates:
         rewrite = subprocess.run(["php", HERE / "escape_echo.php", *templates],
                                  check=False, capture_output=True, timeout=args.timeout)

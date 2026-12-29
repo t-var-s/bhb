@@ -87,7 +87,7 @@ Blood refuses outside pull requests, so a bug BHB cannot work around might stay 
 
 The first working BHB is deliberately small. Everything else in specifications.md is refused with an error until it is built.
 
-- Template text, <?php ... ?>, <?= ... ?>, echo and comments.
+- Template text, <?php ... ?> or <?bhb ... ?> (the same tag under two names), <?= ... ?>, echo and comments.
 - Variables, with assignment (=, .=, +=, -=, *=, /= and %=) usable as an expression.
 - null, bool, int, float and string values; single-quoted and double-quoted strings, with "$name" and "{$name}" interpolation.
 - Arithmetic, concatenation and parentheses.
@@ -228,7 +228,7 @@ The specification decides that BHB aims to beat PHP on cold start and on escaped
 - uv run tests/run.py checks a built BHB against the cases listed in tests/implemented.txt, and --all also tries the rest. The list only grows: a case goes in when it first passes.
 - uv run tests/run.py --target php runs the oracle cases under the official php command.
 - tests.yaml lists the expectations. Each case gives a BHB source and, where relevant, a request, and expects specific output, status, headers or error.
-- Cases marked oracle: php also run under the official php command to confirm equal output. Before running PHP, the harness loads tests/polyfill.php first, sets date.timezone to UTC and rewrites each <?= expr ?> to <?= html_escape(expr) ?>, matching BHB's escape-by-default rule.
+- Cases marked oracle: php also run under the official php command to confirm equal output. Before running PHP, the harness loads tests/polyfill.php first, sets date.timezone to UTC, rewrites each <?bhb tag to <?php and each <?= expr ?> to <?= html_escape(expr) ?>, matching BHB's escape-by-default rule.
 - Cases with status deferred are kept for features postponed until Blood is calm. The harness skips them.
 - Fuzz the parser and evaluator with random and mutated programs to check the never-trap rule: every input ends in output or a BHB error, never a process exit.
 

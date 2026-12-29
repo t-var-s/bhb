@@ -7,7 +7,7 @@ conventions:
   request: the HTTP request. Absent means a plain GET of the entry file with no input.
   expect.output: the exact response body.
   expect.error: the request fails with this BHB error category, the process keeps running, and the next request is served normally.
-  oracle: php means the same source must give the same output under the official php command, after the harness prepends tests/polyfill.php, sets date.timezone to UTC and rewrites each <?= expr ?> to <?= html_escape(expr) ?>. Cases without it test behavior where BHB is deliberately stricter than PHP or outside PHP.
+  oracle: php means the same source must give the same output under the official php command, after the harness prepends tests/polyfill.php, sets date.timezone to UTC rewrites each <?bhb tag to <?php and each <?= expr ?> to <?= html_escape(expr) ?>. Cases without it test behavior where BHB is deliberately stricter than PHP or outside PHP.
   status: proposed means the case follows a "Proposed" item in specifications.md and changes if the owner decides otherwise. decided means it follows a "Decided" item. deferred means the feature is postponed until Blood is calm; the harness skips these cases and they are kept for later.
   error_categories:
     note: the meaning of each expect.error value. Categories marked catchable are exceptions a script can catch, and end the request only when it does not. All others always end the request (specifications.md, Errors).
@@ -51,6 +51,14 @@ tests:
       Hello <?= 1 + 2 ?>!
     expect:
       output: "Hello 3!"
+
+  - id: template.bhb_open_tag
+    status: decided
+    oracle: php
+    note: <?bhb and <?php mean the same and can be mixed; inside a string or comment neither opens a tag
+    source: "<?bhb $a = '<?bhb '; ?>\n<?BHB\necho $a; /* <?bhb */ ?>|<?php echo $a; ?>|<?bhb echo 1;"
+    expect:
+      output: "<?bhb |<?bhb |1"
 
   - id: template.closing_tag_eats_one_newline
     status: proposed
@@ -180,10 +188,10 @@ tests:
   - id: template.plain_text_unchanged
     status: proposed
     oracle: php
-    note: only <?php followed by whitespace and <?= open a tag
-    source: "<?xml version=\"1.0\"?>\n<p title='$a'>{$a} &amp; ?> é</p>\r\n\n"
+    note: only <?php or <?bhb followed by whitespace, and <?=, open a tag
+    source: "<?bhbx ?><?xml version=\"1.0\"?>\n<p title='$a'>{$a} &amp; ?> é</p>\r\n\n"
     expect:
-      output: "<?xml version=\"1.0\"?>\n<p title='$a'>{$a} &amp; ?> é</p>\r\n\n"
+      output: "<?bhbx ?><?xml version=\"1.0\"?>\n<p title='$a'>{$a} &amp; ?> é</p>\r\n\n"
 
   - id: template.echo_tag_eats_one_newline
     status: proposed

@@ -58,8 +58,6 @@ Blood is very young and changes constantly, so BHB keeps a small first-version s
 
 ## Performance
 
-Measured on an Apple M4 with macOS and on a slower Linux machine, against PHP 8.5 and 8.6:
-
 - BHB starts in about 1 ms, 20 to 30 times as fast as PHP.
 - It renders a template with every value escaped slightly faster than PHP with OPcache.
 - PHP's built-in server is faster on every Bloodbook page, about 5 times on most of them, largely because BHB starts a fresh process for every request. Database writes are far slower in BHB, and Blood's SQLite is still changing quickly.
@@ -68,7 +66,7 @@ The conditions, every result and the losses are in [references/benchmarks.md](re
 
 ## Build
 
-You need macOS on Apple Silicon, or Linux on x86-64 or arm64, with Clang 16 or later (Xcode's command line tools are enough on macOS), curl and git. BHB has been built and tested on macOS on Apple Silicon and on Ubuntu 26.04 on x86-64 with Clang 21.
+You need macOS on Apple Silicon, or Linux on x86-64 or arm64, with Clang 16 or later (Xcode's command line tools are enough on macOS), curl and git. BHB has been built and tested on macOS and on Linux x86-64.
 
 ```sh
 bin/setup --source

@@ -4,9 +4,10 @@ BHB is a small PHP-inspired templating language for server-rendered CRUD web app
 
 The motivation is a PHP-style developer experience (drop a file, write HTML with code islands, reload the page) on a runtime whose host code is memory-safe and whose access to the outside world is limited by design.
 
+This reference document includes items that have been proposed but not fully decided on. The drive for this project is exploratory: given some identifiable use cases, where can Blood present BHB with opportunities for better performance?
+
 Background for the choice of Blood and for the value-only subset approach is in blood.md. 
 
-This reference document still includes items that have been proposed but not fully decided on.
 
 ## Decided
 

@@ -4,7 +4,7 @@ Every performance measurement of BHB against PHP and other languages, with the c
 
 ## Main findings
 
-As of 2026-12-30, with Blood 0.0.26:
+With Blood 0.0.26:
 
 - Cold start: BHB starts in about 1 ms, PHP in about 40 ms on the Mac and 19 ms on the Linux machine. BHB is 20 to 30 times as fast to start, in the same range as sh and Perl.
 - Escaped template rendering: on the Mac, BHB renders the 1,000-row table in about 0.45 ms, 8 to 15% ahead of PHP with OPcache, with or without the JIT. On Linux it is level with PHP without the JIT and about 7% behind the tracing JIT.
@@ -30,11 +30,11 @@ As of 2026-12-30, with Blood 0.0.26:
 
 - Programs: bench/hello.bhb and bench/hello.php (the same one line of text), and bench/table.bhb and bench/table.php (the rendering template below, run once).
 - Commands: hyperfine -N --warmup 5 --runs 50 'bhb run bench/hello.bhb' 'php bench/hello.php', and the same for the table files.
-- PHP baseline, measured 2026-12-29 on an Apple M4, macOS 27.3.1, PHP 8.6.1 (Homebrew):
+- PHP baseline, on an Apple M4, macOS 27.3.1, PHP 8.6.1 (Homebrew):
   - php hello.php: 38.6 ms ± 0.6 ms, 24.3 MiB peak memory (40.2 ms and 27.2 MiB with opcache enabled for the CLI)
   - php table.php: 42.8 ms ± 1.1 ms, 24.9 MiB
 - BHB's first slice, same machine and date, 50 runs: hello.bhb takes 1.3 ms ± 0.1 ms and 1.7 MiB, against 41.1 ms ± 0.7 ms and 24.3 MiB for PHP in the same run. The first milestone timings below supersede this baseline.
-- Linux, measured 2026-12-30 on a fanless four-core x86-64 machine with Ubuntu 26.04 and PHP 8.5.4. Means of 50 runs after 5 warmups, timed from Python because hyperfine is not installed there: hello.bhb 0.9 ms ± 0.0, php hello.php 19.0 ms ± 0.2, php-cgi -q hello.php 21.0 ms ± 0.2, table.bhb 2.7 ms ± 0.1, php table.php 23.8 ms ± 0.2. For scale, sh took 0.6 ms, Perl 1.7 ms and Python 13.2 ms. PHP starts about twice as fast as on the M4, and BHB stays about 20 times as fast as PHP.
+- Linux, on a fanless four-core x86-64 machine with Ubuntu 26.04 and PHP 8.5.4. Means of 50 runs after 5 warmups, timed from Python because hyperfine is not installed there: hello.bhb 0.9 ms ± 0.0, php hello.php 19.0 ms ± 0.2, php-cgi -q hello.php 21.0 ms ± 0.2, table.bhb 2.7 ms ± 0.1, php table.php 23.8 ms ± 0.2. For scale, sh took 0.6 ms, Perl 1.7 ms and Python 13.2 ms. PHP starts about twice as fast as on the M4, and BHB stays about 20 times as fast as PHP.
 - Proposed target: hello.bhb under 5 ms and 5 MiB; table.bhb under 10 ms.
 - Why BHB can win: PHP initializes its engine and compiled-in extensions on every start, about 38 ms here before any user code runs. A native BHB binary has nothing comparable to initialize. This matters for scripts and for CGI-style deployment, not against php-fpm, which keeps warm processes.
 
@@ -47,13 +47,13 @@ As of 2026-12-30, with Blood 0.0.26:
   - opcache off: 0.519 to 0.539 ms per render
   - opcache on, JIT off: 0.501 to 0.520 ms per render
   - opcache on, JIT tracing: 0.479 to 0.488 ms per render
-- Proposed targets: first within 2x of PHP with opcache and the JIT off (1 ms per render), then faster than it. On 2026-12-30 the owner dropped faster rendering from the specification's goals, after the Linux results below. The benchmark stays as a check against slowdowns.
-- Linux, measured 2026-12-30 with PHP 8.5.4, three interleaved runs of 300 renders each, identical 109,340-byte output: BHB 1.0217, 1.0186 and 1.0140 ms; PHP with OPcache and JIT off 1.031, 1.431 and 1.038 ms (the 1.431 run was an outlier); PHP with tracing JIT 0.958, 0.949 and 0.952 ms.
+- Proposed targets: first within 2x of PHP with opcache and the JIT off (1 ms per render), then faster than it. Faster rendering is no longer a goal of the specification, given the Linux results below. The benchmark stays as a check against slowdowns.
+- Linux, with PHP 8.5.4, three interleaved runs of 300 renders each, identical 109,340-byte output: BHB 1.0217, 1.0186 and 1.0140 ms; PHP with OPcache and JIT off 1.031, 1.431 and 1.038 ms (the 1.431 run was an outlier); PHP with tracing JIT 0.958, 0.949 and 0.952 ms.
 - Why BHB can win: PHP calls htmlspecialchars as a function and allocates a new string for every value. BHB escapes inside the output node, writing straight into the response buffer. It is a hard target: PHP renders this table in about half a millisecond, and the rest of the evaluator has to stay close to Zend for the escaping advantage to show.
 
 ## Milestone 1 measurements
 
-Measured on 2026-12-29, Apple M4, macOS 27.3.1, Blood v0.0.26 release build and PHP 8.6.1 with CLI opcache enabled. cmp verified both bodies before timing. Hello produced 14 bytes and the table produced 109,340 bytes.
+Measured on an Apple M4, macOS 27.3.1, Blood v0.0.26 release build and PHP 8.6.1 with CLI opcache enabled. cmp verified both bodies before timing. Hello produced 14 bytes and the table produced 109,340 bytes.
 
 In-process table rendering, three runs of 300 iterations, in milliseconds per render. The spread is the sample standard deviation of the three run means.
 
@@ -90,7 +90,7 @@ Hello cold start averaged 1.2 ms for both BHB builds over 50 runs after five war
 
 ## Milestone 3 measurements
 
-On 2026-12-29, Apple M4, macOS 27.3.1, Blood v0.0.26 release and PHP 8.6.1, cmp verified the identical 109,340-byte table. Three interleaved runs of 300 renders each gave these times per render.
+On an Apple M4, macOS 27.3.1, Blood v0.0.26 release and PHP 8.6.1, cmp verified the identical 109,340-byte table. Three interleaved runs of 300 renders each gave these times per render.
 
 - The previous BHB binary took 0.4529, 0.4505 and 0.4472 ms.
 - The server-capable binary took 0.4521, 0.4537 and 0.4561 ms.
@@ -242,7 +242,7 @@ Clients that open a new connection for every request can run out of local ports 
 
 ### Linux
 
-The same default run on 2026-12-30, on a fanless four-core x86-64 machine with Ubuntu 26.04, Blood 0.0.26 and PHP 8.5.4. It took 60 seconds. Every body, redirect and write check passed, and so did every integrity check. The machine is slower than the M4 and has half the cores, so the comparison that matters is between servers, not between machines. PHP-8F is identical to PHP-8 here, because SQLite's full flush setting only changes anything on Apple systems. Means in requests per second for BHB, PHP-1 and PHP-8:
+The same default run on a fanless four-core x86-64 machine with Ubuntu 26.04, Blood 0.0.26 and PHP 8.5.4. It took 60 seconds. Every body, redirect and write check passed, and so did every integrity check. The machine is slower than the M4 and has half the cores, so the comparison that matters is between servers, not between machines. PHP-8F is identical to PHP-8 here, because SQLite's full flush setting only changes anything on Apple systems. Means in requests per second for BHB, PHP-1 and PHP-8:
 
 - Static CSS at 1: 5,811, 7,646 and 6,538. At 8: 13,836, 14,706 and 11,519.
 - List at 1: 219, 1,024 and 975. At 8: 465, 1,128 and 2,253.
@@ -274,7 +274,7 @@ Two queries previously opened and closed four readers. Sharing one within a requ
 
 ## 4. php-cgi
 
-Taken 2026-12-30 on the Mac. 50 runs each for php-cgi, three rounds of 300 requests for BHB, using the Bloodbook demo with 150 contacts.
+Taken on the Mac. 50 runs each for php-cgi, three rounds of 300 requests for BHB, using the Bloodbook demo with 150 contacts.
 
 - One line of text: php-cgi 41.2 ms ± 1.6, BHB 1.4 ms ± 0.1 (as bhb run)
 - Bloodbook list page: php-cgi 43.0 ms ± 1.4, BHB 2.5 to 2.6 ms
@@ -287,7 +287,7 @@ Both start a new process for every request, which is the strongest isolation eit
 
 ## 5. Command-line scripts
 
-Taken 2026-12-30 on the Mac, with Python 3.15.3. Means of 40 runs for the start and 20 for the loops.
+Taken on the Mac, with Python 3.15.3. Means of 40 runs for the start and 20 for the loops.
 
 - Printing one line: BHB 1.4 ms, sh 1.8, Perl 2.1, Bun 6.9, Python 10.9, PHP 38.1, Node 38.3, Ruby 38.8
 - Arithmetic loop, 100,000 rounds: BHB 8.5 ms, PHP 38.6

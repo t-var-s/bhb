@@ -42,9 +42,9 @@ Agents working on BHB read the language guide and skill from vendor/blood (docs/
 
 Host requirement: Clang 16 or later. This machine has Apple clang 21.
 
-Checked on 2026-12-29 on macOS arm64: the release archive runs from the project directory with these settings, bsqlite installs from the bare clone at the pinned commit, and nothing is written to ~/.blood or ~/.cache/blood. The archive's SHA-256 matches the release. No build provenance is published for it, so the hash proves only that the file is the one Anomaly released.
+Checked on macOS arm64: the release archive runs from the project directory with these settings, bsqlite installs from the bare clone at the pinned commit, and nothing is written to ~/.blood or ~/.cache/blood. The archive's SHA-256 matches the release. No build provenance is published for it, so the hash proves only that the file is the one Anomaly released.
 
-Checked again on 2026-12-30 on Ubuntu 26.04 x86-64 with Clang 21.1.8: bin/setup --source, the first package fetch and a release build worked unchanged. The build took 80 seconds on a fanless four-core machine. That machine's home folder is meant for configuration only, so runs there set BHB_CACHE_DIR to a folder on its data drive. The cache held 294 MiB after one release build.
+Also checked on Ubuntu 26.04 x86-64 with Clang 21.1.8: bin/setup --source, the first package fetch and a release build worked unchanged. The build took 80 seconds on a fanless four-core machine. That machine's home folder is meant for configuration only, so runs there set BHB_CACHE_DIR to a folder on its data drive. The cache held 294 MiB after one release build.
 
 ### Patching Blood locally
 
@@ -103,7 +103,7 @@ The first milestone renders bench/table.bhb. Parsing covers template text and co
 - Parser frames, expression chains and nested blocks have a limit of 4,096. Parsing, evaluation, comparison and JSON traversal use loops. In release tests, 4,096 nested parentheses, unary operators, array literals and if blocks each ran successfully. Each failed with depth-limit at 4,097. JSON encoding accepts 512 nested containers. Decoding at PHP's default depth of 512 accepts 511 nested containers because the root takes one level. A render may suspend up to 4,096 callers for includes.
 - Source and instruction costs accumulate across all files. Range checks the endpoint distance and step, computes the element count without overflowing signed integers and checks the estimated array size before allocation. Array traversal, sorting comparisons and JSON tokens count toward the step limit. String expansion checks the remaining budget before writing each span.
 - SQL requests check elapsed time at method calls, after execution and every 256 rows. A 24-second budget leaves room for a five-second lock wait before the server kills a worker at 30 seconds. Each statement charges for SQL length, parameter count and returned cells. The memory estimate covers SQL, binding metadata, statement slots, buffered rows and a 1 MiB allowance per writer. Internal bsqlite allocations and execution inside one engine call have separate engine limits. See SQLite through bsqlite under Open points.
-- The default is 20 million steps, counting dispatched instructions and additional work during traversal. A table render used 39,011 instructions on 2026-12-29. An empty infinite while loop stopped in about 60 ms on an Apple M4. A budget of 10 million steps initially interrupted the array growth fixture before its memory error. The higher limit leaves room for both tests and roughly 500 table renders worth of instructions.
+- The default is 20 million steps, counting dispatched instructions and additional work during traversal. A table render used 39,011 instructions. An empty infinite while loop stopped in about 60 ms on an Apple M4. A budget of 10 million steps initially interrupted the array growth fixture before its memory error. The higher limit leaves room for both tests and roughly 500 table renders worth of instructions.
 - String construction and array separation charge extra steps for each 128 bytes of work. This limits repeated copying even when the copied values die quickly.
 
 ## Command line
@@ -241,13 +241,13 @@ The benchmarks, their rules and every result are in benchmarks.md.
 - Cases marked oracle: php also run under the official php command to confirm equal output. Before running PHP, the harness loads tests/polyfill.php first, sets date.timezone to UTC, rewrites each <?bhb tag to <?php and each <?= expr ?> to <?= html_escape(expr) ?>, matching BHB's escape-by-default rule.
 - Cases with status deferred are kept for features postponed until Blood is predictable. The harness skips them.
 - Fuzz the parser and evaluator with random and mutated programs to check the never-trap rule: every input ends in output or a BHB error, never a process exit.
-- Linux is checked on a fanless x86-64 machine with Ubuntu 26.04, reached over SSH and used only for disposable runs, not development. Copy the tracked files over, set BHB_CACHE_DIR and UV_CACHE_DIR to its data drive, then build and run the suites. On 2026-12-30 every suite passed: 115 BHB cases, 74 oracle cases under PHP 8.5.4 and 39 Blood tests, along with uv run bench/crud.py --verify.
+- Linux is checked on a fanless x86-64 machine with Ubuntu 26.04, reached over SSH and used only for disposable runs, not development. Copy the tracked files over, set BHB_CACHE_DIR and UV_CACHE_DIR to its data drive, then build and run the suites. Every suite passed there: 115 BHB cases, 74 oracle cases under PHP 8.5.4 and 39 Blood tests, along with uv run bench/crud.py --verify.
 
 ## Open points
 
 Technical unknowns, listed so nobody builds on them unchecked. Decisions that belong to the owner are in specifications.md, under Open questions.
 
-### First experiments (done 2026-12-29)
+### First experiments (done)
 
 Throwaway programs built with Blood v0.0.26 on an Apple M4 with macOS. They were not repeated on Linux. Later Linux results are in benchmarks.md.
 
@@ -290,7 +290,7 @@ A future experiment could use a separate supervised child holding an idle connec
 
 ### Testing
 
-- On 2026-12-29 all 74 oracle cases, including the 4 deferred ones, gave the expected result under PHP 8.6.1. HTTP cases run under php-cgi with CGI environment variables, comparing status, headers and body; the rest run under the php command.
+- All 74 oracle cases, including the 4 deferred ones, gave the expected result under PHP 8.6.1. HTTP cases run under php-cgi with CGI environment variables, comparing status, headers and body; the rest run under the php command.
 - The BHB runner uses a free loopback port per server case, issues real HTTP requests and stops the server in a finally block. The isolation cases use pgrep to identify a live child and send process signals. The listener check uses lsof. The CLI cases still run the binary directly.
 - Which PHP version is the oracle? Runs so far used PHP 8.6.1. PHP changes details between versions (the JSON syntax error message changed recently, which is why that test checks the error code instead). Record the oracle's PHP version with each run, and treat tests.yaml as the authority when PHP versions disagree.
 - Fuzzing: no fuzzer has been chosen. It must run against the bhb binary from outside (generating sources and checking that every run ends in output or a BHB error), so it does not depend on Blood having fuzzing support.

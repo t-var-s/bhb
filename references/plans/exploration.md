@@ -1,0 +1,154 @@
+# What comes next
+
+Work in progress, started 2026-12-30. This file orders the work that follows the first CRUD application. Scope and decisions stay in specifications.md. As each part is proven, its technical decisions move to implementations.md and its expectations to tests.yaml. The file goes away when nothing in it is left to do.
+
+## Where things stand
+
+- Working: templates, arrays, control flow, includes, JSON, the local web server, SQLite through PDO, and Fieldbook, a CRUD application compared with PHP over HTTP.
+- First-version scope still unbuilt: user-defined functions, exceptions, file functions, time and date.
+- Everything has been measured on one Mac. How to test on Linux is the owner's decision. The write performance and php-cgi results below both depend on it.
+
+## Suggested order
+
+1. User-defined functions and exceptions, designed together and built one after the other
+2. File functions, time and date, which completes the first version
+3. Database performance experiments
+4. A CGI comparison with php-cgi
+5. Small helpers, which the owner added to the first version
+
+Parts 3 and 4 do not depend on the others and can move earlier. File functions come after exceptions because their failures must be catchable.
+
+## 1. Functions and exceptions
+
+Both change how the evaluator enters and leaves code, so the design of one constrains the other: an exception has to leave several function calls at once and run every finally block on the way out.
+
+### Functions
+
+- Scope already proposed: by-value parameters, default values and return values.
+- Main risk: the memory collector runs at loop boundaries and assumes no unfinished expression is holding a value. A function containing a loop, called in the middle of an expression, breaks that. Each call needs its own registers, and the collector has to trace those of every suspended caller. The background is in implementations.md, under Program and request state.
+- Recursion must stop with depth-limit and never crash the process. The limit has to be measured.
+- Copying an array argument must stay cheap until the function changes it.
+
+### Exceptions
+
+- Scope already decided: built-in types only, with getMessage, getCode and getPrevious.
+- Two ways of failing stay separate. Exceptions run catch and finally. Language errors and limits end the request and run neither.
+- Every existing failure marked catchable in tests.yaml has to become the right exception type: type errors, division by zero, invalid JSON and database errors.
+- An exception caught during a transaction leaves the transaction open until the script commits or rolls back, as in PHP. The end of the request still rolls back what is left.
+
+### Decided by the owner on 2026-12-30
+
+- Text keeps its "written in the source" mark when it passes through a user-defined function, as an argument or as a return value, so a helper such as find_all($db, $sql, $values) can exist. Built-in functions keep removing the mark.
+- A call with too few or too many arguments is a language error that a script cannot catch. PHP throws for too few and silently ignores extra ones.
+
+### Still to confirm
+
+- Where can functions be declared? Suggested: only at the top level of a file, usable anywhere in that file, and available to other files once the include has run. Declarations inside if blocks or other functions are refused.
+- How does a script tell a duplicate value from other database errors? PHP's getCode returns "23000" for every constraint failure. Suggested: return the same code as PHP, and keep the kind of constraint in the message.
+- Not suggested: global, static variables, named arguments and variadic parameters. Each stays refused with a clear message.
+
+### Done when
+
+- The functions.*, errors.* and limits.deep_recursion_hits_depth_limit cases that are not deferred pass, along with arrays.passed_by_value, semantics.division_by_zero, semantics.unhandled_match, json.parse_throws_on_invalid_input and sqlite.foreign_keys_enforced. The case errors.unsupported_feature_refused_before_running also needs file functions.
+- Generated programs mixing calls, loops, recursion, try and finally give the same output as PHP, including a build that collects memory at every opportunity.
+- The table benchmark is not slower than today, about 0.46 ms per render.
+- Fieldbook uses functions for its repeated queries and validation, and shows a useful message for a database error.
+
+## 2. File functions, time and date
+
+- file_get_contents, file_put_contents, file_exists and file_delete, confined to the data directory. The path checks already exist for databases and includes.
+- Writing is new. The open risks are symbolic links, and folders being replaced while a write is in progress.
+- A script could overwrite its own open database file through file_put_contents. Suggested: refuse to write or delete a database the request has open, and its companion files. A database opened by another request needs a separate check.
+- time and date, always in UTC, with the format letters in the specification.
+- Done when the files.*, dates.* and names.unlink_alias_deletes cases pass.
+
+## 3. Database performance
+
+### What the measurements say
+
+Requests per second on Fieldbook, one at a time and then eight at a time. PHP is php -S with eight workers. The full results are in implementations.md, under Fieldbook over HTTP.
+
+- List of 50 contacts: BHB 308 and 1,544, PHP 1,099 and 5,182
+- Search: BHB 144 and 758, PHP 225 and 1,207
+- Insert: BHB 55 and 277, PHP 1,088 and 3,079
+- Insert with PHP set to flush its checkpoints as BHB does: PHP 78 and 1,495
+
+An insert takes about 17.9 ms. Roughly 2.1 goes on opening the database, 4.8 on the query and 8.3 on closing it. Closing is expensive because each request is the last one using the database, so it copies the log back into the main file and waits for the disk every time.
+
+A list takes about 3.3 ms, of which 1.4 is starting the process.
+
+### Experiments, cheapest first
+
+1. Repeat the write benchmark on Linux. On macOS, PHP's default does not force data out of the drive's own cache and BHB's does more, which explains much of the insert gap. Linux has no such split, so the gap there may be much smaller. This result should come before the larger changes below.
+2. Keep an idle read-only connection open beside the requests, in a separate process. While any connection is open, closing a writer should not trigger the copy back. An idle connection cut an insert from 17.9 to 5.1 ms in an earlier trial. The cost is that replacing the database file or changing its journal mode while the server runs becomes riskier. The conditions it must meet are in implementations.md, under Keeping a database open between requests.
+3. Start the next request's process before the request arrives. Each process would still serve one request, so isolation does not change. It could hide most of the 1.4 ms start when requests come one at a time. It will not raise the maximum throughput.
+4. Compare the search query alone, BHB's SQLite against the standard one, to learn whether the engine itself is slower at scanning. If it is, report it to Blood rather than work around it.
+
+Relaxing SQLite's synchronous setting is not suggested. It can lose recent commits in a power failure, and on its own it leaves the cost of closing in place. bsqlite has no public option to skip the copy when closing.
+
+### Safety gap
+
+A single query can use memory beyond BHB's limit: one cross join reached about 221 MiB against a limit of 128 MiB. Nothing inside the process can interrupt it, so it runs until the server's 30-second deadline. For development this is acceptable. Production needs a limit from the operating system or from bsqlite.
+
+## 4. php-cgi
+
+### Where it stands
+
+- php-cgi is installed, version 8.6.1. The test suite uses it to check that the HTTP expectations match PHP.
+- It was not part of the Fieldbook benchmark, which used php -S only.
+- BHB has no CGI mode. The specification defers production, CGI included, until Blood is predictable.
+
+### First measurement
+
+Taken 2026-12-30 on an Apple M4 with macOS. 50 runs each for php-cgi, three rounds of 300 requests for BHB, using the Fieldbook demo with 150 contacts.
+
+- One line of text: php-cgi 41.2 ms ± 1.6, BHB 1.4 ms ± 0.1 (as bhb run)
+- Fieldbook list page: php-cgi 43.0 ms ± 1.4, BHB 2.5 to 2.6 ms
+
+The list figures are not measured the same way. BHB's includes the whole HTTP request through its own server. php-cgi's is the process alone, with no web server in front, so the comparison favours php-cgi.
+
+This is the clearest case so far where BHB excels. Both start a new process for every request, which is the strongest isolation either offers, and BHB is about 17 times as fast. PHP avoids the cost by keeping processes alive, with php-fpm or php-cgi in FastCGI mode. Against those, expect results closer to php -S, where PHP wins.
+
+### What each PHP setup means
+
+- CGI, with php-cgi: the web server starts a new PHP process for every request. This was common on early shared hosting and is rare today. It is the closest match to how BHB works, so it is a comparison of designs, not of what people run.
+- Classic LAMP, with mod_php: PHP lives inside Apache's own processes, which stay alive between requests.
+- Usual setup today, with php-fpm: a pool of PHP processes stays alive behind nginx or Apache. Variables are cleared after each request, but the process and its cache of compiled code remain.
+- php -S with eight workers, used in the Fieldbook benchmark, also keeps its processes alive. It is a rough stand-in for a pool, not a substitute for measuring one.
+
+### The comparison to build
+
+- Three candidates behind the same web server: bhb cgi, php-cgi and php-fpm. The php-fpm result is the one that says how BHB compares with PHP as people run it.
+- Use the Apache that comes with macOS, with its own configuration on a local port. It has the modules for CGI and for php-fpm, so nothing needs installing. nginx cannot run CGI programs without an extra wrapper, and it is not installed here.
+- Measure speed at low and high concurrency, memory while idle, memory under load, and the first request after a quiet period. BHB's likely strengths against php-fpm are idle memory and isolation, not speed.
+- Repeat it on Linux, where PHP may start faster than on macOS. The advantage over php-cgi should not be advertised before that.
+
+### Decided by the owner on 2026-12-30
+
+- A bhb cgi command can be built for this comparison, as an experiment. Production stays deferred.
+
+### If BHB needs to compete with a pool
+
+- Starting the next process before its request arrives keeps one process per request and hides the start. This is experiment 3 under Database performance.
+- Reusing processes, as php-fpm does, would remove the start entirely. It goes against the decision that each request runs in a process of its own, so it would need a new decision from the owner. Without the 1.4 ms start, the Fieldbook list would take about 1.9 ms, against roughly 0.6 to 0.9 ms for php -S, so reuse alone would not be enough to win.
+
+## 5. Other core functionality
+
+On 2026-12-30 the owner agreed to add the basic helpers to the first version, because a CRUD application needs them. The names are in specifications.md. Expectations for them still have to be added to tests.yaml.
+
+### Added to the first version
+
+- Type checks: is_array, is_string, is_int and is_numeric. A form field can arrive as an array, and today the only way to detect that is a trick with comparison operators.
+- Converting and checking input: int_parse, which turns text into an integer and throws a ValueError when it is not a whole number. There are no casts and no intval, so every id from a URL needs this.
+- Numbers for pagination: min, max, round, floor and ceil.
+- Inspecting a value while developing: var_dump. There is no way to do it today, because printing an array is an error.
+- Not included: destructuring, switch and do-while. They are convenient but can wait, since match and while cover most uses.
+
+### Worth deciding soon, built later
+
+- Sessions, cookies and CSRF protection. They are deferred, and they are what separates Fieldbook from an application more than one person can safely use. They also need a source of random tokens, which BHB does not have.
+- The default limits. The specification left them open until the interpreter could be measured, and it now can be. Suggested: confirm the current values, which are 20 million steps, 128 MiB of memory, 30 seconds, 8 MiB per request body, 1,000 input fields and 64 levels of field nesting. The call depth is set in part 1.
+
+### Testing
+
+- Comparing thousands of generated programs with PHP found many of the faults in the earlier milestones, but those scripts were temporary. Suggested: add a small version to tests/ during part 1, so it also covers future Blood upgrades.

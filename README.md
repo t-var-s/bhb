@@ -23,7 +23,7 @@ A PHP script can normally open any file its user can, connect to other computers
 - Absolute paths, parent folders and symbolic links that would lead elsewhere are refused.
 - There are no functions for network access, for running other programs or for reading environment variables.
 - SQL must be written in the script itself. Values from a form or a file are passed separately.
-- Every script has limits on steps and memory. On the web server, each request also runs in a process of its own with a time limit.
+- Every script has limits on steps and memory. On the web server, each request also runs in a process of its own with a time limit. A single large database query can still use more memory than the limit.
 
 For example, this script tries to open a database outside its data folder.
 

@@ -11,7 +11,7 @@ With Blood 0.0.26:
 - Bloodbook against php -S: PHP is faster on every dynamic page on both machines. One request at a time it is about 5 times as fast on most pages, twice as fast on search and up to 14 times on the form. With eight workers at concurrency 8 it is 3 to 6 times as fast, and 1.5 times on search. BHB starts a fresh process for every request, which PHP does not. BHB uses less memory than PHP with eight workers.
 - Writes: BHB is much slower than PHP. On macOS much of the gap comes from flush settings. On Linux PHP still writes about 16 times as fast, and BHB's concurrent writes get slower beyond two at a time, for reasons not yet known.
 - Behind Apache: php-fpm answers Bloodbook pages far faster than bhb cgi, about 8 to 14 times at concurrency 8 and 3 times on search. bhb cgi is 5 to 14 times as fast as php-cgi on the pages that only read, partly because of a pause in Apache. BHB holds no memory between requests, against 102 MiB for a static php-fpm pool of eight.
-- bsqlite alone takes about 1.4 times as long as SQLite on the Bloodbook search and twice as long on a full scan, in v0.0.26 and v0.0.28 alike.
+- bsqlite alone takes about 1.4 times as long as SQLite on the Bloodbook search, in v0.0.26 and v0.0.28 alike. A full scan over contacts takes twice as long only because revision has DEFAULT 0, which sends bsqlite down a slow path ([issue 13279](https://github.com/anomalyco/blood/issues/13279)). Without the DEFAULT, bsqlite scans faster than SQLite.
 - Command-line scripts: BHB wins while a script is short. Once running, PHP is 4 to 17 times as fast on the loops measured.
 
 ## Machines
@@ -365,6 +365,10 @@ Queries, 100 warm runs each, in milliseconds for SQLite, v0.0.26 and v0.0.28:
 - Sum over the whole table: 0.21, 0.40 and 0.39
 
 SQLite reads the search and the count from an index. bsqlite reports a table scan for both. Forced to scan the table, SQLite takes 1.68 and 1.63 ms. The Bloodbook search page runs both, so the engine explains about 1.1 ms of the 3.6 ms by which PHP-1 is faster there.
+
+bsqlite does not walk the index in order when the filter cannot use it. That is a known open issue, confirmed on v0.0.28 in [a comment on issue 6598](https://github.com/anomalyco/blood/issues/6598#issuecomment-8237592749).
+
+The sum is slow because of DEFAULT 0 on revision. In a table of six columns, a DEFAULT on an integer column makes sum, max and filters on it about 7 times slower in bsqlite v0.0.28 ([issue 13279](https://github.com/anomalyco/blood/issues/13279)). On a copy of contacts without the DEFAULT, sum(revision) takes about 0.04 ms in bsqlite and 0.17 ms in SQLite. Bloodbook keeps the DEFAULT, since both apps rely on it to insert contacts, and no page reads revision across the table.
 
 Inserts per second with 1, 2, 4 and 8 processes, opening and closing the database for each insert as BHB does. Means of the two runs:
 

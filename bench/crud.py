@@ -102,10 +102,7 @@ def serve(folder, side, binary):
             env['PHP_CLI_SERVER_WORKERS'] = '8'
         if side == 'PHP-8F':
             env['BLOODBOOK_FULL_FLUSH'] = '1'
-        (public / 'cache.php').write_text("""<?php
-$s = opcache_get_status(true);
-echo json_encode($s ? array_keys($s['scripts']) : []);
-""")
+        cache_probe(public)
         cmd = ['php', '-d', 'opcache.enable_cli=1', '-d', 'opcache.file_update_protection=0',
                '-d', 'opcache.jit=disable', '-d', 'display_errors=0', '-S', f'127.0.0.1:{port}', '-t', public]
     log = folder / 'server.log'
@@ -146,7 +143,14 @@ echo json_encode($s ? array_keys($s['scripts']) : []);
                 break
 
 
-def verify(servers):
+def cache_probe(public):
+    (public / 'cache.php').write_text("""<?php
+$s = opcache_get_status(true);
+echo json_encode($s ? array_keys($s['scripts']) : []);
+""")
+
+
+def verify(servers, uncached=('BHB',)):
     def compare(path, status=200, data=None, location=None):
         replies = [fetch(port, path, data) for port, _, _ in servers.values()]
         for side, reply in zip(servers, replies):
@@ -187,7 +191,7 @@ def verify(servers):
     compare(detail, 404)
     for side, (port, _, folder) in servers.items():
         integrity(folder, 0, 0)
-        if side != 'BHB':
+        if side not in uncached:
             cached = {Path(p).resolve() for p in json.loads(fetch(port, '/cache.php')[2])}
             expected = {p.resolve() for p in (folder / 'public').rglob('*.php') if p.name != 'cache.php'}
             check(expected <= cached, f'{side} OPcache missing {expected - cached}')
@@ -203,18 +207,22 @@ def integrity(folder, inserts, updates):
         check(db.execute('SELECT count(*) FROM notes WHERE contact_id=10001').fetchone()[0] == 0, 'orphan note')
 
 
-def memory(pid):
-    lines = subprocess.check_output(['ps', '-axo', 'pid=,ppid=,rss='], text=True).splitlines()
-    processes = [tuple(map(int, row.split())) for row in lines]
+def memory(pid, exclude=None):
+    lines = subprocess.check_output(['ps', '-axo', 'pid=,ppid=,rss=,comm='], text=True).splitlines()
+    processes = {}
+    for row in lines:
+        child, parent, rss, *command = row.split(maxsplit=3)
+        ignored = exclude and command and command[0].rpartition('/')[2] == exclude
+        processes[int(child)] = int(parent), 0 if ignored else int(rss)
     family = {pid}
     while True:
-        children = {p for p, parent, _ in processes if parent in family}
+        children = {p for p, (parent, _) in processes.items() if parent in family}
         if children <= family:
-            return sum(rss for p, _, rss in processes if p in family) / 1024
+            return sum(rss for p, (_, rss) in processes.items() if p in family) / 1024
         family |= children
 
 
-def trial(server, name, path, concurrency, n, post):
+def trial(server, name, path, concurrency, n, post, sample=memory):
     port, pid, folder = server
     csvfile = folder / 'latency.csv'
     cmd = ['ab', '-q', '-s', '15', '-n', str(n), '-c', str(concurrency), '-e', csvfile]
@@ -225,7 +233,7 @@ def trial(server, name, path, concurrency, n, post):
         peak = 0
         try:
             while True:
-                peak = max(peak, memory(pid))
+                peak = max(peak, sample(pid))
                 try:
                     output = proc.communicate(timeout=.015)[0]
                     break
@@ -262,32 +270,39 @@ def benchmark(root, args):
         print('Read bodies, validation, 303 redirects, note cascade and database checks passed.', flush=True)
         if args.verify:
             return
-        post = root / 'form.txt'
-        post.write_text(urlencode(FORM))
-        print('page      c server   mean r/s    sd       min–max     p50 ms  p95 ms errors peak MiB')
-        totals = {s: dict.fromkeys(WRITES, 0) for s in SIDE}
-        failures = 0
-        for name, path in (READS | WRITES).items():
-            for concurrency in (1, 8):
-                n = {'search': 80, 'insert': 112, 'update': 112, 'CSS': 1200}.get(name, 320) * args.scale
-                sides = SIDE if name in WRITES else SIDE[:3]
-                samples = {s: [] for s in sides}
-                for i in range(args.repeat):
-                    start = i % len(sides)
-                    for side in sides[start:] + sides[:start]:
-                        samples[side].append(trial(servers[side], name, path, concurrency, n, post))
-                for side, runs in samples.items():
-                    rates, median, p95, errors, rss = zip(*runs)
-                    failures += sum(errors)
-                    if name in WRITES:
-                        totals[side][name] += n * args.repeat - sum(errors)
-                    print(f'{name:8} {concurrency:2} {side:6} {statistics.mean(rates):9.1f} {statistics.stdev(rates):7.1f}'
-                          f' {min(rates):7.1f}–{max(rates):7.1f} {statistics.median(median):7.1f}'
-                          f' {statistics.median(p95):7.1f} {sum(errors):5} {max(rss):8.1f}', flush=True)
-            for side, (_, _, folder) in servers.items():
-                integrity(folder, totals[side]['insert'], totals[side]['update'])
-        print('All integrity, foreign key and committed write counts passed.')
-        check(not failures, f'{failures} unsuccessful requests')
+        measure(root, args, servers, {}, memory)
+
+
+def measure(root, args, servers, extra, sample):
+    post = root / 'form.txt'
+    post.write_text(urlencode(FORM))
+    print('page      c server       n  mean r/s    sd       min–max     p50 ms  p95 ms errors peak MiB')
+    totals = {s: dict.fromkeys(WRITES, 0) for s in servers}
+    failures = 0
+    for name, path in (extra | READS | WRITES).items():
+        for concurrency in (1, 8):
+            base = {'search': 80, 'insert': 112, 'update': 112, 'CSS': 1200}.get(name, 320)
+            n = max(64, round(base * args.scale))
+            sides = tuple(servers) if name in WRITES else tuple(servers)[:3]
+            samples = {s: [] for s in sides}
+            for i in range(args.repeat):
+                start = i % len(sides)
+                for side in sides[start:] + sides[:start]:
+                    samples[side].append(trial(servers[side], name, path, concurrency, n, post, sample))
+            for side, runs in samples.items():
+                rates, median, p95, errors, rss = zip(*runs)
+                check(all(0 <= m <= p <= 15000 for m, p in zip(median, p95)), f'{side} invalid ab percentiles')
+                failures += sum(errors)
+                if name in WRITES:
+                    totals[side][name] += n * args.repeat - sum(errors)
+                sd = statistics.stdev(rates) if len(rates) > 1 else 0
+                print(f'{name:8} {concurrency:2} {side:8} {n:5} {statistics.mean(rates):9.1f} {sd:7.1f}'
+                      f' {min(rates):7.1f}–{max(rates):7.1f} {statistics.median(median):7.1f}'
+                      f' {statistics.median(p95):7.1f} {sum(errors):5} {max(rss):8.1f}', flush=True)
+        for side, (_, _, folder) in servers.items():
+            integrity(folder, totals[side]['insert'], totals[side]['update'])
+    print('All integrity, foreign key and committed write counts passed.')
+    check(not failures, f'{failures} unsuccessful requests')
 
 
 def main():

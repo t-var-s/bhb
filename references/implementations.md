@@ -252,6 +252,10 @@ bhb cgi runs one request for the Apache comparison. Production use remains defer
 
 The benchmarks, their rules and every result are in benchmarks.md.
 
+On macOS, uv run bench/apache.py --verify checks the experimental CGI setup after a release build. It starts a private prefork Apache with one loopback port per candidate, two independent PHP-FPM masters on Unix sockets and four temporary Bloodbook copies. Each gets the same 10,000 contacts. It requires the system httpd and ab, Homebrew php-cgi and php-fpm under /opt/homebrew and a regular user account. It leaves the system services alone.
+
+Run uv run bench/apache.py for three rotating rounds or add --repeat 1 --scale 0.05 for a smoke test. Verification always runs first. The comparison shares the local benchmark's requests, write checks and ApacheBench driver. A one-line page measures startup plus HTTP and dispatch. The load tests use the static pool of eight. An additional ondemand pool with a two-second worker idle timeout participates in verification, idle RSS and the first list request after five seconds of quiet. RSS sums exclude Apache, count shared pages more than once and can miss brief CGI peaks. A zero sample under load can mean no process was caught. Each round uses at least 64 requests because the macOS ab percentile export gives invalid high percentiles for very small samples.
+
 ## Testing
 
 - uv run tests/run.py checks a built BHB against the cases listed in tests/implemented.txt, and --all also tries the rest. The list only grows: a case goes in when it first passes.

@@ -14,7 +14,7 @@ In its current scope, BHB is a small PHP-inspired templating language for server
 
 ## Status
 
-This is an early experiment, not ready for real applications. It can now render bench/table.bhb, including all 1,000 rows and 4,000 escaped values.
+This is an early experiment, not ready for real applications. It can already run a small CRUD application: [Bloodbook](#try-bloodbook), a contact directory with search, sorting, pages, notes and a JSON list, served by BHB's own web server and stored in SQLite. There are no sessions, logins or CSRF protection yet.
 
 - Template text, <?php ... ?> and <?bhb ... ?> code islands, escaped <?= ... ?> output, raw echo and comments
 - Variables, arithmetic, concatenation, comparisons, logical operators, ternaries, null coalescing and interpolation of variables and array elements
@@ -24,6 +24,25 @@ This is an early experiment, not ready for real applications. It can now render 
 - Literal include, require and their once variants, bare return and exit without an argument
 - A local HTTP server with a fresh process for each template request, query and form fields, request_body, header and http_response_code
 - SQLite through PDO with prepared statements, bound parameters, associative rows and transactions
+
+Unsupported code is refused during parsing. What comes next is planned in [references/plans/exploration.md](references/plans/exploration.md).
+
+Blood is very young and changes constantly, so BHB keeps a small first-version scope and adds nothing beyond it until Blood becomes more predictable. Blood's memory-safety checks also have known holes, described in references/blood.md. Do not run templates you do not trust.
+
+## Build
+
+You need macOS on Apple Silicon, or Linux on x86-64 or arm64, with Clang 16 or later (Xcode's command line tools are enough on macOS), curl and git. BHB has only been built and tested on macOS so far.
+
+```sh
+bin/setup --source
+BHB_UPGRADE=1 bin/blood pkg fetch
+bin/blood build --release -o build/bhb
+build/bhb run bench/hello.bhb
+```
+
+bin/setup --source downloads the pinned Blood compiler, checks its SHA-256 and fetches the matching repository under vendor/. The initial package fetch uses that local clone and the committed package.lock. Blood requires offline mode to be lifted to populate an empty cache. Subsequent builds and tests use bin/blood offline. Blood's caches go to ~/.cache/bhb.
+
+## Use BHB
 
 Run a template with build/bhb run FILE. To measure rendering with one parse and fresh request state each time, use build/bhb bench bench/table.bhb --iterations 300.
 
@@ -45,23 +64,6 @@ foreach ($notes->fetchAll(PDO::FETCH_ASSOC) as $note): ?>
 ~~~
 
 A write or explicit transaction switches an existing rollback-journal database to WAL. Use a private local data directory. Database errors end the request. A transaction left open rolls back.
-
-User-defined functions, exceptions, file and date functions are still planned. Unsupported code is refused during parsing.
-
-Blood is very young and changes constantly, so BHB keeps a small first-version scope and adds nothing beyond it until Blood becomes more predictable. Blood's memory-safety checks also have known holes, described in references/blood.md. Do not run templates you do not trust.
-
-## Build
-
-You need macOS on Apple Silicon, or Linux on x86-64 or arm64, with Clang 16 or later (Xcode's command line tools are enough on macOS), curl and git. BHB has only been built and tested on macOS so far.
-
-```sh
-bin/setup --source
-BHB_UPGRADE=1 bin/blood pkg fetch
-bin/blood build --release -o build/bhb
-build/bhb run bench/hello.bhb
-```
-
-bin/setup --source downloads the pinned Blood compiler, checks its SHA-256 and fetches the matching repository under vendor/. The initial package fetch uses that local clone and the committed package.lock. Blood requires offline mode to be lifted to populate an empty cache. Subsequent builds and tests use bin/blood offline. Blood's caches go to ~/.cache/bhb.
 
 ## Try Bloodbook
 
@@ -107,6 +109,7 @@ bin/blood test
 - references/specifications.md: purpose, decisions, scope and open questions (owned by the project owner)
 - references/implementations.md: technical design, including the process for keeping up with Blood
 - references/tests.yaml: verifiable expectations; cases marked oracle: php must give the same output under the official php command
+- references/plans/exploration.md: what comes next, in order, with the open choices
 - references/blood.md: what we know about Blood, why BHB starts from a value-only subset of PHP, and the risks that come with the choice
 - src/: the interpreter, CLI and local HTTP server
 - tests/: the test runner, the list of cases that pass today, and BHB's canonical names defined in PHP for the oracle

@@ -6,21 +6,21 @@ Work in progress, started 2026-12-30. This file orders the work that follows the
 
 - Working: templates, arrays, control flow, includes, JSON, the local web server, SQLite through PDO, and Bloodbook, a CRUD application compared with PHP over HTTP.
 - First-version scope still unbuilt: user-defined functions, exceptions, file functions, time and date.
-- Measured on an Apple M4 and, since 2026-12-30, on a fanless four-core Linux machine reached over SSH. That machine is for disposable checks only, not development. Every test suite and the Bloodbook checks pass there. Its results are in implementations.md, under Cold start and Bloodbook over HTTP.
+- Measured on an Apple M4 and, since 2026-12-30, on a fanless four-core Linux machine reached over SSH. That machine is for disposable checks only, not development. Every test suite and the Bloodbook checks pass there. Its results are in benchmarks.md.
 
 ## Suggested order
 
 1. User-defined functions and exceptions, designed together and built one after the other
 2. File functions, time and date, which completes the first version
 3. Database performance experiments
-4. A CGI comparison with php-cgi
+4. A comparison behind a web server, where php-fpm is the PHP setup that matters
 5. Small helpers, which the owner added to the first version
 
 Part 6 is the likely direction after these. It does not change their order, but limited file access shapes the design of part 2.
 
 Parts 3 and 4 do not depend on the others and can move earlier. File functions come after exceptions because their failures must be catchable.
 
-Suggested: run the first experiment of part 3 before part 1. It is small, and if it ends in a report to Blood, the fix will take time to arrive.
+Decided by the owner on 2026-12-30: the first experiment of part 3 runs before part 1. It is small, and if it ends in a report to Blood, the fix will take time to arrive.
 
 ## 1. Functions and exceptions
 
@@ -72,11 +72,11 @@ The owner decided on 2026-12-30 that limited file access is BHB's main idea, so 
 
 ## 3. Database performance
 
-On 2026-12-30 the owner kept SQLite in scope alongside the lean towards command-line scripts, because of the write problem found on Linux.
+On 2026-12-30 the owner kept SQLite in scope alongside the lean towards command-line scripts, because of the write problem found on Linux. The owner also asked not to optimise much around bsqlite while Blood is still working on it. It is: pkg/bsqlite received 71 commits between 2026-12-28 and 2026-12-30, several of them cutting the cost of commits and WAL writes, and two Blood releases, v0.0.27 and v0.0.28, have come out since BHB's pin. Measuring and reporting to Blood comes before working around it in BHB.
 
 ### What the measurements say
 
-Requests per second on Bloodbook, one at a time and then eight at a time. PHP is php -S with eight workers. The full results are in implementations.md, under Bloodbook over HTTP.
+Requests per second on Bloodbook, one at a time and then eight at a time. PHP is php -S with eight workers. The full results are in benchmarks.md.
 
 - List of 50 contacts: BHB 308 and 1,544, PHP 1,099 and 5,182
 - Search: BHB 144 and 758, PHP 225 and 1,207
@@ -97,8 +97,8 @@ A list takes about 3.3 ms, of which 1.4 is starting the process.
 
 ### Experiments, cheapest first
 
-1. Find out why concurrent writes wait. On Linux, BHB's inserts peak at two at a time, about 121 per second, and fall to about 85 per second at four and eight, while the CPU stays half idle. A connection kept open beside the server did not change this, so the closing copy back is not the cause. Suggested: time a few processes writing directly through bsqlite, without the server, and read how bsqlite waits for the write lock. If the waiting is the cause, report it to Blood with the measurements. This replaces the earlier first experiment, repeating the write benchmark on Linux, which was done on 2026-12-30.
-2. Keep an idle read-only connection open beside the requests, in a separate process. While any connection is open, closing a writer should not trigger the copy back. An idle connection cut an insert from 17.9 to 5.1 ms in an earlier trial on macOS. On Linux it took single inserts only from 70 to 96 per second. The cost is that replacing the database file or changing its journal mode while the server runs becomes riskier. The conditions it must meet are in implementations.md, under Keeping a database open between requests.
+1. Find out why concurrent writes wait. On Linux, BHB's inserts peak at two at a time, about 121 per second, and fall to about 85 per second at four and eight, while the CPU stays half idle. A connection kept open beside the server did not change this, so the closing copy back is not the cause. Suggested: time a few processes writing directly through bsqlite, without the server, first with the pinned release and then with the newest one, so a fix already made upstream is not reported again. If the problem remains, report it to Blood with that small program and its measurements. This replaces the earlier first experiment, repeating the write benchmark on Linux, which was done on 2026-12-30.
+2. Keep an idle read-only connection open beside the requests, in a separate process. This works around bsqlite rather than measuring it, so it waits until Blood's SQLite settles. While any connection is open, closing a writer should not trigger the copy back. An idle connection cut an insert from 17.9 to 5.1 ms in an earlier trial on macOS. On Linux it took single inserts only from 70 to 96 per second. The cost is that replacing the database file or changing its journal mode while the server runs becomes riskier. The conditions it must meet are in implementations.md, under Keeping a database open between requests.
 3. Start the next request's process before the request arrives. Each process would still serve one request, so isolation does not change. It could hide most of the 1.4 ms start when requests come one at a time. It will not raise the maximum throughput.
 4. Compare the search query alone, BHB's SQLite against the standard one, to learn whether the engine itself is slower at scanning. If it is, report it to Blood rather than work around it.
 
@@ -108,24 +108,15 @@ Relaxing SQLite's synchronous setting is not suggested. It can lose recent commi
 
 A single query can use memory beyond BHB's limit: one cross join reached about 221 MiB against a limit of 128 MiB. Nothing inside the process can interrupt it, so it runs until the server's 30-second deadline. For development this is acceptable. Production needs a limit from the operating system or from bsqlite.
 
-## 4. php-cgi
+## 4. A comparison behind a web server
 
 ### Where it stands
 
-- php-cgi is installed, version 8.6.1. The test suite uses it to check that the HTTP expectations match PHP.
-- It was not part of the Bloodbook benchmark, which used php -S only.
-- BHB has no CGI mode. The specification defers production, CGI included, until Blood is predictable.
-
-### First measurement
-
-Taken 2026-12-30 on an Apple M4 with macOS. 50 runs each for php-cgi, three rounds of 300 requests for BHB, using the Bloodbook demo with 150 contacts.
-
-- One line of text: php-cgi 41.2 ms ± 1.6, BHB 1.4 ms ± 0.1 (as bhb run)
-- Bloodbook list page: php-cgi 43.0 ms ± 1.4, BHB 2.5 to 2.6 ms
-
-The list figures are not measured the same way. BHB's includes the whole HTTP request through its own server. php-cgi's is the process alone, with no web server in front, so the comparison favours php-cgi.
-
-This is the clearest case so far where BHB excels. Both start a new process for every request, which is the strongest isolation either offers, and BHB is about 17 times as fast. PHP avoids the cost by keeping processes alive, with php-fpm or php-cgi in FastCGI mode. Against those, expect results closer to php -S, where PHP wins.
+- BHB has no CGI mode, so this comparison cannot run on either machine yet. The specification defers production, CGI included, until Blood is predictable.
+- The PHP side is ready on the Mac: its own Apache has the CGI and FastCGI modules, and php-cgi and php-fpm are installed from Homebrew.
+- On the Linux machine Apache has the CGI and FastCGI modules and mod_php, and php-cgi is installed. php-fpm is not installed; the admin would need to add php8.5-fpm. Apache already runs there as a system service, so the comparison would need a separate instance on a local port. That has not been tried.
+- A first measurement found BHB about 30 times as fast as php-cgi to start on the Mac and more than 20 times on Linux. The figures are in benchmarks.md, under php-cgi.
+- The owner expects php-cgi to favour BHB but sees it as of little relevance to modern PHP, which runs on php-fpm. php-cgi stays in the comparison only as the design closest to BHB's.
 
 ### What each PHP setup means
 
@@ -139,7 +130,7 @@ This is the clearest case so far where BHB excels. Both start a new process for 
 - Three candidates behind the same web server: bhb cgi, php-cgi and php-fpm. The php-fpm result is the one that says how BHB compares with PHP as people run it.
 - Use the Apache that comes with macOS, with its own configuration on a local port. It has the modules for CGI and for php-fpm, so nothing needs installing. nginx cannot run CGI programs without an extra wrapper, and it is not installed here.
 - Measure speed at low and high concurrency, memory while idle, memory under load, and the first request after a quiet period. BHB's likely strengths against php-fpm are idle memory and isolation, not speed.
-- On Linux PHP does start faster: php-cgi took 21.0 ms for one line of text, against 0.9 ms for bhb run, measured 2026-12-30. BHB is still more than 20 times as fast there, against about 30 times on macOS. The full comparison with a web server in front has not been run on Linux.
+- Run it on both machines once bhb cgi exists. On Linux, mod_php can stand for classic LAMP as a fourth candidate.
 
 ### Decided by the owner on 2026-12-30
 
@@ -179,15 +170,7 @@ The Linux run on 2026-12-30 did not show PHP on par for CRUD. PHP is still clear
 
 ### What a first measurement says
 
-Taken 2026-12-30 on an Apple M4 with macOS, PHP 8.6.1 and Python 3.15.3. Means of 40 runs for the start and 20 for the loops.
-
-- Printing one line: BHB 1.4 ms, sh 1.8, Perl 2.1, Bun 6.9, Python 10.9, PHP 38.1, Node 38.3, Ruby 38.8
-- Arithmetic loop, 100,000 rounds: BHB 8.5 ms, PHP 38.6
-- Arithmetic loop, 1,000,000 rounds: BHB 72.4 ms, PHP 42.2
-- Counting words in an array, 100,000 rounds: BHB 20.0 ms, PHP 43.2
-- Counting words in an array, 1,000,000 rounds: BHB stopped at its step limit
-
-BHB wins while a script is short. Once running, PHP is about 4 times as fast on the word count and about 17 times on the arithmetic. From these figures the two should meet at roughly 250,000 to 550,000 rounds. On the Linux machine PHP starts in 19 ms rather than 38, so they probably meet at about half those figures there. The loops have not been run on Linux.
+BHB starts in about 1 ms, faster than every other language measured except sh on Linux, and wins while a script is short. Once running, PHP is about 4 times as fast on a word count and about 17 times on arithmetic, so the two meet at a few hundred thousand loop rounds. The figures are in benchmarks.md, under Command-line scripts.
 
 ### What is missing for scripts
 
@@ -202,7 +185,7 @@ BHB wins while a script is short. Once running, PHP is about 4 times as fast on 
 
 - Keep to the plan. Functions, exceptions, files, dates and the basic helpers are needed for both web pages and scripts.
 - After part 2, write three real scripts, for example a CSV import into SQLite, a log summary and a JSON report, in BHB, PHP and Python. Compare them and note what BHB lacked.
-- Cold start on Linux, measured 2026-12-30: BHB 0.9 ms, PHP 19 ms, Python 13 ms, Perl 1.7 ms. PHP does not start in a few milliseconds there, so the fast start remains an argument beside limited access.
+- Cold start on Linux, measured 2026-12-30: BHB 0.9 ms, PHP 19 ms. PHP does not start in a few milliseconds there, so the fast start remains an argument beside limited access.
 - SQLite in a single program stays part of the case for scripts. A script that imports or updates data pays BHB's per-write cost, which is why part 3 still matters.
 - Perl and sh already start about as fast as BHB. The case rests on PHP's syntax, SQLite in a single program and limited access, with the fast start as support.
 - Decide how folders are granted, for example with options such as --read DIR and --write DIR, and what a script may reach when none is given.

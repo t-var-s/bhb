@@ -56,6 +56,16 @@ Unsupported code is refused during parsing. What comes next is planned in [refer
 
 Blood is very young and changes constantly, so BHB keeps a small first-version scope and adds nothing beyond it until Blood becomes more predictable.
 
+## Performance
+
+Measured on an Apple M4 with macOS and on a slower Linux machine, against PHP 8.5 and 8.6:
+
+- BHB starts in about 1 ms, 20 to 30 times as fast as PHP.
+- It renders a template with every value escaped slightly faster than PHP with OPcache.
+- PHP's built-in server is faster on every Bloodbook page, about 5 times on most of them, largely because BHB starts a fresh process for every request. Database writes are far slower in BHB, and Blood's SQLite is still changing quickly.
+
+The conditions, every result and the losses are in [references/benchmarks.md](references/benchmarks.md).
+
 ## Build
 
 You need macOS on Apple Silicon, or Linux on x86-64 or arm64, with Clang 16 or later (Xcode's command line tools are enough on macOS), curl and git. BHB has been built and tested on macOS on Apple Silicon and on Ubuntu 26.04 on x86-64 with Clang 21.
@@ -119,7 +129,7 @@ uv run bench/crud.py
 uv run bench/crud.py --repeat 5 --scale 3
 ~~~
 
-The last command increases the number of rounds and triples the requests per round. See Benchmarks in references/implementations.md for the workload, results and limitations.
+The last command increases the number of rounds and triples the requests per round. The workload, results and limitations are in references/benchmarks.md.
 
 ## Test
 
@@ -137,6 +147,7 @@ bin/blood test
 - references/implementations.md: technical design, including the process for keeping up with Blood
 - references/tests.yaml: verifiable expectations; cases marked oracle: php must give the same output under the official php command
 - references/plans/exploration.md: what comes next, in order, with the open choices
+- references/benchmarks.md: every performance measurement against PHP, with its conditions
 - references/blood.md: what we know about Blood, why BHB starts from a value-only subset of PHP, and the risks that come with the choice
 - src/: the interpreter, CLI and local HTTP server
 - tests/: the test runner, the list of cases that pass today, and BHB's canonical names defined in PHP for the oracle

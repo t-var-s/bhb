@@ -1,0 +1,64 @@
+namespace measure
+
+priv fn run(mut db: bsqlite.Database, mut stmt: bsqlite.Statement) -> (u64, i64)
+    needs { std.sys.Fs } fails { bsqlite.Error } {
+    let rows: u64 = 0
+    let total: i64 = 0
+    while (stmt.step(mut db)?) is .Row {
+        let .Int(value) = stmt.column(0)? else { fail .Usage }
+        rows += 1
+        total += value * rows.to_i64()
+    }
+    stmt.reset(mut db)?
+    (rows, total)
+}
+
+priv fn measure(mut db: bsqlite.Database, sql: str, params: [bsqlite.OwnedVal], n: u64)
+    needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { bsqlite.Error, std.sys.IoError } {
+    if (try db.write_tsv_params("EXPLAIN QUERY PLAN $sql", params, false, 1)) is .Err(e) {
+        let rows = db.query_params(sql, params)?
+        let path = match rows.outcome.plan {
+            .IndexScan => "IndexScan",
+            .TableScan => "TableScan",
+            .IndexRange => "IndexRange",
+            .RowidRange(_) => "RowidRange",
+            _ => "other",
+        }
+        std.sys.Stdio.write_out("EXPLAIN: ${bsqlite.error_text(e)}, query_params: $path\n")?
+    }
+    let stmt = db.prepare(sql)?
+    let result = try {
+        for i in 0..params.len() { stmt.bind((i + 1).to_u32(), params[i])? }
+        let expected = run(mut db, mut stmt)?
+        let start = std.sys.Clock.now()
+        for _ in 0..n {
+            if run(mut db, mut stmt)? != expected { fail bsqlite.Error.Usage }
+        }
+        let elapsed = std.sys.Clock.now() - start
+        std.sys.Stdio.write_out("result ${expected.0} ${expected.1} $elapsed\n") catch { std.sys.IoError { .. } => fail bsqlite.Error.Io }
+    }
+    match move bsqlite.Statement.finish(move stmt, mut db) {
+        .Closed => {},
+        .Failed(e) => fail e,
+        .WrongOwner(x) => {
+            let _: () = loop(cur: bsqlite.Statement = move x) {
+                match move bsqlite.Statement.release_closed(move cur) {
+                    .None => break,
+                    .Some(next) => continue(move next),
+                }
+            }
+            fail bsqlite.Error.Usage
+        },
+    }
+    if result is .Err(e) { fail e }
+}
+
+priv fn scan(args: [str], key: std.crypto.SipKey, n: u64)
+    needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { bsqlite.Error, std.sys.IoError } {
+    let db = bsqlite.Database.open_with_key(args[1], key)?
+    defer bsqlite.Database.close(move db)
+    let params: Vec<bsqlite.OwnedVal> = [bsqlite.OwnedVal.text("Silva"), bsqlite.OwnedVal.text("Silva"), .Int(50), .Int(0)]
+    measure(mut db, args[3], params.view_of(), n)?
+    measure(mut db, args[4], params.view_of()[0..2], n)?
+    measure(mut db, args[5], [], n)?
+}

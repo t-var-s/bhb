@@ -1,0 +1,71 @@
+namespace measure
+
+@derive(Copy) priv struct Times {
+    open: u64 = 0, begin: u64 = 0, execute: u64 = 0, commit: u64 = 0, close: u64 = 0, retries: u64 = 0,
+}
+
+priv fn writer(path: str, key: std.crypto.SipKey, mut t: Times) -> bsqlite.Database
+    needs { std.sys.Fs, std.sys.Clock } fails { bsqlite.Error } {
+    let start = std.sys.Clock.now()
+    loop {
+        let db = bsqlite.Database.open_rw_with_key(path, key) catch {
+            bsqlite.Error.Busy => {
+                if std.sys.Clock.now() - start >= 5000000000 { fail .Busy }
+                t.retries += 1
+                std.sys.Clock.sleep(std.time.millis(2))
+                continue
+            },
+            e => fail e,
+        }
+        errdefer bsqlite.Database.close(move db)
+        db.set_busy_timeout(std.time.millis(5000))
+        db.set_clock_wall_ns(std.sys.Clock.wall().ns)
+        let _ = db.exec("PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON")?
+        return move db
+    }
+}
+
+priv fn insert(mut db: bsqlite.Database, sql: str, params: [bsqlite.OwnedVal], mut t: Times)
+    needs { std.sys.Fs, std.sys.Clock } fails { bsqlite.Error } {
+    let start = std.sys.Clock.now()
+    let _ = db.exec("BEGIN IMMEDIATE")?
+    let begun = std.sys.Clock.now()
+    let _ = db.exec_params(sql, params)?
+    let written = std.sys.Clock.now()
+    let _ = db.exec("COMMIT")?
+    t.commit += std.sys.Clock.now() - written
+    t.begin += begun - start
+    t.execute += written - begun
+}
+
+priv fn write(path: str, key: std.crypto.SipKey, n: u64, keep: bool, sql: str)
+    needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { bsqlite.Error, std.sys.IoError } {
+    let params = [bsqlite.OwnedVal.text("Ana Silva"), bsqlite.OwnedVal.text("Orbit"),
+        bsqlite.OwnedVal.text("ana@example.org"), bsqlite.OwnedVal.text("123")]
+    let t = Times {}
+    std.sys.Stdio.write_out("ready\n")?
+    let _ = std.sys.Stdio.read_all_bytes(1)?
+    let batch = if keep { n } else { 1 }
+    for _ in 0..(n / batch) {
+        let start = std.sys.Clock.now()
+        let db = writer(path, key, mut t)?
+        errdefer bsqlite.Database.close(move db)
+        t.open += std.sys.Clock.now() - start
+        for _ in 0..batch { insert(mut db, sql, params, mut t)? }
+        let end = std.sys.Clock.now()
+        db.close()
+        t.close += std.sys.Clock.now() - end
+    }
+    std.sys.Stdio.write_out("${t.open} ${t.begin} ${t.execute} ${t.commit} ${t.close} ${t.retries}\n")?
+}
+
+pub fn main() fails { std.os.Errno, std.sys.IoError, bsqlite.Error } {
+    provide { std.sys.Host } {
+        let args = std.os.args()
+        let key = std.crypto.SipKey.random()?
+        let n = std.num.parse_u64(args[2]) ?? fail bsqlite.Error.Usage
+        if n == 0 { fail bsqlite.Error.Usage }
+        if args[0] == "scan" { scan(args, key, n)? }
+        else { write(args[1], key, n, args[0] == "keep", args[3])? }
+    }
+}

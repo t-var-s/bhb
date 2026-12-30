@@ -33,7 +33,9 @@ Background for the choice of Blood and for the value-only subset approach is in 
 - The first version runs on a local web server built into BHB, for development. It takes priority over CGI, which would be simpler to isolate but gives worse developer tooling. How BHB runs in production is decided later.
 - Sessions, and the cookies and CSRF protection that go with them, are not in the first version. When they come, their server-side state is stored in SQLite only, never in separate files.
 - BHB is released under the MIT license.
-- BHB aims to be faster than PHP on two benchmarks: cold start (starting the program and running a small file) and rendering a template with every value HTML-escaped. It does not aim to beat PHP on CPU-heavy code. Benchmark details are in implementations.md, under Benchmarks.
+- BHB aims to stay faster than PHP at cold start (starting the program and running a small file) and at rendering a template with every value HTML-escaped. It also aims to serve a complete CRUD page faster than PHP when both start a new process for every request. It does not aim to be faster than PHP setups that keep their processes alive, such as php-fpm, or to beat PHP on CPU-heavy code. Against those setups its goals are stronger isolation between requests, low memory use when idle and simple deployment. Every published comparison names the PHP setup it was measured against. Benchmark details are in implementations.md, under Benchmarks.
+
+Text written in the source code stays acceptable to prepare when it passes through a user-defined function, as an argument or as a return value, so applications can write their own query helpers. Built-in functions still remove that status, and so does joining the text with anything from outside the source. Calling a user-defined function with too few or too many arguments is a language error, which a script cannot catch. The first version also includes a small set of helpers that CRUD pages need: is_array, is_string, is_int, is_numeric, min, max, round, floor, ceil and var_dump, which behave as in PHP, and int_parse($text), which returns an integer or throws a ValueError when the text is not a whole number. A bhb cgi command may be built as an experiment, only to compare BHB with php-cgi and php-fpm. Running BHB in production stays deferred.
 
 ### Keeping up with Blood
 
@@ -43,9 +45,9 @@ Background for the choice of Blood and for the value-only subset approach is in 
 
 ## Proposed
 
-### When Blood counts as calm
+### When Blood counts as predictable
 
-- Decided: Blood counts as calm when either Blood 1.0 is released, or a period of 30 days contains at least three Blood releases and none of the releases in it removed or changed a public API item in the Blood modules BHB uses (read from each release's api-diff). A new ownership-checker security advisory restarts the 30 days.
+- Decided: Blood counts as predictable when either Blood 1.0 is released, or a period of 30 days contains at least three Blood releases and none of the releases in it removed or changed a public API item in the Blood modules BHB uses (read from each release's api-diff). A new ownership-checker security advisory restarts the 30 days.
 - Proposed: meeting the criteria allows new features to be considered; the owner still decides each one.
 - The upgrade process itself is in implementations.md, under "Keeping up with Blood".
 
@@ -179,7 +181,7 @@ Canonical names first; familiar PHP names follow each entry.
 ### SQLite
 
 - Decided: SQLite access through a subset of PHP's PDO, prepared statements only.
-- Decided: prepare accepts only SQL that comes from the source code. Text written as a string in a .bhb file qualifies, and so does joining such texts, with the . and .= operators or by interpolation. Text from anywhere else (request input, files, the database, numbers, results of functions) does not, and neither does anything joined with it. Passing such SQL to prepare is a language error. Values always travel as parameters.
+- Decided: prepare accepts only SQL that comes from the source code. Text written as a string in a .bhb file qualifies, and so does joining such texts, with the . and .= operators or by interpolation. Text from anywhere else (request input, files, the database, numbers, results of built-in functions) does not, and neither does anything joined with it. Passing such SQL to prepare is a language error. Values always travel as parameters.
 - Known limit: SQL kept in separate files, such as a schema.sql, cannot be run by a script. It has to be written in a .bhb file.
 - Proposed: foreign keys are enforced on every connection. SQLite and PHP leave them off unless asked.
 - Proposed: databases BHB creates use SQLite's WAL journal mode, because concurrent writers were unreliable in Blood's SQLite without it (measurements in implementations.md, under SQLite).

@@ -1,0 +1,89 @@
+namespace bhb
+
+priv fn is_numeric(mut st: State, value: Value, line: u64) -> bool fails { Error } {
+    if value is .Text { id, .. } {
+        step(mut st, st.strings[id].len() / 128, line)?
+        return (try numeric(st, value, line)) is .Ok(_)
+    }
+    value is .Numeric(_)
+}
+
+priv fn parse_integer(mut st: State, value: Value, line: u64) -> Value fails { Error } {
+    if value is .Numeric(.Integer(_)) { return value }
+    if value is .Array(_) { fail type_error(line, "int_parse cannot parse an array") }
+    if value is .Text { id, .. } {
+        step(mut st, st.strings[id].len() / 128, line)?
+        let parsed: Option<i64> = try std.num.parse_i64_bytes(st.strings[id])
+        if parsed is .Some(i) { return .Numeric(.Integer(i)) }
+    }
+    fail Error { line, category: "value-error", message: "int_parse expects a signed 64-bit decimal integer" }
+}
+
+priv fn extreme(mut st: State, fun: Builtin, args: Vec<u64>, line: u64) -> Value fails { Error } {
+    let best = st.regs[args[0]]
+    let minimum = fun is .Minimum
+    if args.len() == 1 {
+        let id = array_id(best, fun, line)?
+        if st.arrays[id].count == 0 {
+            fail Error { line, category: "value-error", message: "${canonical(fun)} expects a nonempty array" }
+        }
+        step(mut st, st.arrays[id].values.len(), line)?
+        best = .Missing
+        for i in 0..st.arrays[id].values.len() {
+            let item = st.arrays[id].values[i]
+            if item is .Missing { continue }
+            if best is .Missing { best = item }
+            else {
+                let diff = order(mut st, best, item, false, line)?
+                if minimum && diff > 0 || !minimum && diff < 0 { best = item }
+            }
+        }
+    } else if args.len() == 2 {
+        let other = st.regs[args[1]]
+        let diff = order(mut st, best, other, false, line)?
+        if (diff < 0) != minimum || diff == 2 && best is .Numeric(_) && other is .Numeric(_) { best = other }
+    } else {
+        for i in 1..args.len() {
+            let item = st.regs[args[i]]
+            let diff = order(mut st, item, best, false, line)?
+            if diff == 2 && item is .Numeric(_) && best is .Numeric(_) { continue }
+            if minimum && diff < 0 || !minimum && diff > 0 { best = item }
+        }
+    }
+    derived(mut st, best)
+}
+
+priv fn round_half_up(x: f64, places: i64) -> f64 {
+    if x == 0.0 || (x.to_bits() >> 52) & 2047 == 2047 || places > 308 { return x }
+    if places < -308 { return 0.0 }
+    let magnitude = if x < 0.0 { -x } else { x }
+    let power = if places < 0 { -places } else { places }
+    let scale = std.f64.pow(10.0, power.to_f64())
+    let scaled = if places >= 0 { magnitude * scale } else { magnitude / scale }
+    if scaled >= 1e16 || places == 0 && scaled >= 4503599627370496.0 { return x }
+    let whole = scaled.floor()
+    let next = if places >= 0 { (whole + 1.0) / scale } else { (whole + 1.0) * scale }
+    if next == magnitude { whole += 1.0 }
+    let half = whole + 0.5
+    let tie = if places >= 0 { half / scale } else { half * scale }
+    if magnitude >= tie { whole += 1.0 }
+    if power > 22 && whole == 0.0 { return 0.0 }
+    let result = if power > 22 {
+        std.num.parse_f64("${whole.to_u64()}e${-places}") ?? magnitude
+    } else if places >= 0 { whole / scale } else { whole * scale }
+    if result > 1.7976931348623157e308 { return x }
+    if x < 0.0 { -result } else { result }
+}
+
+priv fn rounded(mut st: State, fun: Builtin, args: Vec<u64>, line: u64) -> Value fails { Error } {
+    let value = st.regs[args[0]]
+    if value is .Null { fail type_error(line, "${canonical(fun)} expects a number") }
+    for id in args { step(mut st, joined_size(st, st.regs[id]) / 128, line)? }
+    let x = as_float(numeric(st, value, line)?)
+    let places = if args.len() == 2 { integer_arg(st, st.regs[args[1]], line)? } else { 0i64 }
+    .Numeric(.Float(match fun {
+        .Floor => x.floor(),
+        .Ceil => x.ceil(),
+        _ => round_half_up(x, places),
+    }))
+}

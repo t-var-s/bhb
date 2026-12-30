@@ -20,6 +20,8 @@ conventions:
     undefined-array-key: a missing array key is read without ?? or isset
     array-to-string: an array is printed or converted to a string
     type-error: catchable. An operator or function received a value it cannot use, such as non-numeric text in arithmetic
+    value-error: catchable. A built-in received an invalid value, such as an empty array for min
+    file-error: catchable. A file operation failed, including an attempt to write or delete a SQLite database
     division-by-zero: catchable. A number is divided by zero, or a modulo by zero is asked for
     file-not-found: catchable. A file function names a file that does not exist in the data directory
     path-outside-data-directory: catchable. A file or database path resolves outside the data directory, including through symbolic links or URLs
@@ -1096,6 +1098,125 @@ tests:
       <?php echo number_format(1234567.891, 2), '|', number_format(0.5);
     expect:
       output: "1,234,567.89|1"
+
+  # Type checks, integers, numbers and debugging
+  - id: helpers.type_checks
+    status: decided
+    oracle: php
+    source: |-
+      <?php foreach ([null,false,1,1.5,"\t+1.5e2\r"," 1\0","0x2a","",[],["a"]] as $x) { echo json_encode([is_array($x),is_string($x),is_int($x),is_numeric($x)]); }
+    expect:
+      output: "[false,false,false,false][false,false,false,false][false,false,true,true][false,false,false,true][false,true,false,true][false,true,false,false][false,true,false,false][false,true,false,false][true,false,false,false][true,false,false,false]"
+
+  - id: helpers.extremes
+    status: decided
+    oracle: php
+    source: |-
+      <?php var_dump(min('1', 1), max('1', 1), min(['1', 1]), max(1.0, 1, '1'), min('z', 11, '10'), max([true, null, 2]), min([3], [2]), max(['a'=>9, 'b'=>10]));
+    expect:
+      output: "int(1)\nstring(1) \"1\"\nstring(1) \"1\"\nfloat(1)\nstring(2) \"10\"\nbool(true)\narray(1) {\n  [0]=>\n  int(2)\n}\nint(10)\n"
+
+  - id: helpers.empty_extreme
+    status: decided
+    source: |-
+      <?php min([]);
+    expect:
+      error: value-error
+
+  - id: helpers.extreme_single_scalar
+    status: decided
+    source: |-
+      <?php max(1);
+    expect:
+      error: type-error
+
+  - id: helpers.rounding
+    status: decided
+    oracle: php
+    source: |-
+      <?php var_dump(round(-0.1), round(-1.005, 2), round(2.675, 2), round(' 25 ', -1), floor(-2.01), ceil(-0.01), ceil(3), round(-0.0), round(1.234e-20, 21));
+    expect:
+      output: "float(-0)\nfloat(-1.01)\nfloat(2.68)\nfloat(30)\nfloat(-3)\nfloat(-0)\nfloat(3)\nfloat(-0)\nfloat(1.2E-20)\n"
+
+  - id: helpers.round_mode_refused
+    status: decided
+    source: |-
+      <?php if (false) { round(1, 0, 1); }
+    expect:
+      error: unsupported-feature
+
+  - id: helpers.precision_loss_refused
+    status: decided
+    source: |-
+      <?php round(1, 0.1);
+    expect:
+      error: type-error
+
+  - id: helpers.null_refused
+    status: decided
+    source: |-
+      <?php ceil(null);
+    expect:
+      error: type-error
+
+  - id: helpers.dump_raw
+    status: decided
+    oracle: php
+    source: |-
+      <?php $x = ['s'=>['é<&', false],-7=>[],true,null]; var_dump($x, -0.0, 0.1+0.2, 1e-5, 1e16, 1e17);
+    expect:
+      output: "array(4) {\n  [\"s\"]=>\n  array(2) {\n    [0]=>\n    string(4) \"é<&\"\n    [1]=>\n    bool(false)\n  }\n  [-7]=>\n  array(0) {\n  }\n  [-6]=>\n  bool(true)\n  [-5]=>\n  NULL\n}\nfloat(-0)\nfloat(0.30000000000000004)\nfloat(1.0E-5)\nfloat(10000000000000000)\nfloat(1.0E+17)\n"
+
+  - id: helpers.parse_integer
+    status: decided
+    note: Integers pass through. Text accepts an optional plus or minus and ASCII digits, including leading zeros, with no whitespace.
+    oracle: php
+    source: |-
+      <?php var_dump(int_parse('0005'),int_parse('+0012'),int_parse('-000'),int_parse('-9223372036854775808'),int_parse('9223372036854775807'),int_parse(9));
+    expect:
+      output: "int(5)\nint(12)\nint(0)\nint(-9223372036854775808)\nint(9223372036854775807)\nint(9)\n"
+
+  - id: helpers.parse_overflow
+    status: decided
+    source: |-
+      <?php int_parse('9223372036854775808');
+    expect:
+      error: value-error
+
+  - id: helpers.parse_underflow
+    status: decided
+    source: |-
+      <?php int_parse('-9223372036854775809');
+    expect:
+      error: value-error
+
+  - id: helpers.parse_whitespace
+    status: decided
+    source: |-
+      <?php int_parse(' 1');
+    expect:
+      error: value-error
+
+  - id: helpers.parse_fraction
+    status: decided
+    source: |-
+      <?php int_parse('1.0');
+    expect:
+      error: value-error
+
+  - id: helpers.parse_float
+    status: decided
+    source: |-
+      <?php int_parse(1.0);
+    expect:
+      error: value-error
+
+  - id: helpers.parse_array
+    status: decided
+    source: |-
+      <?php int_parse([]);
+    expect:
+      error: type-error
 
   # Dates and times
   - id: dates.format_in_utc

@@ -1,0 +1,68 @@
+namespace bhb
+
+priv fn dump_indent(mut out: std.bytes.Bytes, depth: u64) {
+    for _ in 0..depth { out.push_str("  ") }
+}
+
+priv fn dump_float(mut out: std.bytes.Bytes, x: f64) {
+    out.push_str("float(")
+    if x.is_nan() { out.push_str("NAN") }
+    else if (x.to_bits() >> 52) & 2047 == 2047 { out.push_str(if x < 0.0 { "-INF" } else { "INF" }) }
+    else { shortest_float(mut out, x, false, true) }
+    out.push_str(")\n")
+}
+
+priv fn dump_value(mut st: State, first: Value, line: u64) fails { Error } {
+    let stack: Vec<(u64, u64)> = []
+    let value = first
+    loop {
+        let start = st.output.len()
+        room(st, 64 + 2 * stack.len() + joined_size(st, value), line)?
+        dump_indent(mut st.output, stack.len())
+        match value {
+            .Missing | .Null => st.output.push_str("NULL\n"),
+            .Boolean(v) => st.output.push_str(if v { "bool(true)\n" } else { "bool(false)\n" }),
+            .Numeric(.Integer(i)) => st.output.push_str("int($i)\n"),
+            .Numeric(.Float(x)) => dump_float(mut st.output, x),
+            .Connection(_) => st.output.push_str("BHB(PDO)\n"),
+            .Statement(_) => st.output.push_str("BHB(PDOStatement)\n"),
+            .Text { id, .. } => {
+                st.output.push_str("string(${st.strings[id].len()}) \"")
+                st.output.push_bytes(st.strings[id])
+                st.output.push_str("\"\n")
+            },
+            .Array(id) => {
+                check_depth(stack.len() + 1, line)?
+                st.output.push_str("array(${st.arrays[id].count}) {\n")
+                stack.push((id, 0))
+            },
+        }
+        step(mut st, 1 + (st.output.len() - start) / 128, line)?
+        loop {
+            if stack.is_empty() { return }
+            let top = stack.len() - 1
+            let (id, index) = stack[top]
+            if index == st.arrays[id].values.len() {
+                room(st, 2 * top + 2, line)?
+                stack.truncate(top)
+                dump_indent(mut st.output, top)
+                st.output.push_str("}\n")
+                continue
+            }
+            stack[top] = (id, index + 1)
+            value = st.arrays[id].values[index]
+            if value is .Missing { continue }
+            let key = key_at(st.arrays[id], index)
+            let size = joined_size(st, key) + 2 * stack.len() + 8
+            room(st, size, line)?
+            step(mut st, size / 128, line)?
+            dump_indent(mut st.output, stack.len())
+            st.output.push_byte('[')
+            if key is .Text { .. } { st.output.push_byte('"') }
+            append_text(mut st.output, st.strings, key, line)?
+            if key is .Text { .. } { st.output.push_byte('"') }
+            st.output.push_str("]=>\n")
+            break
+        }
+    }
+}

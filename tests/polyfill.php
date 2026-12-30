@@ -27,3 +27,15 @@ function json_parse(string $s): array|string|int|float|bool|null { return json_d
 function file_delete(string $path): void { if (!unlink($path)) { throw new RuntimeException("cannot delete $path"); } }
 
 function request_body(): string { return file_get_contents('php://input'); }
+
+function int_parse(mixed $text): int {
+    if (is_int($text)) { return $text; }
+    if (is_array($text)) { throw new TypeError("int_parse cannot parse an array"); }
+    if (is_string($text) && preg_match('/^[+-]?[0-9]+$/D', $text)) {
+        $digits = ltrim($text, '+-0');
+        if ($digits === '') { return 0; }
+        $canonical = ($text[0] === '-' ? '-' : '') . $digits;
+        if ((string) (int) $canonical === $canonical) { return (int) $canonical; }
+    }
+    throw new ValueError("int_parse expects a signed 64-bit decimal integer");
+}

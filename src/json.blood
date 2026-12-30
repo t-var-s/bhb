@@ -50,6 +50,10 @@ priv fn json_float(mut out: std.bytes.Bytes, x: f64, preserve: bool, line: u64) 
     if (x.to_bits() >> 52) & 2047 == 2047 {
         fail Error { line, category: "json-syntax", message: "cannot encode INF or NAN" }
     }
+    shortest_float(mut out, x, preserve, false)
+}
+
+priv fn shortest_float(mut out: std.bytes.Bytes, x: f64, preserve: bool, upper: bool) {
     let text = ""
     if preserve { text.push_f64_shortest(x) } else { text.push_f64_shortest_compact(x) }
     if (try text.find("e")) is .Ok(i) {
@@ -63,7 +67,8 @@ priv fn json_float(mut out: std.bytes.Bytes, x: f64, preserve: bool, line: u64) 
         } else {
             out.push_str(text[..i])
             if !text.contains(".") { out.push_str(".0") }
-            out.push_str(if e < 0 { "e" } else { "e+" })
+            out.push_byte(if upper { 'E' } else { 'e' })
+            if e >= 0 { out.push_byte('+') }
             out.push_i64(e)
         }
     } else { out.push_str(text) }

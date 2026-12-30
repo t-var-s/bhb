@@ -2,6 +2,7 @@ namespace bhb
 
 @derive(Copy)
 priv enum Builtin {
+    IsArray, IsString, IsInt, IsNumeric, IntParse, Minimum, Maximum, Round, Floor, Ceil, Dump,
     Count, Escape, Format, Json, Isset, Empty, Unset,
     Length, Slice, Contains, Starts, Ends, Lower, Upper, Trim, TrimStart, TrimEnd,
     Replace, PhpReplace, Split, Explode, Url,
@@ -11,6 +12,11 @@ priv enum Builtin {
 
 priv fn builtin(name: str) -> Option<Builtin> {
     match name {
+        "is_array" => .Some(.IsArray), "is_string" => .Some(.IsString),
+        "is_int" => .Some(.IsInt), "is_numeric" => .Some(.IsNumeric),
+        "int_parse" => .Some(.IntParse), "var_dump" => .Some(.Dump),
+        "min" => .Some(.Minimum), "max" => .Some(.Maximum),
+        "round" => .Some(.Round), "floor" => .Some(.Floor), "ceil" => .Some(.Ceil),
         "header" => .Some(.Header), "http_response_code" => .Some(.Status), "request_body" => .Some(.Body),
         "str_length" | "strlen" => .Some(.Length),
         "str_slice" | "substr" => .Some(.Slice),
@@ -56,6 +62,9 @@ priv fn builtin(name: str) -> Option<Builtin> {
 
 priv fn canonical(fun: Builtin) -> str {
     match fun {
+        .IsArray => "is_array", .IsString => "is_string", .IsInt => "is_int", .IsNumeric => "is_numeric",
+        .IntParse => "int_parse", .Dump => "var_dump", .Minimum => "min", .Maximum => "max",
+        .Round => "round", .Floor => "floor", .Ceil => "ceil",
         .Header => "header", .Status => "http_response_code", .Body => "request_body",
         .Length => "str_length", .Slice => "str_slice", .Contains => "str_contains",
         .Starts => "str_starts_with", .Ends => "str_ends_with", .Lower => "str_lower",
@@ -85,10 +94,10 @@ priv fn min_args(fun: Builtin) -> u64 {
 priv fn max_args(fun: Builtin) -> u64 {
     match fun {
         .Status => 1,
-        .Trim | .TrimStart | .TrimEnd | .Json | .Header => 2,
+        .Trim | .TrimStart | .TrimEnd | .Json | .Header | .Round => 2,
         .Slice | .Column | .Range | .Keys => 3,
         .Format | .Subarray => 4,
-        .Isset | .Unset | .Merge => NONE,
+        .Isset | .Unset | .Merge | .Minimum | .Maximum | .Dump => NONE,
         _ => min_args(fun),
     }
 }
@@ -124,6 +133,17 @@ priv fn call(mut st: State, function: Builtin, args: Vec<u64>, line: u64) -> Val
     let first = if args.is_empty() { Value.Missing } else { st.regs[args[0]] }
     let out = std.bytes.Bytes.new()
     match function {
+        .IsArray => return .Boolean(first is .Array(_)),
+        .IsString => return .Boolean(first is .Text { .. }),
+        .IsInt => return .Boolean(first is .Numeric(.Integer(_))),
+        .IsNumeric => return .Boolean(is_numeric(mut st, first, line)?),
+        .IntParse => return parse_integer(mut st, first, line)?,
+        .Minimum | .Maximum => return extreme(mut st, function, args, line)?,
+        .Round | .Floor | .Ceil => return rounded(mut st, function, args, line)?,
+        .Dump => {
+            for id in args { dump_value(mut st, st.regs[id], line)? }
+            return .Null
+        },
         .Body => return st.body,
         .Header | .Status => return response_call(mut st, function, args, line)?,
         .Count => {

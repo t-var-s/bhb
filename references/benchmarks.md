@@ -1,6 +1,6 @@
 # BHB benchmarks
 
-Every performance measurement of BHB against PHP and other languages, with the conditions under which it was taken. The specification sets the goals: faster than PHP at cold start and at escaped template rendering, and stronger isolation and lower idle memory, not speed, against PHP setups that keep their processes alive. The programs live in bench/. Plans for further measurements are in plans/exploration.md.
+Every performance measurement of BHB against PHP and other languages, with the conditions under which it was taken. The specification sets one speed goal: staying faster than PHP at cold start. The other benchmarks show where BHB stands and catch slowdowns. The programs live in bench/. Plans for further measurements are in plans/exploration.md.
 
 ## Main findings
 
@@ -47,7 +47,7 @@ As of 2026-12-30, with Blood 0.0.26:
   - opcache off: 0.519 to 0.539 ms per render
   - opcache on, JIT off: 0.501 to 0.520 ms per render
   - opcache on, JIT tracing: 0.479 to 0.488 ms per render
-- Proposed targets: first within 2x of PHP with opcache and the JIT off (1 ms per render), then faster than it.
+- Proposed targets: first within 2x of PHP with opcache and the JIT off (1 ms per render), then faster than it. On 2026-12-30 the owner dropped faster rendering from the specification's goals, after the Linux results below. The benchmark stays as a check against slowdowns.
 - Linux, measured 2026-12-30 with PHP 8.5.4, three interleaved runs of 300 renders each, identical 109,340-byte output: BHB 1.0217, 1.0186 and 1.0140 ms; PHP with OPcache and JIT off 1.031, 1.431 and 1.038 ms (the 1.431 run was an outlier); PHP with tracing JIT 0.958, 0.949 and 0.952 ms.
 - Why BHB can win: PHP calls htmlspecialchars as a function and allocates a new string for every value. BHB escapes inside the output node, writing straight into the response buffer. It is a hard target: PHP renders this table in about half a millisecond, and the rest of the evaluator has to stay close to Zend for the escaping advantage to show.
 

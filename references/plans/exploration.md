@@ -60,7 +60,7 @@ Both change how the evaluator enters and leaves code, so the design of one const
 
 ## 2. File functions, time and date
 
-The owner decided on 2026-12-30 that limited file access is BHB's main idea, so the design of this part matters beyond the first version.
+On 2026-12-30 the owner described safe limited access as something that can make BHB attractive, so the design of this part matters beyond the first version.
 
 - file_get_contents, file_put_contents, file_exists and file_delete, confined to the data directory. The path checks already exist for databases and includes.
 - Suggested: one check decides every file and database access, from a list of allowed folders that each permit reading or reading and writing. The first version has a single entry, the data directory. Command-line scripts could later be given more folders without changing how the functions work.
@@ -164,7 +164,7 @@ On 2026-12-30 the owner agreed to add the basic helpers to the first version, be
 
 ## 6. Likely direction: command-line scripts
 
-On 2026-12-30 the owner leaned towards command-line scripts as the future after parts 1 to 5, with limited file access as the main idea. CRUD stays supported and is still measured on Linux, even if it does not beat PHP. The owner expects Linux to show PHP roughly on par with BHB for CRUD, which would leave cold start as BHB's clearest advantage. That points to BHB as a PHP-like language for command-line scripts.
+On 2026-12-30 the owner leaned towards command-line scripts as the future after parts 1 to 5, with safe limited access as what could make them attractive. CRUD stays supported and is still measured on Linux, even if it does not beat PHP. The owner expects Linux to show PHP roughly on par with BHB for CRUD, which would leave cold start as BHB's clearest advantage. That points to BHB as a PHP-like language for command-line scripts.
 
 The Linux run on 2026-12-30 did not show PHP on par for CRUD. PHP is still clearly ahead, by about the same margins as on the Mac. It confirmed the conclusion, though: BHB still starts about 20 times as fast as PHP, so cold start stays its clearest advantage.
 
@@ -185,6 +185,7 @@ BHB starts in about 1 ms, faster than every other language measured except sh on
 
 - Keep to the plan. Functions, exceptions, files, dates and the basic helpers are needed for both web pages and scripts.
 - After part 2, write three real scripts, for example a CSV import into SQLite, a log summary and a JSON report, in BHB, PHP and Python. Compare them and note what BHB lacked.
+- The owner is unsure whether BHB could suit a static site builder. A small one, turning a folder of pages into a folder of HTML, is a candidate for those scripts. It would use every strength BHB has, escaped templates, includes and granted folders, and it would also show where speed once running and missing text tools hold it back.
 - Cold start on Linux, measured 2026-12-30: BHB 0.9 ms, PHP 19 ms. PHP does not start in a few milliseconds there, so the fast start remains an argument beside limited access.
 - SQLite in a single program stays part of the case for scripts. A script that imports or updates data pays BHB's per-write cost, which is why part 3 still matters.
 - Perl and sh already start about as fast as BHB. The case rests on PHP's syntax, SQLite in a single program and limited access, with the fast start as support.

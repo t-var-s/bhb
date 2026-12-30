@@ -7,7 +7,7 @@ Every performance measurement of BHB against PHP and other languages, with the c
 As of 2026-12-30, with Blood 0.0.26:
 
 - Cold start: BHB starts in about 1 ms, PHP in about 40 ms on the Mac and 19 ms on the Linux machine. BHB is 20 to 30 times as fast to start, in the same range as sh and Perl.
-- Escaped template rendering: BHB renders the 1,000-row table in about 0.45 ms, slightly ahead of PHP with OPcache, with or without the JIT.
+- Escaped template rendering: on the Mac, BHB renders the 1,000-row table in about 0.45 ms, 8 to 15% ahead of PHP with OPcache, with or without the JIT. On Linux it is level with PHP without the JIT and about 7% behind the tracing JIT.
 - Bloodbook against php -S: PHP is faster on every dynamic page on both machines. One request at a time it is about 5 times as fast on most pages, twice as fast on search and up to 14 times on the form. With eight workers at concurrency 8 it is 3 to 6 times as fast, and 1.5 times on search. BHB starts a fresh process for every request, which PHP does not. BHB uses less memory than PHP with eight workers.
 - Writes: BHB is much slower than PHP. On macOS much of the gap comes from flush settings. On Linux PHP still writes about 16 times as fast, and BHB's concurrent writes get slower beyond two at a time, for reasons not yet known.
 - php-cgi: BHB starts more than 20 times as fast as php-cgi, but php-cgi is rarely used to run PHP today.
@@ -48,6 +48,7 @@ As of 2026-12-30, with Blood 0.0.26:
   - opcache on, JIT off: 0.501 to 0.520 ms per render
   - opcache on, JIT tracing: 0.479 to 0.488 ms per render
 - Proposed targets: first within 2x of PHP with opcache and the JIT off (1 ms per render), then faster than it.
+- Linux, measured 2026-12-30 with PHP 8.5.4, three interleaved runs of 300 renders each, identical 109,340-byte output: BHB 1.0217, 1.0186 and 1.0140 ms; PHP with OPcache and JIT off 1.031, 1.431 and 1.038 ms (the 1.431 run was an outlier); PHP with tracing JIT 0.958, 0.949 and 0.952 ms.
 - Why BHB can win: PHP calls htmlspecialchars as a function and allocates a new string for every value. BHB escapes inside the output node, writing straight into the response buffer. It is a hard target: PHP renders this table in about half a millisecond, and the rest of the evaluator has to stay close to Zend for the escaping advantage to show.
 
 ## Milestone 1 measurements

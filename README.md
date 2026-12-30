@@ -59,7 +59,7 @@ Blood is very young and changes constantly, so BHB keeps a small first-version s
 ## Performance
 
 - BHB starts in about 1 ms, 20 to 30 times as fast as PHP.
-- It renders a template with every value escaped slightly faster than PHP with OPcache.
+- It renders a template with every value escaped about as fast as PHP with OPcache: slightly faster on a Mac, slightly slower than PHP's JIT on Linux.
 - PHP's built-in server is faster on every Bloodbook page, about 5 times on most of them, largely because BHB starts a fresh process for every request. Database writes are far slower in BHB, and Blood's SQLite is still changing quickly.
 
 The conditions, every result and the losses are in [references/benchmarks.md](references/benchmarks.md).

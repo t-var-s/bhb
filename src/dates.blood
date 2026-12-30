@@ -1,0 +1,91 @@
+namespace bhb
+
+priv fn check_date_format(format: [u8], line: u64) fails { Error } {
+    let escaped = false
+    for c in format {
+        if escaped { escaped = false; continue }
+        match c {
+            '\\' => escaped = true,
+            'd' | 'D' | 'j' | 'l' | 'N' | 'm' | 'M' | 'n' | 'F' | 'Y' | 'y' |
+            'H' | 'G' | 'h' | 'g' | 'A' | 'a' | 'i' | 's' | 'U' => (),
+            _ if c >= 'A' && c <= 'Z' || c >= 'a' && c <= 'z' => {
+                let letter = ""
+                letter.push_byte(c)
+                fail unsupported(line, "date format letter $letter", false)
+            },
+            _ => (),
+        }
+    }
+}
+
+priv fn two_digits(mut out: std.bytes.Bytes, value: i64) {
+    if value >= 0 && value < 10 { out.push_byte('0') }
+    out.push_i64(value)
+}
+
+priv fn full_year(mut out: std.bytes.Bytes, year: i64) {
+    if year < 0 { out.push_byte('-') }
+    let y = if year < 0 { -year } else { year }
+    if y < 1000 { out.push_byte('0') }
+    if y < 100 { out.push_byte('0') }
+    two_digits(mut out, y)
+}
+
+priv fn format_date(format: [u8], timestamp: i64, used: u64, line: u64) -> std.bytes.Bytes fails { Error } {
+    let days = timestamp / 86400
+    let seconds = timestamp % 86400
+    if seconds < 0 {
+        days -= 1
+        seconds += 86400
+    }
+    let date = std.time.civil_from_days(days % 146097)
+    let year = date.year.to_i64() + (days / 146097) * 400
+    let weekday = std.time.weekday(date)
+    let hour = seconds / 3600
+    let twelve = (hour + 11) % 12 + 1
+    let out = std.bytes.Bytes.new()
+    let escaped = false
+    for c in format {
+        check_memory(used + out.len() + 20, line)?
+        if escaped {
+            out.push_byte(c)
+            escaped = false
+            continue
+        }
+        match c {
+            '\\' => escaped = true,
+            'd' => two_digits(mut out, date.day.to_i64()),
+            'D' => out.push_str(std.time.weekday_short(weekday)),
+            'j' => out.push_i64(date.day.to_i64()),
+            'l' => out.push_str(std.time.weekday_long(weekday)),
+            'N' => out.push_i64(((days + 3) % 7 + 7) % 7 + 1),
+            'm' => two_digits(mut out, date.month.to_i64()),
+            'M' => out.push_str(std.time.month_short(date.month)),
+            'n' => out.push_i64(date.month.to_i64()),
+            'F' => out.push_str(std.time.month_long(date.month)),
+            'Y' => full_year(mut out, year),
+            'y' => two_digits(mut out, year % 100),
+            'H' => two_digits(mut out, hour),
+            'G' => out.push_i64(hour),
+            'h' => two_digits(mut out, twelve),
+            'g' => out.push_i64(twelve),
+            'A' => out.push_str(if hour < 12 { "AM" } else { "PM" }),
+            'a' => out.push_str(if hour < 12 { "am" } else { "pm" }),
+            'i' => two_digits(mut out, seconds / 60 % 60),
+            's' => two_digits(mut out, seconds % 60),
+            'U' => out.push_i64(timestamp),
+            _ => out.push_byte(c),
+        }
+    }
+    if escaped { out.push_byte(0) }
+    move out
+}
+
+priv fn date_call(mut st: State, args: Vec<u64>, line: u64) -> Value needs { std.sys.Clock } fails { Error } {
+    let format = string_arg(mut st, st.regs[args[0]], line)?
+    check_date_format(st.strings[format], line)?
+    let timestamp = if args.len() == 1 || st.regs[args[1]] is .Null { unix_time() }
+        else { integer_arg(st, st.regs[args[1]], line)? }
+    let out = format_date(st.strings[format], timestamp, st.used + st.output.len(), line)?
+    string_value(mut st, move out, false, line)?
+}

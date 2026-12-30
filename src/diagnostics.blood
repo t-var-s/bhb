@@ -2,9 +2,7 @@ namespace bhb
 
 priv fn planned_function(name: str) -> bool {
     match name {
-        "file_get_contents" | "file_put_contents" | "file_exists" | "file_delete" | "unlink" |
-        "time" | "date" | "is_array" | "is_string" | "is_int" | "is_numeric" | "min" | "max" |
-        "round" | "floor" | "ceil" | "var_dump" | "int_parse" => true,
+        "file_get_contents" | "file_put_contents" | "file_exists" | "file_delete" | "unlink" => true,
         _ => false,
     }
 }

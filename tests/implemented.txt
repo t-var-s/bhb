@@ -200,3 +200,14 @@ helpers.parse_whitespace
 helpers.parse_fraction
 helpers.parse_float
 helpers.parse_array
+dates.format_in_utc
+dates.unsupported_format_letter_refused
+dates.time_is_current
+dates.fields_at_leap_noon
+dates.pre_epoch_and_far_years
+dates.default_and_null_use_clock
+dates.trailing_escape
+dates.unreachable_invalid_literal
+dates.invalid_dynamic_format
+dates.unused_dynamic_format
+dates.fractional_timestamp_refused

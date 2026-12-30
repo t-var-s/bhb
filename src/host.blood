@@ -81,3 +81,8 @@ priv fn absolute_path(path: str) -> str needs { std.sys.FsSys } fails { std.sys.
     let cwd = std.sys.cwd()?
     std.path.join(cwd, path)
 }
+
+priv fn unix_time() -> i64 needs { std.sys.Clock } {
+    let ns = std.sys.Clock.wall().ns
+    ns / 1_000_000_000 - (if ns % 1_000_000_000 < 0 { 1 } else { 0 })
+}

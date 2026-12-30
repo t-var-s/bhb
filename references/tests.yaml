@@ -1242,6 +1242,67 @@ tests:
     expect:
       output_matches: the Unix time of the request, within 60 seconds
 
+  - id: dates.fields_at_leap_noon
+    status: decided
+    oracle: php
+    source: |-
+      <?php echo date('d D j l N m M n F Y y H G h g A a i s U \Z', 951825600);
+    expect:
+      output: "29 Tue 29 Tuesday 2 02 Feb 2 February 2000 00 12 12 12 12 PM pm 00 00 951825600 Z"
+
+  - id: dates.pre_epoch_and_far_years
+    status: decided
+    oracle: php
+    source: |-
+      <?php foreach ([PHP_INT_MIN, -62167219201, -62167219200, -2203891200, -1, 253402300800, PHP_INT_MAX] as $t) { echo date('Y y-m-d D N h:i:s a|', $t); }
+    expect:
+      output: "-292277022657 -57-01-27 Sun 7 08:29:52 am|-0001 -1-12-31 Fri 5 11:59:59 pm|0000 00-01-01 Sat 6 12:00:00 am|1900 00-03-01 Thu 4 12:00:00 am|1969 69-12-31 Wed 3 11:59:59 pm|10000 00-01-01 Sat 6 12:00:00 am|292277026596 96-12-04 Sun 7 03:30:07 pm|"
+
+  - id: dates.default_and_null_use_clock
+    status: decided
+    oracle: php
+    source: |-
+      <?php $start = time(); $a = date('U'); $b = date('U', null); echo is_int($start) && $a >= $start && $b >= $a && $b <= time();
+    expect:
+      output: "1"
+
+  - id: dates.trailing_escape
+    status: decided
+    oracle: php
+    source: |-
+      <?php echo url_encode(date('Y\\', 0));
+    expect:
+      output: "1970%00"
+
+  - id: dates.unreachable_invalid_literal
+    status: decided
+    source: |-
+      <?php if(false){ date('Q'); }
+    expect:
+      error: unsupported-feature
+
+  - id: dates.invalid_dynamic_format
+    status: decided
+    source: |-
+      <?php $fmt='Y'.'T'; date($fmt);
+    expect:
+      error: unsupported-feature
+
+  - id: dates.unused_dynamic_format
+    status: decided
+    oracle: php
+    source: |-
+      <?php $fmt='e'; if(false){date($fmt);} echo 1;
+    expect:
+      output: "1"
+
+  - id: dates.fractional_timestamp_refused
+    status: decided
+    source: |-
+      <?php date('U', 0.5);
+    expect:
+      error: type-error
+
   # JSON
   - id: json.list_versus_object
     status: proposed

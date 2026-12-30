@@ -11,7 +11,7 @@ priv struct Function {
 }
 
 priv fn reserved_function(word: str) -> bool {
-    builtin(word).is_some() || planned_function(word) || keyword_error(1, word, word).is_some() ||
+    builtin(word).is_some() || keyword_error(1, word, word).is_some() ||
         word == "sort" || word == "ksort" || word == "nl2br" || word == "urlencode"
 }
 

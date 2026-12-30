@@ -1,0 +1,79 @@
+namespace bhb
+
+priv struct Folder { path: str, writable: bool, prefix: str = "" }
+
+priv fn allowed_folders(data: str) -> [Folder; 1] {
+    [Folder { path: data.clone(), writable: true }]
+}
+
+@derive(Copy)
+priv enum Access { Read, Write, Database }
+
+priv fn file_error(line: u64, move message: str) -> Error {
+    Error { line, category: "file-error", message }
+}
+
+priv fn missing_file(name: str, line: u64) -> Error {
+    Error { line, category: "file-not-found", message: "no such file or folder: ${display_path(name)}" }
+}
+
+priv fn display_path(name: str) -> str {
+    name.replace("\x00", "\\0").replace("\n", "\\n").replace("\r", "\\r")
+}
+
+priv fn blocked_path(folders: [Folder], name: str, line: u64) -> Error {
+    let message = "refused '${display_path(name)}', use a relative path without links in the allowed folders:"
+    for i in 0..folders.len() {
+        message.push(" ${display_path(folders[i].path)}")
+        message.push(if folders[i].writable { " (read/write)" } else { " (read only)" })
+    }
+    Error { line, category: "path-outside-data-directory", message }
+}
+
+priv fn path_text(folders: [Folder], bytes: std.bytes.Bytes, limit: u64, line: u64) -> str fails { Error } {
+    if bytes.len() <= limit && (try bytes.to_str()) is .Ok(name) { return name }
+    let prefix = std.text.from_utf8_lossy(bytes.view_range(0, std.num.min(bytes.len(), limit)))
+    fail blocked_path(folders, prefix, line)
+}
+
+priv fn open_parent(folders: [Folder], name: str, access: Access, line: u64) -> std.os.DirFd
+    needs { std.os.Libc } fails { Error } {
+    if name.is_empty() || name.len() > 4096 || name.contains(":") || name.contains("\x00") ||
+        access is .Database && name.contains("?") {
+        fail blocked_path(folders, name, line)
+    }
+    let parts = name.split("/")
+    for part in parts {
+        if part.is_empty() || part == ".." || part == "." { fail blocked_path(folders, name, line) }
+    }
+    let index = NONE
+    for i in 0..folders.len() {
+        if name.starts_with(folders[i].prefix) && (index == NONE || folders[i].prefix.len() > folders[index].prefix.len()) {
+            index = i
+        }
+    }
+    if index == NONE || !(access is .Read) && !folders[index].writable { fail blocked_path(folders, name, line) }
+    let folder = folders[index]
+    let dir = std.os.DirFd.open_dir_nofollow(folder.path) catch {
+        std.os.Errno { code } if code == std.os.ENOENT => {
+            let advice = "cannot open data directory, create it or use --data DIR"
+            if access is .Database { fail sql_error(line, advice) }
+            fail file_error(line, advice)
+        },
+        std.os.Errno { .. } => fail blocked_path(folders, name, line),
+    }
+    errdefer std.os.DirFd.close_quiet(move dir)
+    if parts.is_empty() { fail blocked_path(folders, name, line) }
+    let offset: u64 = 0
+    for i in 0..(parts.len() - 1) {
+        offset += parts[i].len() + 1
+        if offset <= folder.prefix.len() { continue }
+        let next = dir.open_dir_at_nofollow(parts[i]) catch {
+            std.os.Errno { code } if code == std.os.ENOENT && !(access is .Database) => fail missing_file(name, line),
+            std.os.Errno { .. } => fail blocked_path(folders, name, line),
+        }
+        std.os.DirFd.close_quiet(move dir)
+        dir = move next
+    }
+    move dir
+}

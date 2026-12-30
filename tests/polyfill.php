@@ -24,7 +24,7 @@ function array_sorted_by_key(array $a): array { ksort($a); return $a; }
 
 function json_parse(string $s): array|string|int|float|bool|null { return json_decode($s, true, 512, JSON_THROW_ON_ERROR); }
 
-function file_delete(string $path): void { if (!unlink($path)) { throw new RuntimeException("cannot delete $path"); } }
+function file_delete(string $path): bool { return unlink($path) ?: throw new RuntimeException("cannot delete $path"); }
 
 function request_body(): string { return file_get_contents('php://input'); }
 

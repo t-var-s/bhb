@@ -1,0 +1,22 @@
+namespace bhb
+
+test "read only folders cannot be used for writes or databases" {
+    provide { std.os.Libc } {
+        let folders: [Folder; 2] = [
+            Folder { path: ".", writable: true },
+            Folder { path: "src", prefix: "source/", writable: false },
+        ]
+        let dir = open_parent(folders, "source/main.blood", .Read, 1)?
+        defer std.os.DirFd.close_quiet(move dir)
+        let meta = std.sys.stat_meta(dir.fstatat("main.blood", std.os.AT_SYMLINK_NOFOLLOW)?)
+        assert meta.kind is .File
+        for access in [Access.Write, Access.Database] {
+            let refused = try {
+                let other = open_parent(folders, "source/main.blood", access, 1)?
+                std.os.DirFd.close_quiet(move other)
+                false
+            } catch { e => e.category == "path-outside-data-directory" && e.message.contains("source/main.blood") && e.message.contains("src (read only)") }
+            assert refused
+        }
+    }
+}

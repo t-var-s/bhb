@@ -58,6 +58,7 @@ priv fn constant(s: Scanner, line: u64, name: str, word: str, grouped: bool) -> 
     match name {
         "PHP_INT_MAX" => .Numeric(.Integer(std.i64.MAX)),
         "PHP_INT_MIN" => .Numeric(.Integer(std.i64.MIN)),
+        "FILE_APPEND" => .Numeric(.Integer(8)),
         "JSON_PRETTY_PRINT" => .Numeric(.Integer(128)),
         "JSON_UNESCAPED_SLASHES" => .Numeric(.Integer(64)),
         "JSON_UNESCAPED_UNICODE" => .Numeric(.Integer(256)),

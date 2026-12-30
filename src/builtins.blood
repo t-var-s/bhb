@@ -2,6 +2,7 @@ namespace bhb
 
 @derive(Copy)
 priv enum Builtin {
+    ReadFile, WriteFile, FileExists, DeleteFile,
     Time, Date,
     IsArray, IsString, IsInt, IsNumeric, IntParse, Minimum, Maximum, Round, Floor, Ceil, Dump,
     Count, Escape, Format, Json, Isset, Empty, Unset,
@@ -13,6 +14,8 @@ priv enum Builtin {
 
 priv fn builtin(name: str) -> Option<Builtin> {
     match name {
+        "file_get_contents" => .Some(.ReadFile), "file_put_contents" => .Some(.WriteFile),
+        "file_exists" => .Some(.FileExists), "file_delete" | "unlink" => .Some(.DeleteFile),
         "time" => .Some(.Time), "date" => .Some(.Date),
         "is_array" => .Some(.IsArray), "is_string" => .Some(.IsString),
         "is_int" => .Some(.IsInt), "is_numeric" => .Some(.IsNumeric),
@@ -64,6 +67,8 @@ priv fn builtin(name: str) -> Option<Builtin> {
 
 priv fn canonical(fun: Builtin) -> str {
     match fun {
+        .ReadFile => "file_get_contents", .WriteFile => "file_put_contents",
+        .FileExists => "file_exists", .DeleteFile => "file_delete",
         .Time => "time", .Date => "date",
         .IsArray => "is_array", .IsString => "is_string", .IsInt => "is_int", .IsNumeric => "is_numeric",
         .IntParse => "int_parse", .Dump => "var_dump", .Minimum => "min", .Maximum => "max",
@@ -89,7 +94,7 @@ priv fn min_args(fun: Builtin) -> u64 {
         .Status | .Body | .Merge | .Time => 0,
         .Replace | .PhpReplace => 3,
         .Slice | .Contains | .Starts | .Ends | .Split | .Explode | .Subarray | .Column | .Range |
-        .HasValue | .InArray | .HasKey | .KeyExists | .Join | .Implode | .Decode => 2,
+        .HasValue | .InArray | .HasKey | .KeyExists | .Join | .Implode | .Decode | .WriteFile => 2,
         _ => 1,
     }
 }
@@ -98,7 +103,7 @@ priv fn max_args(fun: Builtin) -> u64 {
     match fun {
         .Status => 1,
         .Trim | .TrimStart | .TrimEnd | .Json | .Header | .Round | .Date => 2,
-        .Slice | .Column | .Range | .Keys => 3,
+        .Slice | .Column | .Range | .Keys | .WriteFile => 3,
         .Format | .Subarray => 4,
         .Isset | .Unset | .Merge | .Minimum | .Maximum | .Dump => NONE,
         _ => min_args(fun),
@@ -111,6 +116,9 @@ priv fn finish_call(mut tree: Program, function: Builtin, move frame: Frame, lin
         fail unsupported(line, "json_decode without literal true, use json_parse instead", false)
     }
     if ids.len() < min_args(function) { fail type_error(line, "missing argument to ${canonical(function)}") }
+    if function is .WriteFile && ids.len() == 3 && tree.nodes[ids[2]].op is .Literal(.Numeric(.Integer(flags))) {
+        let _ = append_flag(flags, line)?
+    }
     if function is .Date && tree.nodes[ids[0]].op is .Literal(.Text { id, .. }) {
         check_date_format(tree.literals[id], line)?
     }
@@ -134,11 +142,13 @@ priv fn finish_call(mut tree: Program, function: Builtin, move frame: Frame, lin
     id
 }
 
-priv fn call(mut st: State, function: Builtin, args: Vec<u64>, line: u64) -> Value needs { std.sys.Clock } fails { Error } {
+priv fn call(mut st: State, function: Builtin, args: Vec<u64>, line: u64, root: str) -> Value
+    needs { std.sys.Clock, std.os.Libc } fails { Error } {
     if function is .Merge { return merge_arrays(mut st, args, line)? }
     let first = if args.is_empty() { Value.Missing } else { st.regs[args[0]] }
     let out = std.bytes.Bytes.new()
     match function {
+        .ReadFile | .WriteFile | .FileExists | .DeleteFile => return file_call(mut st, allowed_folders(root), function, args, line)?,
         .Time => return .Numeric(.Integer(unix_time())),
         .Date => return date_call(mut st, args, line)?,
         .IsArray => return .Boolean(first is .Array(_)),

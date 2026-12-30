@@ -1505,6 +1505,198 @@ tests:
     expect:
       error: path-outside-data-directory
 
+  - id: files.binary_and_scalars
+    status: decided
+    oracle: php
+    source: |-
+      <?php echo file_put_contents("a", "é\0\xff"), "|", url_encode(file_get_contents("a")), "|"; foreach ([true,false,123,-0.5,null] as $v) { echo file_put_contents("a", $v), ":", file_get_contents("a"), "|"; } echo file_delete("a");
+    expect:
+      output: "4|%C3%A9%00%FF|1:1|0:|3:123|4:-0.5|0:|1"
+
+  - id: files.nested_paths
+    status: decided
+    oracle: php
+    files:
+      data/dir/in: "abc"
+    source: |-
+      <?php echo file_exists('dir'), file_get_contents('dir/in'), file_put_contents('dir/in', 'z'), file_put_contents('dir/out', 12, FILE_APPEND), file_exists('missing/name') ? 'bad' : 'ok';
+    expect:
+      output: "1abc12ok"
+      files_after:
+        data/dir/in: "z"
+        data/dir/out: "12"
+
+  - id: files.array_data_refused
+    status: decided
+    source: |-
+      <?php file_put_contents('ran.txt', ['a']);
+    expect:
+      error: type-error
+      after: data/ran.txt does not exist
+
+  - id: files.other_flags_refused
+    status: decided
+    source: |-
+      <?php file_put_contents('ran.txt', 'x'); if (false) { file_put_contents('tmp', 'test', 2); }
+    expect:
+      error: unsupported-feature
+      after: data/ran.txt does not exist
+
+  - id: files.dynamic_flags_refused
+    status: decided
+    source: |-
+      <?php $flags = FILE_APPEND | 2; file_put_contents('ran.txt', 'x', $flags);
+    expect:
+      error: unsupported-feature
+      after: data/ran.txt does not exist
+
+  - id: files.missing_parent
+    status: decided
+    source: |-
+      <?php file_put_contents('missing/name', 1);
+    expect:
+      error: file-not-found
+
+  - id: files.delete_missing
+    status: decided
+    source: |-
+      <?php file_delete('missing');
+    expect:
+      error: file-not-found
+
+  - id: files.exists_dot_refused
+    status: decided
+    source: |-
+      <?php file_exists('missing/./name');
+    expect:
+      error: path-outside-data-directory
+
+  - id: files.exists_nul_refused
+    status: decided
+    source: |-
+      <?php file_exists("a\0b");
+    expect:
+      error: path-outside-data-directory
+
+  - id: files.exists_symlink_refused
+    status: decided
+    setup: data/link is a symbolic link to a file outside the application directory
+    source: |-
+      <?php file_exists('link');
+    expect:
+      error: path-outside-data-directory
+
+  - id: files.delete_symlink_refused
+    status: decided
+    setup: data/link is a symbolic link to a file outside the application directory
+    source: |-
+      <?php unlink('link');
+    expect:
+      error: path-outside-data-directory
+      outside_file_unchanged: true
+
+  - id: files.contents_are_not_source
+    status: decided
+    source: |-
+      <?php file_put_contents('query', 'SELECT 1'); $db = new PDO('sqlite:app.db'); $db->prepare(file_get_contents('query'));
+    expect:
+      error: sql-not-from-source
+
+  - id: files.sqlite_header_blocks_replace
+    status: decided
+    files:
+      data/plain: "SQLite format 3\0old"
+    source: |-
+      <?php file_put_contents('plain', 'new');
+    expect:
+      error: file-error
+      files_after:
+        data/plain: "SQLite format 3\0old"
+
+  - id: files.sqlite_header_blocks_delete
+    status: decided
+    files:
+      data/plain: "SQLite format 3\0"
+    source: |-
+      <?php file_delete('plain');
+    expect:
+      error: file-error
+      files_after:
+        data/plain: "SQLite format 3\0"
+
+  - id: files.sqlite_empty_connection
+    status: decided
+    files:
+      data/empty: ""
+    source: |-
+      <?php $db = new PDO('sqlite:empty'); file_put_contents('empty', 'x', FILE_APPEND);
+    expect:
+      error: file-error
+      files_after:
+        data/empty: ""
+
+  - id: files.sqlite_companion_creation
+    status: decided
+    files:
+      data/app: "SQLite format 3\0"
+    source: |-
+      <?php file_put_contents('app-wal', 'x', FILE_APPEND);
+    expect:
+      error: file-error
+
+  - id: files.sqlite_companion_deletion
+    status: decided
+    files:
+      data/dir/app: "SQLite format 3\0"
+      data/dir/app-journal: "old"
+    source: |-
+      <?php unlink('dir/app-journal');
+    expect:
+      error: file-error
+      files_after:
+        data/dir/app-journal: "old"
+
+  - id: files.ordinary_companion_name
+    status: decided
+    oracle: php
+    source: |-
+      <?php file_put_contents('app', 'text'); file_put_contents('app-shm', '1'); echo file_get_contents('app-shm'), unlink('app-shm');
+    expect:
+      output: "11"
+
+  - id: files.read_directory_refused
+    status: decided
+    files:
+      data/dir/in: "old"
+    source: |-
+      <?php file_get_contents('dir');
+    expect:
+      error: file-error
+      files_after:
+        data/dir/in: "old"
+
+  - id: files.write_directory_refused
+    status: decided
+    files:
+      data/dir/in: "old"
+    source: |-
+      <?php file_put_contents('dir', 'x');
+    expect:
+      error: file-error
+      files_after:
+        data/dir/in: "old"
+
+  - id: files.delete_directory_refused
+    status: decided
+    files:
+      data/dir/in: "old"
+    source: |-
+      <?php file_delete('dir');
+    expect:
+      error: file-error
+      files_after:
+        data/dir/in: "old"
+
   # SQLite through the PDO subset
   - id: sqlite.crud_round_trip
     status: decided

@@ -96,7 +96,7 @@ The first milestone renders bench/table.bhb. Parsing covers template text and co
 - The third milestone adds a loopback web server, mutable $_GET, $_POST and $_SERVER arrays, request_body(), header() and http_response_code(). Under run, these arrays and the body start empty. The CLI writes only the rendered body.
 - The fourth milestone adds file-backed SQLite through prepared PDO statements, positional and named parameters, associative fetches and transactions.
 - Files can declare named functions at top level. Calls pass arguments by value, support constant defaults and return a value or null. Function bodies can cross template tags.
-- Exceptions and file functions are refused at parse time with a message saying they are not implemented yet.
+- File functions, UTC dates and times, type checks, integer parsing, numeric helpers and raw value dumps are available. Exceptions are still refused at parse time.
 
 ### Limits
 
@@ -188,6 +188,17 @@ bhb serve DIRECTORY [--port N] [--data DIR] binds 127.0.0.1 on port 8080 by defa
 - To decide whether a file lies in the data directory (for serving and for include), compare the device and inode of its parent folders with those of the data directory, not path text.
 - Treat any file whose real name ends in .bhb, in any letter case, as source: run it or refuse it, never serve it as a static file.
 
+## Files and allowed folders
+
+The same admission check serves file functions and PDO. An allowed folder has a path, a relative prefix and permission to read or to read and write. The longest matching prefix wins before permissions are checked. The only configured folder is the data directory, with an empty prefix and both permissions. PDO requires write permission because a missing database can be created on first use. No script can change the list.
+
+Names are relative UTF-8 paths of at most 4,096 bytes. Empty components, a leading slash, dot and parent components, colons, NULs and symbolic links are refused with path-outside-data-directory. The diagnostic includes the requested name and allowed folders. A missing data directory gives advice to create it or pass --data. The configured folder is opened without following its last component. Each further directory is opened relative to its parent's handle with symbolic links disabled. The host chooses the configured folder and is responsible for its ancestors.
+
+- file_get_contents reads raw bytes without the source mark. It checks the size against the remaining memory before allocating. file_exists accepts directories and returns false only for a missing leaf or parent below the configured folder. A missing entry in other operations gives file-not-found.
+- file_put_contents accepts strings, numbers, booleans and null and returns the byte count. Zero flags replace the contents and FILE_APPEND uses the operating system's append mode. Arrays and other flags are refused. Reads and writes count toward the step and memory limits. A short read, failed or short write, or close error gives file-error. A failed write can leave partial contents.
+- file_delete and unlink return true on success. Directories, special files and multiply linked files cannot be read, written or removed. File opens use nonblocking mode and refuse symbolic links. The descriptor must identify a regular file with one link. Creation uses exclusive open in the checked parent. Replacement truncates the same descriptor only after inspection. Deletion rechecks the directory entry against the descriptor and calls unlinkat in the open parent.
+- Before a change, BHB reads the first 16 bytes through the descriptor and refuses a SQLite 3 header with file-error. A PDO connection also records the device and inode of its file, including an empty one. Until a lazy open creates a file, BHB reserves its name in the identified parent, ignoring ASCII case. A name ending in -wal, -shm or -journal, ignoring ASCII case, triggers the same check of the corresponding main file in that folder, even before a new companion is created. Ordinary files with those suffixes remain usable.
+
 ## SQLite
 
 BHB uses Blood's pkg/bsqlite with a random SipKey. Both the CLI and the server use the same evaluator. The database engine reads and writes SQLite 3 files. No system SQLite library is linked.
@@ -202,7 +213,7 @@ BHB uses Blood's pkg/bsqlite with a random SipKey. Both the CLI and the server u
 
 ### Database paths
 
-The data directory must already exist. A missing directory gives instructions to create it or pass --data DIR. Absolute paths, empty components, dot and parent components, URI options, embedded NULs and memory databases are refused. Each directory below the configured root is opened relative to its parent without following links. The main file and any -wal, -shm and -journal sidecars must be regular files with exactly one link.
+The admission check under Files and allowed folders also refuses SQLite URI options and memory databases. The main file and any -wal, -shm and -journal sidecars must be regular files with exactly one link.
 
 bsqlite accepts only paths. BHB calls fchdir on the checked directory descriptor and passes only the leaf name to bsqlite. It walks the path again after opening and compares device and inode for the directory and existing file. Creation is lazy in bsqlite, so BHB rechecks after WAL setup too. A writer retains its directory descriptor for later operations and close. The application and data paths used during execution are absolute. Only the single-request process changes working directory. Running multiple evaluators on threads in one process would violate this assumption.
 
@@ -324,7 +335,8 @@ A future experiment could use a separate supervised child holding an idle connec
 
 - Decide whether to cancel work on a client disconnect. A running child currently finishes or hits its deadline. Range requests, static caching headers and production error handling remain future work.
 - pkg/http rejects malformed percent escapes in the URL before the application can apply PHP field decoding. Its worker request has no peer address, so REMOTE_ADDR assumes the usual loopback client. Check these limits at each Blood upgrade.
-- The directory walk assumes that the trusted application root and configured data directory are stable during a request. Before adding file writes, test concurrent replacement of directory entries and data directory creation.
+- Run uv run tests/file_access.py after building to exercise directory and leaf replacement with symbolic links during reads, writes, creation and deletion. It also checks blocked includes after a script writes a template, hard links, FIFOs, file size limits, SQLite protection and a separate data directory. On macOS, the replacement test left outside files unchanged and returned no outside bytes.
+- The configured roots and their ancestors must remain trusted. An already open directory can itself be moved elsewhere. A local process could add a hard link, change a header or replace an entry between the final check and unlinkat. A swapped symbolic link can be removed but unlinkat cannot follow it to its target. No check makes changes to a database and its companions atomic across processes. Keep the data directory private.
 
 ### Testing
 

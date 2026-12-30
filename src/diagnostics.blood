@@ -1,12 +1,5 @@
 namespace bhb
 
-priv fn planned_function(name: str) -> bool {
-    match name {
-        "file_get_contents" | "file_put_contents" | "file_exists" | "file_delete" | "unlink" => true,
-        _ => false,
-    }
-}
-
 priv fn display_name(name: str) -> str {
     if name.len() <= 128 { return name.clone() }
     let end = name.floor_char_boundary(128)
@@ -51,7 +44,6 @@ priv fn name_error(s: Scanner, line: u64, name: str, word: str) -> Error {
         "nl2br" => "use str_replace_all with html_escape instead",
         "urlencode" => "use url_encode instead",
         "ksort" => "ksort uses references, use array_sorted_by_key instead",
-        _ if planned_function(word) => "$name is not implemented yet",
         _ => "unknown function $display",
     }
     Error { line, category: "unknown-function", message }

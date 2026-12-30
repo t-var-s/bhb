@@ -133,6 +133,14 @@ tests:
     expect:
       output: "<b>x</b>"
 
+  - id: template.print_is_raw_and_returns_one
+    status: proposed
+    oracle: php
+    source: |-
+      <?php $a = ['k' => '<b>']; print $a['k']; print('x') . 'y'; $n = print 'z'; echo $n; $i = 0; true and print 1 + 2 . '|'; false or print $i = 5; echo $i ? print 'q' : 'r', isset($a['k']) && print 's' and print 't';
+    expect:
+      output: "<b>xyz13|5q1st1"
+
   - id: template.html_escape_function
     status: proposed
     oracle: php

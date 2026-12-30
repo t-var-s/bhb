@@ -44,6 +44,7 @@ limits.deeply_nested_expression
 run.error_goes_to_standard_error
 template.alternative_syntax
 template.if_else_alternative_syntax
+template.print_is_raw_and_returns_one
 template.html_escape_function
 template.html_escape_inside_echo_tag_escapes_twice
 template.echo_tag_array_is_an_error

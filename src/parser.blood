@@ -3,7 +3,7 @@ namespace bhb
 @derive(Copy)
 priv enum Pending {
     Group, Index, Array, Pdo(Method), Call(Builtin), Invoke(u64), Prefix(Operator), Infix(Operator),
-    Construct(Kind), Throw, Assignment(Operator), Then, Otherwise, Subject, Pattern, Arm,
+    Construct(Kind), Throw, Print, Assignment(Operator), Then, Otherwise, Subject, Pattern, Arm,
 }
 
 priv struct Frame {
@@ -106,6 +106,10 @@ priv fn reduce(mut tree: Program, f: Frame, right: u64) -> u64 fails { Error } {
     let left = f.left
     let id = match f.kind {
         .Throw => add_node(mut tree, line, .Throw(right), depth)?,
+        .Print => {
+            let _ = add_node(mut tree, line, .Output { value: right, escaped: false }, depth)?
+            add_node(mut tree, line, .Literal(.Numeric(.Integer(1))), depth)?
+        },
         .Prefix(op) if op is .Increment | .Decrement => change(mut tree, line, right, op, false)?,
         .Prefix(op) => add_node(mut tree, line, .Unary { op, child: right }, depth)?,
         .Infix(op) => binary(mut tree, line, op, left, right)?,
@@ -241,6 +245,8 @@ priv fn expression(mut s: Scanner, mut tree: Program, mut slots: std.SecureMap<s
                 }
                 if word == "throw" {
                     stack.push(Frame { line, kind: .Throw, rank: 1 })
+                } else if word == "print" {
+                    stack.push(Frame { line, kind: .Print, rank: 4 })
                 } else if word == "new" && !matches_word(s, "pdo") {
                     if !name_start(peek(s, 0)) { fail unsupported(line, "dynamic exception types", false) }
                     let class = exception_kind(take_name(mut s, tree.bytes)?, line)?

@@ -45,11 +45,9 @@ Both change how the evaluator enters and leaves code, so the design of one const
 - Text keeps its "written in the source" mark when it passes through a user-defined function, as an argument or as a return value, so a helper such as find_all($db, $sql, $values) can exist. Built-in functions keep removing the mark.
 - A call with too few or too many arguments is a language error that a script cannot catch. PHP throws for too few and silently ignores extra ones.
 
-### Still to confirm
-
-- Where can functions be declared? Suggested: only at the top level of a file, usable anywhere in that file, and available to other files once the include has run. Declarations inside if blocks or other functions are refused.
-- How does a script tell a duplicate value from other database errors? PHP's getCode returns "23000" for every constraint failure. Suggested: return the same code as PHP, and keep the kind of constraint in the message.
-- Not suggested: global, static variables, named arguments and variadic parameters. Each stays refused with a clear message.
+- Functions are declared only at the top level of a file, are usable anywhere in that file, and become available to other files once the include has run. Declarations inside if blocks or other functions are refused.
+- global, static variables, named arguments and variadic parameters are refused with a clear message.
+- getCode returns "23000" for every constraint failure, as PHP does. The kind of constraint is in the message, so a script can tell a duplicate value from other failures.
 
 ### Done when
 
@@ -63,10 +61,10 @@ Both change how the evaluator enters and leaves code, so the design of one const
 Safe limited access is what can make BHB attractive, so the design of this part matters beyond the first version.
 
 - file_get_contents, file_put_contents, file_exists and file_delete, confined to the data directory. The path checks already exist for databases and includes.
-- Suggested: one check decides every file and database access, from a list of allowed folders that each permit reading or reading and writing. The first version has a single entry, the data directory. Command-line scripts could later be given more folders without changing how the functions work.
+- Decided: one check decides every file and database access, from a list of allowed folders that each permit reading or reading and writing. The first version has a single entry, the data directory. Command-line scripts could later be given more folders without changing how the functions work.
 - An error for a refused path should name the path and the folders that are allowed.
 - Writing is new. The open risks are symbolic links, and folders being replaced while a write is in progress.
-- A script could overwrite its own open database file through file_put_contents. Suggested: refuse to write or delete a database the request has open, and its companion files. A database opened by another request needs a separate check.
+- Decided: file_put_contents and file_delete refuse any SQLite database, recognised by its header, and the companion files beside one. This covers databases opened by other requests without tracking them. A script cannot delete an old database.
 - time and date, always in UTC, with the format letters in the specification.
 - Done when the files.*, dates.* and names.unlink_alias_deletes cases pass.
 
@@ -156,7 +154,6 @@ The basic helpers belong to the first version, because a CRUD application needs 
 ### Worth deciding soon, built later
 
 - Sessions, cookies and CSRF protection. They are deferred, and they are what separates Bloodbook from an application more than one person can safely use. They also need a source of random tokens, which BHB does not have.
-- The default limits. The specification left them open until the interpreter could be measured, and it now can be. Suggested: confirm the current values, which are 20 million steps, 128 MiB of memory, 30 seconds, 8 MiB per request body, 1,000 input fields and 64 levels of field nesting. The call depth is set in part 1.
 
 ### Testing
 

@@ -99,6 +99,17 @@ The first milestone renders bench/table.bhb. Parsing covers template text and co
 
 ### Limits
 
+The defaults are a core technical decision of the implementation, not part of the specification, and can change as measurements improve:
+
+- 20 million steps
+- 128 MiB of estimated memory
+- 30 seconds per request on the server
+- 8 MiB per request body
+- 1,000 input fields and 64 levels of field nesting
+- 4,096 levels of expression and block nesting
+
+How each one is counted:
+
 - The memory estimate is 128 MiB per render. It includes the source, program, variable slots, registers, request strings, arrays, indexes and buffered output. Arrays are charged on creation, insertion, list promotion, indexing and separation. At loop boundaries the evaluator reclaims unreachable storage after at least 2 MiB of growth. The next interval scales with the live heap and shrinks as the memory limit approaches. Temporary tracing tables, allocator overhead and unused buffer capacity mean that this estimate can differ from process RSS. A single iteration can still hit the limit before the next collection.
 - Parser frames, expression chains and nested blocks have a limit of 4,096. Parsing, evaluation, comparison and JSON traversal use loops. In release tests, 4,096 nested parentheses, unary operators, array literals and if blocks each ran successfully. Each failed with depth-limit at 4,097. JSON encoding accepts 512 nested containers. Decoding at PHP's default depth of 512 accepts 511 nested containers because the root takes one level. A render may suspend up to 4,096 callers for includes.
 - Source and instruction costs accumulate across all files. Range checks the endpoint distance and step, computes the element count without overflowing signed integers and checks the estimated array size before allocation. Array traversal, sorting comparisons and JSON tokens count toward the step limit. String expansion checks the remaining budget before writing each span.

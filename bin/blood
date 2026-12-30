@@ -16,7 +16,7 @@ if [ "${BHB_UPGRADE:-}" = 1 ]; then
 else
   export BLOOD_OFFLINE=1
 fi
-export BLOOD_CACHE_DIR="$HOME/.cache/bhb/blood"
+export BLOOD_CACHE_DIR="${BHB_CACHE_DIR:-$HOME/.cache/bhb}/blood"
 if [ -d "$project/vendor/blood.git" ]; then
   export BLOOD_PKG_OFFICIAL_REPO="$project/vendor/blood.git"
 fi

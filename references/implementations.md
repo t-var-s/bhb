@@ -26,14 +26,14 @@ Layout (toolchain/ and vendor/ are git-ignored; bin/setup rebuilds toolchain/ on
 - toolchain/archives/: the downloaded archives themselves, kept so the toolchain can be rebuilt offline if a release ever disappears.
 - vendor/blood.git: a bare clone of anomalyco/blood holding at least the pinned release tag. Release tags are cut on a production branch and are not on dev, so bin/setup --source fetches the tag explicitly.
 - vendor/blood/: a worktree of the pinned tag from that clone, for reading std, packages, docs and the language guide at exactly the pinned version. Its AGENTS.md and CLAUDE.md are written for people changing Blood itself and do not apply to BHB.
-- ~/.cache/bhb/blood/ (outside the project): Blood's package and build caches, used by no other project and safe to delete.
+- ~/.cache/bhb/blood/ (outside the project): Blood's package and build caches, used by no other project and safe to delete. Setting BHB_CACHE_DIR moves them to $BHB_CACHE_DIR/blood, for machines whose home folder has little space.
 
 The wrapper script bin/blood is the only way the project runs Blood. It:
 
 - checks that the toolchain binary reports the version in toolchain.yaml, and refuses otherwise;
 - sets BLOOD_TOOLCHAIN=local so Blood never switches to another installed compiler;
 - sets BLOOD_PKG_OFFICIAL_REPO to vendor/blood.git, so Blood's own packages (pkg/http, pkg/bsqlite) come from the local clone at the pinned tag (Blood's packages guide documents a clone's full path as a valid value);
-- sets BLOOD_CACHE_DIR to the absolute path of ~/.cache/bhb/blood, which covers both the package cache and the build store, and unsets any inherited BLOOD_PKG_CACHE;
+- sets BLOOD_CACHE_DIR to the absolute path of ~/.cache/bhb/blood, or $BHB_CACHE_DIR/blood when that is set, which covers both the package cache and the build store, and unsets any inherited BLOOD_PKG_CACHE;
 - sets BLOOD_OFFLINE=1, so builds and tests never reach the network. Running it with BHB_UPGRADE=1 lifts that for an upgrade, and for the first package fetch into an empty cache: Blood refuses that fetch offline even though the packages come from vendor/blood.git.
 
 The test harness, the benchmarks and any coding agent call bin/blood, never a blood found on PATH.

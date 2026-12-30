@@ -16,6 +16,8 @@ Work in progress, started 2026-12-30. This file orders the work that follows the
 4. A CGI comparison with php-cgi
 5. Small helpers, which the owner added to the first version
 
+Part 6 is a possible direction that does not change this order.
+
 Parts 3 and 4 do not depend on the others and can move earlier. File functions come after exceptions because their failures must be catchable.
 
 ## 1. Functions and exceptions
@@ -152,3 +154,35 @@ On 2026-12-30 the owner agreed to add the basic helpers to the first version, be
 ### Testing
 
 - Comparing thousands of generated programs with PHP found many of the faults in the earlier milestones, but those scripts were temporary. Suggested: add a small version to tests/ during part 1, so it also covers future Blood upgrades.
+
+## 6. A possible direction: command-line scripts
+
+Raised by the owner on 2026-12-30, not decided. The owner expects Linux to show PHP roughly on par with BHB for CRUD, which would leave cold start as BHB's clearest advantage. That points to BHB as a PHP-like language for command-line scripts.
+
+### What a first measurement says
+
+Taken 2026-12-30 on an Apple M4 with macOS, PHP 8.6.1 and Python 3.15.3. Means of 40 runs for the start and 20 for the loops.
+
+- Printing one line: BHB 1.4 ms, sh 1.8, Perl 2.1, Bun 6.9, Python 10.9, PHP 38.1, Node 38.3, Ruby 38.8
+- Arithmetic loop, 100,000 rounds: BHB 8.5 ms, PHP 38.6
+- Arithmetic loop, 1,000,000 rounds: BHB 72.4 ms, PHP 42.2
+- Counting words in an array, 100,000 rounds: BHB 20.0 ms, PHP 43.2
+- Counting words in an array, 1,000,000 rounds: BHB stopped at its step limit
+
+BHB wins while a script is short. Once running, PHP is about 4 times as fast on the word count and about 17 times on the arithmetic. From these figures the two should meet at roughly 250,000 to 550,000 rounds. If PHP starts faster on Linux, they meet sooner.
+
+### What is missing for scripts
+
+- Arguments, standard input, standard error and an exit status. bhb run accepts none of them today. A #! first line is printed as text, so a script cannot be run directly by name.
+- Output as it is produced. BHB holds everything back until the script ends, which suits web pages but not long scripts or pipes.
+- Access to files outside the data directory. The specification confines scripts to it. A script tool would need folders granted on the command line, which keeps the idea of limited access.
+- Limits that fit longer work than a web request.
+- Regular expressions, sprintf and sorting with a callback, which scripts use far more than web pages do.
+- Running other programs, which many shell scripts exist to do and which goes against limited access.
+
+### Suggested
+
+- Do not pivot yet. Functions, exceptions, files, dates and the basic helpers are needed for both directions, so parts 1 and 2 do not change.
+- After part 2, write three real scripts, for example a CSV import into SQLite, a log summary and a JSON report, in BHB, PHP and Python. Compare them and note what BHB lacked.
+- Measure cold start on Linux at the same time as the web comparison. If PHP starts in a few milliseconds there, this direction loses most of its case.
+- Perl and sh already start as fast as BHB. The case has to rest on PHP's syntax, SQLite in a single program and limited access, with the fast start as support. Limited access cannot be promised for untrusted scripts while Blood's memory-safety checks have known holes.

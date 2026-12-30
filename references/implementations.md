@@ -11,7 +11,7 @@ Technical decisions and candidates that follow from specifications.md. The toolc
 
 ## Keeping up with Blood
 
-The specification decides that BHB keeps a small scope and adds no features until Blood is calm. This is the process that makes that workable.
+The specification decides that BHB keeps a small scope and adds no features until Blood is predictable. This is the process that makes that workable.
 
 ### Project-level toolchain
 
@@ -65,7 +65,7 @@ Blood refuses outside pull requests, so a bug BHB cannot work around might stay 
 3. Run blood pkg update, then blood rewrite with the migrations those releases ship.
 4. Fix what remains by hand, inside the host adapter modules wherever possible (see below).
 5. Run the whole tests.yaml suite, the PHP oracle check and a fixed-length fuzzing run. All three must pass before the upgrade lands.
-6. Record the release's api-diff counts for the modules BHB uses. Those counts are the evidence for the calm criteria in specifications.md.
+6. Record the release's api-diff counts for the modules BHB uses. Those counts are the evidence for the predictability criteria in specifications.md.
 7. Run both benchmarks (see Benchmarks) and record the results. Investigate any slowdown above 10% before the upgrade lands.
 8. Land the upgrade as a single commit, separate from any other change, with a message such as "upgrade blood to v0.0.30". It contains toolchain.yaml, workspace.blood, package.lock and the code changes. Git history is then the upgrade log.
 
@@ -73,7 +73,7 @@ Blood refuses outside pull requests, so a bug BHB cannot work around might stay 
 
 - All use of Blood's std and pkg modules goes through a few BHB host modules, starting with src/host.blood for arguments, files and standard streams; HTTP and SQLite get their own. The interpreter core depends only on those and on basic language features. A breaking change in Blood then lands in one adapter instead of across the interpreter.
 - Write the interpreter core with Blood's plainest features: structs, enums, match, functions, Vec, OrderedMap, Bytes. Avoid compile-time code generation, custom derives, and effects beyond what the host modules need. Those are the parts most likely to change.
-- The Blood modules BHB uses define which api-diff entries count for the calm criteria. Planned list for the first version, to be corrected once code exists:
+- The Blood modules BHB uses define which api-diff entries count for the predictability criteria. Planned list for the first version, to be corrected once code exists:
   - std collections (Vec, std.SecureMap), std.bytes, std/text/float.blood (shortest round-trip floats), std file system and clock services
   - pkg/http (local server only)
   - pkg/bsqlite
@@ -147,7 +147,7 @@ bhb serve DIRECTORY [--port N] [--data DIR] binds 127.0.0.1 on port 8080 by defa
 - Array keys follow PHP normalization: an integer-like string such as "1" becomes the integer 1, and integral floats and bools used as keys are converted. Null keys and fractional floats cause a type-error because PHP 8.6 reports a deprecation. String offsets are unsupported. Optional reads of a string with an integer or integer-like key give a type-error, while other string keys count as absent.
 - Built-in functions live in one table mapping each canonical name to its host implementation. Familiar PHP names are entries in the same table, marked as aliases of a canonical entry, or as separate entries when their argument order or comparison differs. Names that cannot exist (sort, ksort) map to an error that names the replacement.
 - tests/polyfill.php mirrors the canonical names that PHP lacks, for the PHP oracle. Familiar names need no polyfill because they are PHP's own functions. A future test should check the polyfill against the completed table.
-- When closures are admitted (deferred until Blood is calm), they will be data in the interpreter (a function reference plus copied captured values). They do not depend on Blood gaining storable closures.
+- When closures are admitted (deferred until Blood is predictable), they will be data in the interpreter (a function reference plus copied captured values). They do not depend on Blood gaining storable closures.
 - Map built-in exception types to a BHB-level throw mechanism in the evaluator, not to Blood's typed failures one for one.
 
 ## Safety mechanics
@@ -220,7 +220,7 @@ The parent runs pkg/http's BoundServer with a plain TCP listener and run_on_sign
 - The default content type is text/html with charset=UTF-8. header accepts a UTF-8 field line and an optional replacement boolean. It replaces matching names case-insensitively by default. Content-Type always has a single value. Location selects 302 unless the current status is 201 or in the 300 range. Header names must be HTTP tokens. Values reject invalid control bytes. Framing and connection headers belong to the server. Response headers have a 64 KiB budget including 64 bytes per entry.
 - http_response_code returns the previous status and accepts a replacement from 100 through 599. An informational status must be followed by a final status of at least 200 before the HTTP response ends.
 
-## Production (deferred until Blood is calm; candidates)
+## Production (deferred until Blood is predictable; candidates)
 
 - The local server hardened for production, behind Caddy or nginx for TLS, compression and static files. It already isolates requests in child processes; the parent still needs a process supervisor.
 - CGI: the web server runs bhb once per request. Total isolation between requests and a match for PHP's share-nothing model. The local server's child process already works this way, so CGI is mostly a different way of passing the request in. The owner judged its tooling worse for development, which is why the local server comes first.
@@ -467,7 +467,7 @@ Two queries previously opened and closed four readers. Sharing one within a requ
 - uv run tests/run.py --target php runs the oracle cases under the official php command.
 - tests.yaml lists the expectations. Each case gives a BHB source and, where relevant, a request, and expects specific output, status, headers or error.
 - Cases marked oracle: php also run under the official php command to confirm equal output. Before running PHP, the harness loads tests/polyfill.php first, sets date.timezone to UTC, rewrites each <?bhb tag to <?php and each <?= expr ?> to <?= html_escape(expr) ?>, matching BHB's escape-by-default rule.
-- Cases with status deferred are kept for features postponed until Blood is calm. The harness skips them.
+- Cases with status deferred are kept for features postponed until Blood is predictable. The harness skips them.
 - Fuzz the parser and evaluator with random and mutated programs to check the never-trap rule: every input ends in output or a BHB error, never a process exit.
 
 ## Open points

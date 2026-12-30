@@ -40,7 +40,7 @@ Text written in the source code stays acceptable to prepare when it passes throu
 ### Keeping up with Blood
 
 - Blood is a very early language that changes constantly. BHB defines a small, solid scope and a clear process for keeping up with Blood.
-- No new features until Blood calms down. Until then, BHB work is limited to the first-version scope, bug fixes, security fixes and Blood upgrades.
+- No new features until Blood becomes predictable. Until then, BHB work is limited to the first-version scope, bug fixes, security fixes and Blood upgrades.
 - The Blood toolchain is kept and updated at the project level: the compiler, Blood's own packages and a clone of the Blood repository belong to the BHB project, not to a user-wide or system-wide installation. Blood's caches are the one exception: Blood refuses to keep them inside a project, so BHB uses a cache directory of its own that no other project shares.
 
 ## Proposed
@@ -100,7 +100,7 @@ Text written in the source code stays acceptable to prepare when it passes throu
 - Decided: the whole response is held back until the script finishes. If the request ends in an error, nothing the script printed is sent, and the response is a complete error page with status 500. This also means header and http_response_code work at any point in a script.
 - Known limit: held-back output counts towards the memory limit, so BHB does not stream long responses.
 
-### Deferred until Blood is calm
+### Deferred until Blood is predictable
 
 - Proposed: closures, arrow functions and every function that takes a callback (PHP's array_map, array_filter, usort). CRUD filtering and sorting can happen in SQL meanwhile.
 - Proposed: formatted strings (PHP's sprintf); number_format covers numbers.
@@ -218,7 +218,7 @@ These need a decision from the owner. Each one says why it matters and what the 
 
 ### Production
 
-- How BHB runs in production, once Blood is calm. The candidates are in implementations.md. Nothing in the first version depends on this.
+- How BHB runs in production, once Blood is predictable. The candidates are in implementations.md. Nothing in the first version depends on this.
 
 ### What BHB can grow into
 
@@ -239,6 +239,6 @@ These need a decision from the owner. Each one says why it matters and what the 
 
 Most "Proposed" items are routine. These are the ones where a different choice is plausible:
 
-- deferring closures, callback functions and sprintf until Blood is calm;
+- deferring closures, callback functions and sprintf until Blood is predictable;
 - array_contains comparing strictly while its familiar counterpart in_array compares loosely;
 - every name in the canonical function list.

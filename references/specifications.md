@@ -1,7 +1,3 @@
-# BHB specifications
-
-This file belongs to the project owner. The first draft was written by an agent at the owner's request on 2026-12-29. Statements marked "Decided" come from the owner. Statements marked "Proposed" are the agent's suggestions, kept until the owner confirms, changes or removes them.
-
 ## Purpose
 
 BHB is a small PHP-inspired templating language for server-rendered CRUD web applications, implemented in Blood (https://github.com/anomalyco/blood) instead of C. It starts as a prototype of PHP built on Blood: a small subset of PHP that fits Blood as it is today, able to grow as Blood matures.
@@ -33,8 +29,8 @@ Background for the choice of Blood and for the value-only subset approach is in 
 - The first version runs on a local web server built into BHB, for development. It takes priority over CGI, which would be simpler to isolate but gives worse developer tooling. How BHB runs in production is decided later.
 - Sessions, and the cookies and CSRF protection that go with them, are not in the first version. When they come, their server-side state is stored in SQLite only, never in separate files.
 - BHB is released under the MIT license.
-- BHB aims to stay faster than PHP at cold start (starting the program and running a small file) and at rendering a template with every value HTML-escaped. It also aims to serve a complete CRUD page faster than PHP when both start a new process for every request. It does not aim to be faster than PHP setups that keep their processes alive, such as php-fpm, or to beat PHP on CPU-heavy code. Against those setups its goals are stronger isolation between requests, low memory use when idle and simple deployment. Every published comparison names the PHP setup it was measured against. Benchmark details are in implementations.md, under Benchmarks.
-- Limited access is BHB's main idea: a script can reach only the application's own files and the folders it has been given, with no network access and no way to run other programs. In the first version the only such folder is the data directory. After the initial exploration, BHB leans towards command-line scripts, while CRUD web applications stay supported.
+- BHB aims to stay faster than PHP at cold start (starting the program and running a small file). Every published comparison names the PHP setup it was measured against. Benchmark details are in implementations.md, under Benchmarks.
+- Safe limited access can become attractive for BHB: a script can reach only the application's own files and the folders it has been given, with no network access and no way to run other programs. In the first version the only such folder is the data directory. After the initial exploration, BHB leans towards command-line scripts, while CRUD web applications stay supported.
 
 Text written in the source code stays acceptable to prepare when it passes through a user-defined function, as an argument or as a return value, so applications can write their own query helpers. Built-in functions still remove that status, and so does joining the text with anything from outside the source. Calling a user-defined function with too few or too many arguments is a language error, which a script cannot catch. The first version also includes a small set of helpers that CRUD pages need: is_array, is_string, is_int, is_numeric, min, max, round, floor, ceil and var_dump, which behave as in PHP, and int_parse($text), which returns an integer or throws a ValueError when the text is not a whole number. A bhb cgi command may be built as an experiment, only to compare BHB with php-cgi and php-fpm. Running BHB in production stays deferred.
 

@@ -43,7 +43,9 @@ Distilled on 2026-12-29 from an examination of https://github.com/anomalyco/bloo
   - values are Null, Int(i64), Real(f64), Text and Blob; changes() and last_insert_rowid() exist;
   - foreign keys are off by default on each connection, as in SQLite;
   - the default constructors use an all-zero hash key; the *_with_key variants take a random one, recommended when querying untrusted data;
-  - only UTF-8 databases are supported.
+  - only UTF-8 databases are supported;
+  - concurrent writers in separate processes slowed down beyond two at a time on Linux, cause not yet confirmed (measured, see benchmarks.md, under Bloodbook over HTTP);
+  - it is changing fast: 71 commits to pkg/bsqlite between 2026-12-28 and 2026-12-30, several cutting commit and WAL write costs, and releases v0.0.27 and v0.0.28 since v0.0.26 (checked on GitHub on 2026-12-30).
 
 ## Where to read first
 

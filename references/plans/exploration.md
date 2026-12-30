@@ -114,7 +114,7 @@ A single query can use memory beyond BHB's limit: one cross join reached about 2
 
 - BHB has no CGI mode, so this comparison cannot run on either machine yet. The specification defers production, CGI included, until Blood is predictable.
 - The PHP side is ready on the Mac: its own Apache has the CGI and FastCGI modules, and php-cgi and php-fpm are installed from Homebrew.
-- On the Linux machine Apache has the CGI and FastCGI modules and mod_php, and php-cgi is installed. php-fpm is not installed; the admin would need to add php8.5-fpm. Apache already runs there as a system service, so the comparison would need a separate instance on a local port. That has not been tried.
+- On the Linux machine Apache has the CGI and FastCGI modules and mod_php, and php-cgi is installed. php-fpm is not installed yet. On 2026-12-30 the owner asked the admin for php8.5-fpm, to have it ready, with its system service left disabled. Apache already runs there as a system service, so the comparison would need a separate instance on a local port. That has not been tried.
 - A first measurement found BHB about 30 times as fast as php-cgi to start on the Mac and more than 20 times on Linux. The figures are in benchmarks.md, under php-cgi.
 - The owner expects php-cgi to favour BHB but sees it as of little relevance to modern PHP, which runs on php-fpm. php-cgi stays in the comparison only as the design closest to BHB's.
 

@@ -4,7 +4,7 @@ namespace bhb
 priv const MEMORY_LIMIT: u64 = 134_217_728
 priv const DEPTH_LIMIT: u64 = 4096
 
-priv struct Error { line: u64, category: str, message: str, database: Option<bsqlite.Error> = .None }
+priv struct Error { line: u64, category: str, message: str, database: Option<bsqlite.Error> = .None, fatal: bool = false, code: i64 = 0 }
 
 priv fn syntax(line: u64, move message: str) -> Error {
     Error { line, category: "syntax-error", message }
@@ -55,6 +55,7 @@ priv enum Instruction {
     Invoke { function: u64, args: u64, start: u64 },
     Default(u64),
     Output { value: u64, escaped: bool },
+    PrintField { slot: u64, name: u64, escaped: bool },
     Text { start: u64, end: u64 },
     Jump, Back, Skip, Exit, Return(u64),
     Include { file: u64, once: bool },
@@ -63,7 +64,10 @@ priv enum Instruction {
     Guard { op: Operator, left: u64 },
     Yield(u64),
     Choice { subject: u64, pattern: u64 },
-    Unhandled,
+    Unhandled(u64),
+    Construct { kind: Kind, args: u64 },
+    Access { receiver: u64, member: Accessor },
+    Protect(u64), Finish, Leave(u64), Throw(u64),
     Iterate { source: u64, key: u64, value: u64 },
     Begin(u64),
     Pdo { method: Method, receiver: u64, arg: u64 },
@@ -88,6 +92,7 @@ priv struct Program {
     intern: std.SecureMap<Vec<u8>, u64>,
     paths: Vec<Path> = [],
     calls: Vec<Vec<u64>> = [],
+    regions: Vec<Region> = [],
     functions: Vec<Function> = [],
     function_ids: std.SecureMap<str, u64>,
     first_function: Vec<u64> = [],
@@ -229,6 +234,15 @@ priv fn prepare(mut tree: Program) fails { Error } {
             if base >= last_store && tree.nodes[base].op is .Load { slot, .. } {
                 tree.nodes[base].op = .Skip
                 tree.nodes[i].op = .ReadKey { slot, key, quiet }
+            }
+        }
+        if op is .Output { value, escaped } && value + 1 == i {
+            if tree.nodes[value].op is .ReadKey { slot, key, quiet: false } && tree.nodes[key].op is .Literal(.Text { id, .. }) {
+                let bytes = tree.literals[id].view_of()
+                if !bytes.is_empty() && name_start(bytes[0]) {
+                    tree.nodes[value].op = .PrintField { slot, name: id, escaped }
+                    tree.nodes[i].op = .Skip
+                }
             }
         }
         if op is .Call { function: .Count, args } {

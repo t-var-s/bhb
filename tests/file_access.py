@@ -58,11 +58,35 @@ def checks(app, outside):
     with (data / "large").open("wb") as file:
         file.truncate(1 << 30)
     run(app, "file_get_contents('large');", None, {"memory-limit"})
+    run(app, """
+        $db=new PDO('sqlite:rollback.db');
+        $db->prepare('CREATE TABLE t(v INTEGER UNIQUE)')->execute();
+        $q=$db->prepare('INSERT INTO t VALUES (?)');
+        $db->beginTransaction();
+        $q->execute([1]);
+        try { $q->execute([1]); } catch (PDOException $e) { echo $e->getCode(); }
+        $q->execute([2]);
+    """, b"23000")
+    run(app, """
+        $db=new PDO('sqlite:rollback.db');
+        $q=$db->prepare('SELECT count(*) AS n FROM t');
+        $q->execute();
+        echo $q->fetch(PDO::FETCH_ASSOC)['n'];
+    """, b"0")
     database = data / "App.db"
     with sqlite3.connect(database) as db:
         db.execute("create table t(v)")
     db.close()
     original = database.read_bytes()
+    run(app, """
+        $values=[];
+        for ($i=0; $i<1000; $i++) {
+            try { $values[]=file_put_contents('App.db', 'bad'); } catch (RuntimeException) {}
+            try { $values[]=min(1, max([])); } catch (ValueError) {}
+        }
+        echo array_count($values), file_get_contents('written.bhb');
+    """, b"0<?php echo 'ran';")
+    assert database.read_bytes() == original
     names = ["App.db"]
     if (data / "app.DB").exists():
         names.append("app.DB")

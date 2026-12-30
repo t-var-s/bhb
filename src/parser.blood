@@ -3,7 +3,7 @@ namespace bhb
 @derive(Copy)
 priv enum Pending {
     Group, Index, Array, Pdo(Method), Call(Builtin), Invoke(u64), Prefix(Operator), Infix(Operator),
-    Assignment(Operator), Then, Otherwise, Subject, Pattern, Arm,
+    Construct(Kind), Throw, Assignment(Operator), Then, Otherwise, Subject, Pattern, Arm,
 }
 
 priv struct Frame {
@@ -59,6 +59,15 @@ priv fn constant(s: Scanner, line: u64, name: str, word: str, grouped: bool) -> 
         "PHP_INT_MAX" => .Numeric(.Integer(std.i64.MAX)),
         "PHP_INT_MIN" => .Numeric(.Integer(std.i64.MIN)),
         "FILE_APPEND" => .Numeric(.Integer(8)),
+        "JSON_ERROR_NONE" => .Numeric(.Integer(0)),
+        "JSON_ERROR_DEPTH" => .Numeric(.Integer(1)),
+        "JSON_ERROR_STATE_MISMATCH" => .Numeric(.Integer(2)),
+        "JSON_ERROR_CTRL_CHAR" => .Numeric(.Integer(3)),
+        "JSON_ERROR_SYNTAX" => .Numeric(.Integer(4)),
+        "JSON_ERROR_UTF8" => .Numeric(.Integer(5)),
+        "JSON_ERROR_INF_OR_NAN" => .Numeric(.Integer(7)),
+        "JSON_ERROR_UNSUPPORTED_TYPE" => .Numeric(.Integer(8)),
+        "JSON_ERROR_UTF16" => .Numeric(.Integer(10)),
         "JSON_PRETTY_PRINT" => .Numeric(.Integer(128)),
         "JSON_UNESCAPED_SLASHES" => .Numeric(.Integer(64)),
         "JSON_UNESCAPED_UNICODE" => .Numeric(.Integer(256)),
@@ -96,6 +105,7 @@ priv fn reduce(mut tree: Program, f: Frame, right: u64) -> u64 fails { Error } {
     let depth = tree.nodes[right].depth + 1
     let left = f.left
     let id = match f.kind {
+        .Throw => add_node(mut tree, line, .Throw(right), depth)?,
         .Prefix(op) if op is .Increment | .Decrement => change(mut tree, line, right, op, false)?,
         .Prefix(op) => add_node(mut tree, line, .Unary { op, child: right }, depth)?,
         .Infix(op) => binary(mut tree, line, op, left, right)?,
@@ -168,6 +178,12 @@ priv fn expression(mut s: Scanner, mut tree: Program, mut slots: std.SecureMap<s
                     s.at += 1
                     continue
                 }
+                if c == ')' && kind is .Construct(class) {
+                    let f = stack.pop() ?? Frame { line, kind: .Group }
+                    current = constructor_node(mut tree, class, move f)?
+                    s.at += 1
+                    continue
+                }
                 if c == ')' && kind is .Invoke(function) {
                     let f = stack.pop() ?? Frame { line, kind: .Group }
                     current = invocation(mut tree, function, move f, start)?
@@ -183,7 +199,7 @@ priv fn expression(mut s: Scanner, mut tree: Program, mut slots: std.SecureMap<s
                 if c == '}' && kind is .Pattern {
                     let f = stack.pop() ?? Frame { line, kind: .Group }
                     if !f.matches.is_empty() { fail syntax(line, "missing match arm") }
-                    let next = emit(mut tree, line, .Unhandled)?
+                    let next = emit(mut tree, line, .Unhandled(f.left))?
                     if f.fallback != NONE {
                         tree.nodes[next].op = .Jump
                         tree.nodes[next].target = f.fallback
@@ -220,10 +236,22 @@ priv fn expression(mut s: Scanner, mut tree: Program, mut slots: std.SecureMap<s
                 let name = take_name(mut s, tree.bytes)?
                 let word = std.text.ascii_lower_str(name)
                 skip(mut s)?
-                if peek(s, 0) == ':' && !starts(s, "::") && !stack.is_empty() && stack[stack.len() - 1].kind is .Call(_) | .Invoke(_) | .Pdo(_) {
+                if peek(s, 0) == ':' && !starts(s, "::") && !stack.is_empty() && stack[stack.len() - 1].kind is .Call(_) | .Invoke(_) | .Pdo(_) | .Construct(_) {
                     fail unsupported(line, "named arguments", false)
                 }
-                if word == "new" && matches_word(s, "pdo") {
+                if word == "throw" {
+                    stack.push(Frame { line, kind: .Throw, rank: 1 })
+                } else if word == "new" && !matches_word(s, "pdo") {
+                    if !name_start(peek(s, 0)) { fail unsupported(line, "dynamic exception types", false) }
+                    let class = exception_kind(take_name(mut s, tree.bytes)?, line)?
+                    if class is .Throwable { fail unsupported(line, "constructing Throwable, use it only in catch", false) }
+                    skip(mut s)?
+                    let frame = Frame { line, kind: .Construct(class) }
+                    if peek(s, 0) == '(' {
+                        s.at += 1
+                        stack.push(move frame)
+                    } else { current = constructor_node(mut tree, class, move frame)? }
+                } else if word == "new" && matches_word(s, "pdo") {
                     s.at += 3
                     skip(mut s)?
                     expect(mut s, '(')?
@@ -264,7 +292,21 @@ priv fn expression(mut s: Scanner, mut tree: Program, mut slots: std.SecureMap<s
             s.at += 2
             skip(mut s)?
             if !name_start(peek(s, 0)) { fail unsupported(line, "dynamic method names", false) }
-            let method = pdo_method(std.text.ascii_lower_str(take_name(mut s, tree.bytes)?), line)?
+            let name = std.text.ascii_lower_str(take_name(mut s, tree.bytes)?)
+            let member: Option<Accessor> = match name {
+                "getmessage" => .Some(.Message), "getcode" => .Some(.Code), "getprevious" => .Some(.Previous),
+                _ => .None,
+            }
+            if member is .Some(access) {
+                skip(mut s)?
+                expect(mut s, '(')?
+                skip(mut s)?
+                if peek(s, 0) != ')' { fail unsupported(line, "arguments to exception methods", false) }
+                s.at += 1
+                current = add_node(mut tree, line, .Access { receiver: current, member: access }, tree.nodes[current].depth + 1)?
+                continue
+            }
+            let method = pdo_method(name, line)?
             skip(mut s)?
             expect(mut s, '(')?
             stack.push(Frame { line, kind: .Pdo(method), left: current })
@@ -345,6 +387,11 @@ priv fn expression(mut s: Scanner, mut tree: Program, mut slots: std.SecureMap<s
                     f.key = NONE
                     stack.push(move f)
                 }
+            },
+            .Construct(class) if c == ',' || c == ')' => {
+                f.ends.push(id)
+                if c == ')' { current = constructor_node(mut tree, class, move f)? }
+                else { stack.push(move f) }
             },
             .Invoke(function) if c == ',' || c == ')' => {
                 f.ends.push(id)

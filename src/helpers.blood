@@ -10,6 +10,7 @@ priv fn is_numeric(mut st: State, value: Value, line: u64) -> bool fails { Error
 
 priv fn parse_integer(mut st: State, value: Value, line: u64) -> Value fails { Error } {
     if value is .Numeric(.Integer(_)) { return value }
+    if value is .Exception(_) { fail type_error(line, "int_parse expects an integer or text") }
     if value is .Array(_) { fail type_error(line, "int_parse cannot parse an array") }
     if value is .Text { id, .. } {
         step(mut st, st.strings[id].len() / 128, line)?
@@ -20,6 +21,9 @@ priv fn parse_integer(mut st: State, value: Value, line: u64) -> Value fails { E
 }
 
 priv fn extreme(mut st: State, fun: Builtin, args: Vec<u64>, line: u64) -> Value fails { Error } {
+    for id in args {
+        if st.regs[id] is .Exception(_) { fail type_error(line, "cannot order exceptions") }
+    }
     let best = st.regs[args[0]]
     let minimum = fun is .Minimum
     if args.len() == 1 {
@@ -32,6 +36,7 @@ priv fn extreme(mut st: State, fun: Builtin, args: Vec<u64>, line: u64) -> Value
         for i in 0..st.arrays[id].values.len() {
             let item = st.arrays[id].values[i]
             if item is .Missing { continue }
+            if item is .Exception(_) { fail type_error(line, "cannot order exceptions") }
             if best is .Missing { best = item }
             else {
                 let diff = order(mut st, best, item, false, line)?

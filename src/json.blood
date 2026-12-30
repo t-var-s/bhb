@@ -28,7 +28,7 @@ priv fn json_text(mut out: std.bytes.Bytes, bytes: [u8], flags: i64, used: u64, 
             _ if c < 128 => out.push_byte(c),
             _ => {
                 let (end, valid) = utf8_sequence(bytes, at)
-                if !valid { fail Error { line, category: "json-syntax", message: "invalid UTF-8" } }
+                if !valid { fail json_failure(line, 5, "invalid UTF-8") }
                 let code = c.to_u64() & (127 >> (end - at))
                 while i < end {
                     code = code * 64 + (bytes[i] & 63).to_u64()
@@ -48,7 +48,7 @@ priv fn json_text(mut out: std.bytes.Bytes, bytes: [u8], flags: i64, used: u64, 
 
 priv fn json_float(mut out: std.bytes.Bytes, x: f64, preserve: bool, line: u64) fails { Error } {
     if (x.to_bits() >> 52) & 2047 == 2047 {
-        fail Error { line, category: "json-syntax", message: "cannot encode INF or NAN" }
+        fail json_failure(line, 7, "cannot encode INF or NAN")
     }
     shortest_float(mut out, x, preserve, false)
 }
@@ -110,9 +110,9 @@ priv fn encode(mut st: State, first: Value, args: Vec<u64>, mut out: std.bytes.B
             .Numeric(.Integer(i)) => out.push_i64(i),
             .Numeric(.Float(x)) => json_float(mut out, x, flags & 1024 != 0, line)?,
             .Text { id, .. } => json_text(mut out, st.strings[id], flags, used, line)?,
-            .Connection(_) | .Statement(_) => fail type_error(line, "cannot encode a PDO handle"),
+            .Connection(_) | .Statement(_) | .Exception(_) => fail json_failure(line, 8, "cannot encode this value"),
             .Array(id) => {
-                if stack.len() >= 512 { fail Error { line, category: "depth-limit", message: "JSON nesting exceeds 512" } }
+                if stack.len() >= 512 { fail json_failure(line, 1, "JSON nesting exceeds 512") }
                 let list = list_shape(st.arrays[id])
                 out.push_byte(if list { '[' } else { '{' })
                 stack.push(JsonFrame { id, list })

@@ -43,7 +43,7 @@ priv fn normalize(st: State, v: Value, line: u64) -> Value fails { Error } {
         .Null => fail type_error(line, "null cannot be used as an array key"),
         .Boolean(b) => .Numeric(.Integer(if b { 1 } else { 0 })),
         .Numeric(n) => .Numeric(.Integer(exact_integer(n, line)?)),
-        .Connection(_) | .Statement(_) | .Array(_) => fail type_error(line, "illegal array key"),
+        .Connection(_) | .Statement(_) | .Exception(_) | .Array(_) => fail type_error(line, "illegal array key"),
         .Text { id, .. } => {
             let b = st.strings[id].view_of()
             if b.len() > 0 && b.len() <= 20 && (digit(b[0]) || b[0] == '-') && !(b.len() > 1 && (b[0] == '0' || b[0] == '-' && b[1] == '0')) {
@@ -200,7 +200,7 @@ priv fn lookup(mut st: State, base: Value, raw: Value, quiet: bool, line: u64) -
         if pos != NONE { return share(mut st, st.arrays[id].values[pos]) }
     } else if raw is .Null { fail type_error(line, "null cannot be used as an array key") }
     else if base is .Text { .. } && integer_offset(st, raw) {
-        fail type_error(line, "BHB does not support string offsets")
+        fail Error { line, category: "type-error", message: "BHB does not support string offsets", fatal: true }
     } else if !quiet { fail type_error(line, "expected an array") }
     if quiet { return .Null }
     fail missing(line)

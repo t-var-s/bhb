@@ -1,0 +1,60 @@
+namespace bhb
+
+priv fn parse_catch(mut s: Scanner, mut tree: Program, mut slots: std.SecureMap<str, u64>, protected: u64) fails { Error } {
+    s.at += 5
+    skip(mut s)?
+    expect(mut s, '(')?
+    let types: Vec<Kind> = []
+    loop {
+        skip(mut s)?
+        if !name_start(peek(s, 0)) { fail syntax(s.line, "expected exception type") }
+        tree.bytes += 64
+        check_memory(tree.bytes, s.line)?
+        let name = take_name(mut s, tree.bytes)?
+        types.push(exception_kind(name, s.line)?)
+        skip(mut s)?
+        if peek(s, 0) != '|' { break }
+        s.at += 1
+    }
+    let slot = NONE
+    if peek(s, 0) == '$' {
+        slot = take_slot(mut s, mut tree, mut slots)?
+        writable(tree, slot, s.line)?
+        skip(mut s)?
+    }
+    expect(mut s, ')')?
+    skip(mut s)?
+    expect(mut s, '{')?
+    let entry = tree.nodes.len()
+    for kind in types { tree.regions[protected].catches.push(Catch { kind, slot, entry }) }
+}
+
+priv fn next_clause(mut s: Scanner, mut tree: Program, mut slots: std.SecureMap<str, u64>, mut block: Block) -> bool fails { Error } {
+    let protected = block.protected
+    let _ = emit(mut tree, s.line, .Finish)?
+    if !(block.kind is .Finally) {
+        if matches_word(s, "catch") {
+            parse_catch(mut s, mut tree, mut slots, protected)?
+            block.kind = .Catch
+            return true
+        }
+        if matches_word(s, "finally") {
+            s.at += 7
+            skip(mut s)?
+            expect(mut s, '{')?
+            tree.regions[protected].cleanup = tree.nodes.len()
+            block.kind = .Finally
+            return true
+        }
+        if block.kind is .Try { fail syntax(s.line, "try requires catch or finally") }
+    }
+    tree.regions[protected].after = tree.nodes.len()
+    false
+}
+
+priv fn constructor_node(mut tree: Program, kind: Kind, move frame: Frame) -> u64 fails { Error } {
+    if frame.ends.len() > 3 { fail unsupported(frame.line, "extra exception constructor arguments", false) }
+    let args = tree.calls.len()
+    tree.calls.push(move frame.ends)
+    emit(mut tree, frame.line, .Construct { kind, args })?
+}

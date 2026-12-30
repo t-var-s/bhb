@@ -4,11 +4,11 @@ namespace bhb
 priv enum Number { Integer(i64), Float(f64) }
 
 @derive(Copy)
-priv enum Value { Missing, Null, Boolean(bool), Numeric(Number), Text { id: u64, source: bool }, Array(u64), Connection(u64), Statement(u64) }
+priv enum Value { Missing, Null, Boolean(bool), Numeric(Number), Text { id: u64, source: bool }, Array(u64), Connection(u64), Statement(u64), Exception(u64) }
 
 priv fn truth(st: State, value: Value) -> bool {
     match value {
-        .Connection(_) | .Statement(_) => true,
+        .Connection(_) | .Statement(_) | .Exception(_) => true,
         .Null | .Missing => false,
         .Boolean(v) => v,
         .Numeric(.Integer(i)) => i != 0,
@@ -21,6 +21,7 @@ priv fn truth(st: State, value: Value) -> bool {
 priv fn append_text(mut b: std.bytes.Bytes, strings: Vec<std.bytes.Bytes>, value: Value, line: u64) fails { Error } {
     match value {
         .Missing | .Null => (),
+        .Exception(_) => fail type_error(line, "cannot convert an exception to text"),
         .Connection(_) | .Statement(_) => fail type_error(line, "cannot convert a PDO handle to text"),
         .Array(_) => fail Error { line, category: "array-to-string", message: "cannot convert array to string" },
         .Text { id, .. } => b.push_bytes(strings[id]),
@@ -50,7 +51,7 @@ priv fn type_error(line: u64, move message: str) -> Error {
 priv fn numeric(st: State, value: Value, line: u64) -> Number fails { Error } {
     match value {
         .Missing | .Null => .Integer(0),
-        .Connection(_) | .Statement(_) | .Array(_) => fail type_error(line, "expected number"),
+        .Connection(_) | .Statement(_) | .Exception(_) | .Array(_) => fail type_error(line, "expected number"),
         .Boolean(v) => .Integer(if v { 1 } else { 0 }),
         .Numeric(n) => n,
         .Text { id, .. } => {
@@ -92,15 +93,15 @@ priv fn exact_integer(n: Number, line: u64) -> i64 fails { Error } {
     }
 }
 
-priv fn zero_error(line: u64) -> Error {
-    Error { line, category: "division-by-zero", message: "division or modulo by zero" }
+priv fn zero_error(line: u64, modulo: bool = false) -> Error {
+    Error { line, category: "division-by-zero", message: if modulo { "Modulo by zero" } else { "Division by zero" } }
 }
 
 priv fn arithmetic(op: Operator, a: Number, b: Number, line: u64) -> Number fails { Error } {
     if op is .Modulo {
         let x = exact_integer(a, line)?
         let y = exact_integer(b, line)?
-        if y == 0 { fail zero_error(line) }
+        if y == 0 { fail zero_error(line, true) }
         return .Integer(if y == -1 { 0 } else { x % y })
     }
     if a is .Integer(x) {
@@ -138,7 +139,9 @@ priv fn extend_text(mut st: State, old: Value, suffix: Value, line: u64) -> Valu
     let bytes = std.mem.replace(mut st.strings[id], std.bytes.Bytes.new())
     let cap = bytes.cap()
     let start = bytes.len()
-    append_text(mut bytes, st.strings, suffix, line)?
+    append_text(mut bytes, st.strings, suffix, line) catch {
+        e => { st.strings[id] = move bytes; fail e }
+    }
     if bytes.len() - start >= 128 { step(mut st, (bytes.len() - start) / 128, line)? }
     charge(mut st, bytes.cap() - cap, line)?
     st.strings[id] = move bytes

@@ -130,9 +130,10 @@ priv fn ensure_writer(mut st: State, mut files: Vec<DatabaseFile>, root: str, co
         return slot
     }
     let cost = 1_048_576u64
-    charge(mut st, cost, line)?
-    st.database_bytes += cost
+    room(st, cost, line)?
     let slot = open_file(mut st, mut files, root, conn, true, line)?
+    st.used += cost
+    st.database_bytes += cost
     st.connections[conn].writer = slot
     slot
 }

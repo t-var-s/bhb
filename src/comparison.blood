@@ -23,6 +23,8 @@ priv fn overflow_integer(bytes: [u8]) -> bool {
 }
 
 priv fn scalar_order(st: State, a: Value, b: Value, strict: bool, line: u64) -> i64 fails { Error } {
+    if a is .Exception(x) && b is .Exception(y) { return if x == y { 0 } else { 2 } }
+    if a is .Exception(_) || b is .Exception(_) { return 2 }
     if strict {
         return match (a, b) {
             (.Connection(x), .Connection(y)) | (.Statement(x), .Statement(y)) => sign(x.to_i64(), y.to_i64()),

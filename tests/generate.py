@@ -44,22 +44,64 @@ def program(rng):
     outer = expression(rng, f"walk_text({rng.randint(1, 4)}, $rows)", rng.randint(1, 4))
     append = rng.choice(["$s .=", "$s = $s .", "$s = $s . '-' ."])
     change = rng.choice(["$rows[] = $v;", "$rows[$k] = piece($v);", "$copy = $rows; $copy[] = $v;"])
-    # The recursive branch runs at most once per activation, even after a write to $rows.
+    trigger = rng.choice([
+        "throw new RuntimeException($v, 7);",
+        "$s .= $absent ?? throw new ValueError($v);",
+        "$s .= match ($k) { 0 => throw new Exception($v), default => 'ok' };",
+        "$s .= 1 / $k;",
+        "$s .= piece($v);",
+    ])
+    on_error = rng.choice([
+        "throw $e;",
+        "throw new RuntimeException('wrapped', $n, $e);",
+        "return $s . $e->getMessage();",
+        "$s .= $e->getCode(); continue;",
+        "break;",
+    ])
+    after = rng.choice(["break;", "continue;", "return $s;", "$s .= 'x';"])
+    cleanup = rng.choice([
+        "echo piece('f', 1);",
+        "foreach ([1, 2] as $i) { $s .= $i; }",
+        "if ($n === 1) throw new Error('cleanup');",
+        "try { throw new Exception('inner'); } catch (Exception $inner) { echo $inner->getMessage(); }",
+    ])
     return f"""<?php
 $rows = [{items}]; $s = 's'; $k = 0; $v = $rows[0];
-echo {outer}, '|', json_encode($rows);
+try {{
+    echo {outer};
+}} catch (Throwable $e) {{
+    while ($e !== null) {{
+        echo $e->getMessage(), $e->getCode();
+        $e = $e->getPrevious();
+    }}
+}} finally {{
+    echo '|', json_encode($rows);
+}}
 
 function walk_text($n, $rows) {{
     $s = ''; $s .= 'n' . $n;
-    foreach ($rows as $k => $v) {{
-        {change}
-        if ($n > 0 && $k === 0) {{
-            {append} {recurse};
-            continue;
+    try {{
+        foreach ($rows as $k => $v) {{
+            {change}
+            try {{
+                if ($n > 0 && $k === 0) {{
+                    {append} {recurse};
+                    continue;
+                }}
+                if ($k === 0) {{ {trigger} }}
+                {append} {loop};
+                if ($k === 1) {{ {after} }}
+            }} catch (Exception | ArithmeticError $e) {{
+                {on_error}
+            }} finally {{
+                {cleanup}
+            }}
         }}
-        {append} {loop};
+        return $s;
+    }} finally {{
+        echo $n;
+        $s = 'changed';
     }}
-    return $s;
 }}
 
 function piece($v, $n = 1 + {rng.randrange(2)}) {{

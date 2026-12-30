@@ -23,7 +23,7 @@ priv fn pdo_method(name: str, line: u64) -> Method fails { Error } {
         "fetch" => .Fetch, "fetchall" => .FetchAll, "rowcount" => .RowCount,
         "bindvalue" | "bindparam" => fail unsupported(line, "$name, pass parameters to execute instead", false),
         "setattribute" => fail unsupported(line, "setAttribute, pass PDO::FETCH_ASSOC to fetch or fetchAll", false),
-        _ => fail unsupported(line, "method ${display_name(name)}, use prepare and execute", false),
+        _ => fail unsupported(line, "method ${display_name(name)}, use prepare and execute for PDO or getMessage, getCode and getPrevious for exceptions", false),
     }
 }
 
@@ -117,16 +117,23 @@ priv fn database_call(mut st: State, mut files: Vec<DatabaseFile>, root: str,
             fail Error { line, category: "sql-not-from-source", message: "write SQL in the template and pass dynamic values as parameters to execute" }
         }
         let cost = 512 + st.strings[id].len() * 2
-        charge(mut st, cost, line)?
+        room(st, cost, line)?
         let sql = st.strings[id].to_str() ?? fail sql_error(line, "SQL must be UTF-8")
         let q = Query { connection: conn, sql, names: std.SecureMap.with_key(st.seed) }
         scan_sql(mut q, line)?
         let extra = q.count * 128
-        charge(mut st, extra, line)?
+        charge(mut st, cost + extra, line)?
         st.database_bytes += cost + extra
         let index = st.statements.len()
         st.statements.push(move q)
-        query_database(mut st, mut files, root, index, [], true, line)?
+        query_database(mut st, mut files, root, index, [], true, line) catch {
+            e => {
+                st.statements.truncate(index)
+                st.used -= cost + extra
+                st.database_bytes -= cost + extra
+                fail e
+            },
+        }
         return .Statement(index)
     }
     if method is .LastId {

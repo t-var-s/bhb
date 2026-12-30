@@ -1,0 +1,161 @@
+namespace bhb
+
+@derive(Copy, Eq)
+priv enum Kind {
+    Throwable, Exception, Runtime, Json, Pdo, Error, Type, ValueError, Arithmetic, Division, Unhandled,
+}
+
+@derive(Copy)
+priv enum Accessor { Message, Code, Previous }
+
+priv fn exception_kind(name: str, line: u64) -> Kind fails { Error } {
+    match std.text.ascii_lower_str(name) {
+        "throwable" => .Throwable, "exception" => .Exception, "runtimeexception" => .Runtime,
+        "jsonexception" => .Json, "pdoexception" => .Pdo, "error" => .Error,
+        "typeerror" => .Type, "valueerror" => .ValueError, "arithmeticerror" => .Arithmetic,
+        "divisionbyzeroerror" => .Division, "unhandledmatcherror" => .Unhandled,
+        _ => fail unsupported(line, "exception type ${display_name(name)}", false),
+    }
+}
+
+priv fn class_name(kind: Kind) -> str {
+    match kind {
+        .Throwable => "Throwable", .Exception => "Exception", .Runtime => "RuntimeException",
+        .Json => "JsonException", .Pdo => "PDOException", .Error => "Error", .Type => "TypeError",
+        .ValueError => "ValueError", .Arithmetic => "ArithmeticError", .Division => "DivisionByZeroError",
+        .Unhandled => "UnhandledMatchError",
+    }
+}
+
+priv fn catches(expected: Kind, actual: Kind) -> bool {
+    if expected == actual { return true }
+    match expected {
+        .Throwable => true,
+        .Exception => actual is .Runtime | .Pdo | .Json,
+        .Runtime => actual is .Pdo,
+        .Error => actual is .Type | .ValueError | .Arithmetic | .Division | .Unhandled,
+        .Arithmetic => actual is .Division,
+        _ => false,
+    }
+}
+
+priv struct Exception {
+    kind: Kind,
+    line: u64,
+    category: str = "uncaught-exception",
+    message: Value,
+    code: Value,
+    previous: Value = .Null,
+}
+
+priv const EXCEPTION_BYTES: u64 = 160
+
+priv fn add_exception(mut st: State, move item: Exception) -> Value fails { Error } {
+    charge(mut st, EXCEPTION_BYTES, item.line)?
+    let id = st.exceptions.len()
+    st.exceptions.push(move item)
+    .Exception(id)
+}
+
+priv fn construct(mut st: State, kind: Kind, args: Vec<u64>, line: u64) -> Value fails { Error } {
+    let text = if args.is_empty() { 0u64 } else { string_arg(mut st, st.regs[args[0]], line)? }
+    let code = if args.len() < 2 { 0i64 } else { integer_arg(st, st.regs[args[1]], line)? }
+    let previous = if args.len() < 3 { Value.Null } else { st.regs[args[2]] }
+    if !(previous is .Null | .Exception(_)) { fail type_error(line, "expected a Throwable or null as previous") }
+    add_exception(mut st, Exception { kind, line, message: .Text { id: text, source: false }, code: .Numeric(.Integer(code)), previous })?
+}
+
+priv fn exception_member(st: State, receiver: Value, member: Accessor, line: u64) -> Value fails { Error } {
+    let .Exception(id) = receiver else { fail type_error(line, "expected a Throwable") }
+    let item = st.exceptions[id]
+    match member {
+        .Message => item.message, .Code => item.code, .Previous => item.previous,
+    }
+}
+
+priv fn exception_from_error(mut st: State, move error: Error) -> Value fails { Error } {
+    if error.fatal { fail error }
+    let kind: Kind = match error.category {
+        "type-error" => .Type,
+        "value-error" => .ValueError,
+        "division-by-zero" => .Division,
+        "unhandled-match" => .Unhandled,
+        "json-syntax" => .Json,
+        "database-error" => .Pdo,
+        "file-error" | "file-not-found" | "path-outside-data-directory" => if error.database.is_some() { .Pdo } else { .Runtime },
+        _ => fail error,
+    }
+    let line = error.line
+    let code = if kind is .Pdo {
+        input_text(mut st, if error.database is .Some(.Constraint) { "23000" } else { "HY000" })?
+    } else { Value.Numeric(.Integer(error.code)) }
+    let message = input_text(mut st, error.message)?
+    add_exception(mut st, Exception { kind, line, category: move error.category, message, code })?
+}
+
+priv fn uncaught(st: State, id: u64) -> Error {
+    let item = st.exceptions[id]
+    let text = if item.message is .Text { id: index, .. } {
+        let bytes = st.strings[index].view_of()
+        std.text.from_utf8_lossy(bytes[..std.num.min(bytes.len(), HEAD_LIMIT)])
+    } else { "" }
+    let message = if item.category == "uncaught-exception" { "${class_name(item.kind)}: $text" } else { text }
+    if message.len() > HEAD_LIMIT {
+        message = message[..message.floor_char_boundary(HEAD_LIMIT - 3)].clone()
+        message.push("...")
+    }
+    Error { line: item.line, category: item.category.clone(), message }
+}
+
+priv fn chain_tail(mut st: State, id: u64) -> u64 fails { Error } {
+    let tail = id
+    while st.exceptions[tail].previous is .Exception(next) {
+        step(mut st, 1, st.exceptions[tail].line)?
+        tail = next
+    }
+    tail
+}
+
+priv fn link_previous(mut st: State, current: Value, pending: Value) fails { Error } {
+    if current is .Exception(id) && pending is .Exception(previous) {
+        let tail = chain_tail(mut st, id)?
+        if tail != chain_tail(mut st, previous)? { st.exceptions[tail].previous = pending }
+    }
+}
+
+priv fn match_text(bytes: [u8]) -> str {
+    let text = std.bytes.Bytes.new()
+    for c in bytes[..std.num.min(bytes.len(), 15)] {
+        match c {
+            '\n' => text.push_str("\\n"), '\r' => text.push_str("\\r"), '\t' => text.push_str("\\t"),
+            11 => text.push_str("\\v"), 12 => text.push_str("\\f"), 27 => text.push_str("\\e"),
+            '\\' => text.push_str("\\\\"),
+            _ if c < 32 || c >= 127 => {
+                text.push_str("\\x")
+                text.push_hex(c.to_u64(), 2, .Upper)
+            },
+            _ => text.push_byte(c),
+        }
+    }
+    if bytes.len() > 15 { text.push_str("...") }
+    text.to_str() ?? ""
+}
+
+priv fn unhandled_match(st: State, subject: Value, line: u64) -> Error {
+    let detail = match subject {
+        .Null | .Missing => "NULL",
+        .Boolean(v) => if v { "true" } else { "false" },
+        .Numeric(.Integer(i)) => "$i",
+        .Numeric(.Float(x)) => {
+            let text = if x.is_nan() { "NAN" } else { float_text(x) }
+            if !text.contains(".") && (x.to_bits() >> 52) & 2047 != 2047 { text.push(".0") }
+            text
+        },
+        .Text { id, .. } => "'${match_text(st.strings[id])}'",
+        .Array(_) => "of type array",
+        .Connection(_) => "of type PDO",
+        .Statement(_) => "of type PDOStatement",
+        .Exception(id) => "of type ${class_name(st.exceptions[id].kind)}",
+    }
+    Error { line, category: "unhandled-match", message: "Unhandled match case $detail" }
+}

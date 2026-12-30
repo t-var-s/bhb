@@ -24,6 +24,7 @@ priv fn dump_value(mut st: State, first: Value, line: u64) fails { Error } {
             .Boolean(v) => st.output.push_str(if v { "bool(true)\n" } else { "bool(false)\n" }),
             .Numeric(.Integer(i)) => st.output.push_str("int($i)\n"),
             .Numeric(.Float(x)) => dump_float(mut st.output, x),
+            .Exception(id) => st.output.push_str("BHB(${class_name(st.exceptions[id].kind)})\n"),
             .Connection(_) => st.output.push_str("BHB(PDO)\n"),
             .Statement(_) => st.output.push_str("BHB(PDOStatement)\n"),
             .Text { id, .. } => {

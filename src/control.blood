@@ -1,7 +1,7 @@
 namespace bhb
 
 @derive(Copy)
-priv enum BlockKind { If, Else, While, For, Foreach, Function, Plain }
+priv enum BlockKind { If, Else, While, For, Foreach, Function, Plain, Try, Catch, Finally }
 
 @derive(Copy)
 priv enum Body { Single, Braces, Alternative }
@@ -11,6 +11,7 @@ priv struct Block {
     body: Body = .Single,
     branch: u64 = NONE,
     again: u64 = NONE,
+    protected: u64 = NONE,
     exits: Vec<u64> = [],
 }
 
@@ -102,12 +103,16 @@ priv fn transfer(mut s: Scanner, mut tree: Program, mut blocks: Vec<Block>, agai
         level = n
     }
     end_statement(mut s)?
+    let handlers = 0u64
     let i = blocks.len()
     while i > 0 && level > 0 {
         i -= 1
+        if blocks[i].kind is .Finally { fail unsupported(line, "break or continue leaving finally", false) }
+        if blocks[i].protected != NONE { handlers += 1 }
         if blocks[i].again == NONE { continue }
         level -= 1
         if level == 0 {
+            if handlers != 0 { let _ = emit(mut tree, line, .Leave(handlers))? }
             let jump = emit(mut tree, line, .Jump)?
             if again {
                 tree.nodes[jump].op = .Back
@@ -149,7 +154,7 @@ priv fn parse_unit(mut tree: Program, mut slots: std.SecureMap<str, u64>, source
             let branch = code && (matches_word(s, "elseif") || matches_word(s, "else"))
             let end = match blocks[top].kind {
                 .If | .Else => "endif", .For => "endfor", .While => "endwhile",
-                .Foreach => "endforeach", .Plain | .Function => "",
+                .Foreach => "endforeach", .Plain | .Function | .Try | .Catch | .Finally => "",
             }
             let ending = code && alt && matches_word(s, end)
             if brace || done && body is .Single || alt && branch || ending {
@@ -157,6 +162,11 @@ priv fn parse_unit(mut tree: Program, mut slots: std.SecureMap<str, u64>, source
                 if brace {
                     s.at += 1
                     skip(mut s)?
+                }
+                if b.protected != NONE && next_clause(mut s, mut tree, mut slots, mut b)? {
+                    blocks.push(move b)
+                    done = false
+                    continue
                 }
                 if b.kind is .If && code && (matches_word(s, "elseif") || matches_word(s, "else")) {
                     let more = matches_word(s, "elseif")
@@ -226,6 +236,16 @@ priv fn parse_unit(mut tree: Program, mut slots: std.SecureMap<str, u64>, source
             }
             continue
         }
+        if matches_word(s, "try") {
+            s.at += 3
+            skip(mut s)?
+            expect(mut s, '{')?
+            let protected = tree.regions.len()
+            tree.regions.push(Region {})
+            let _ = emit(mut tree, line, .Protect(protected))?
+            blocks.push(Block { kind: .Try, body: .Braces, protected })
+            continue
+        }
         if matches_word(s, "function") {
             if !blocks.is_empty() { fail unsupported(line, "function declarations outside file scope", false) }
             outer = std.mem.replace(mut slots, std.SecureMap.with_key(tree.seed))
@@ -265,6 +285,11 @@ priv fn parse_unit(mut tree: Program, mut slots: std.SecureMap<str, u64>, source
         }
         if matches_word(s, "exit") || matches_word(s, "return") {
             let exit = matches_word(s, "exit")
+            if !exit {
+                for block in blocks {
+                    if block.kind is .Finally { fail unsupported(line, "return inside finally", false) }
+                }
+            }
             s.at += if exit { 4 } else { 6 }
             skip(mut s)?
             if exit && peek(s, 0) == '(' {

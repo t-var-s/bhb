@@ -19,13 +19,15 @@ conventions:
     undefined-variable: a variable is read before it is assigned
     undefined-array-key: a missing array key is read without ?? or isset
     array-to-string: an array is printed or converted to a string
-    type-error: catchable. An operator or function received a value it cannot use, such as non-numeric text in arithmetic
+    type-error: catchable for invalid operands and arguments. Refused string offsets, server-owned headers and header limits are fatal
     value-error: catchable. A built-in received an invalid value, such as an empty array for min
     file-error: catchable. A file operation failed, including an attempt to write or delete a SQLite database
     division-by-zero: catchable. A number is divided by zero, or a modulo by zero is asked for
     file-not-found: catchable. A file function names a file that does not exist in the data directory
     path-outside-data-directory: catchable. A file or database path resolves outside the data directory, including through symbolic links or URLs
-    json-syntax: catchable. JSON input is invalid
+    unhandled-match: catchable. No match arm accepted the value
+    uncaught-exception: an exception created in a script was not caught
+    json-syntax: catchable. JSON input is invalid or a value cannot be encoded
     database-error: catchable. SQLite refused a statement, a constraint failed, the database stayed locked, or the parameters do not match the placeholders
     sql-not-from-source: PDO's prepare received text that was not written in the source code
     include-from-data-directory: an include or require names a file inside the data directory
@@ -554,6 +556,515 @@ tests:
   - id: errors.syntax_error
     status: proposed
     source: "text\n<?php echo 1 echo 2;"
+    expect:
+      error: syntax-error
+
+  - id: errors.constructor_defaults
+    status: decided
+    oracle: php
+    source: |-
+      <?php $e = new Exception(); echo json_encode([$e->getMessage(), $e->getCode(), $e->getPrevious()]);
+    expect:
+      output: "[\"\",0,null]"
+
+  - id: errors.hierarchy
+    status: decided
+    oracle: php
+    source: |-
+      <?php foreach ([new Exception(), new RuntimeException(), new JsonException(), new PDOException(),
+                new Error(), new TypeError(), new ValueError(), new ArithmeticError(), new DivisionByZeroError(), new UnhandledMatchError()] as $e) {
+          try { throw $e; }
+          catch (RuntimeException) { echo 'R'; }
+          catch (Exception) { echo 'E'; }
+          catch (ArithmeticError) { echo 'A'; }
+          catch (Error) { echo 'X'; }
+      }
+    expect:
+      output: "ERERXXXAAX"
+
+  - id: errors.case_insensitive_union
+    status: decided
+    oracle: php
+    source: |-
+      <?php try { throw new vALUeErRoR('bad', 13); } catch (Exception | TYPEERROR) { echo 'no'; } catch (jsonexception | eRrOr $e) { echo $e->GETMESSAGE(), $e->getCODE(); }
+    expect:
+      output: "bad13"
+
+  - id: errors.throw_expression
+    status: decided
+    oracle: php
+    source: |-
+      <?php function get_value($a) { return $a['k'] ?? throw new ValueError('missing'); }
+      foreach ([['k'=>1], [], ['k'=>2]] as $v) {
+          try { echo match (get_value($v)) { 1=>'one', default=>throw new Error('other') }; }
+          catch (Throwable $e) { echo $e->getMessage(); }
+      }
+    expect:
+      output: "onemissingother"
+
+  - id: errors.throw_scalar
+    status: decided
+    oracle: php
+    source: |-
+      <?php try { throw 3; } catch (Error $e) { echo $e->getMessage(); }
+    expect:
+      output: "Can only throw objects"
+
+  - id: errors.identity
+    status: decided
+    oracle: php
+    source: |-
+      <?php function pass_error($v) { return [$v]; } $e=new Exception(); $x=pass_error($e)[0]; if ($x) echo $e===$x, $e!==new Exception();
+    expect:
+      output: "11"
+
+  - id: errors.loose_identity
+    status: decided
+    source: |-
+      <?php $e=new Error(); echo $e==$e, $e!=new Error();
+    expect:
+      output: "11"
+
+  - id: errors.exception_helpers
+    status: decided
+    source: |-
+      <?php $e=new RuntimeException('oops'); var_dump($e); echo json_encode([is_array($e), is_string($e), is_int($e), is_numeric($e)]);
+    expect:
+      output: "BHB(RuntimeException)\n[false,false,false,false]"
+
+  - id: errors.exception_conversions
+    status: decided
+    source: |-
+      <?php $e=new Exception();
+      try { echo $e; } catch (TypeError) { echo 'e'; }
+      try { echo 's' . $e; } catch (TypeError) { echo 'j'; }
+      try { echo $e+1; } catch (TypeError) { echo 'a'; }
+      try { echo json_encode([$e]); } catch (JsonException $j) { echo $j->getCode()===JSON_ERROR_UNSUPPORTED_TYPE; }
+    expect:
+      output: "eja1"
+
+  - id: errors.exception_builtin_arguments
+    status: decided
+    files:
+      data/x: "old"
+    source: |-
+      <?php $e = new Error();
+      try { file_put_contents('x',$e); } catch (TypeError) { echo 'f'; }
+      try { min(1,$e); } catch (TypeError) { echo 'm'; }
+      try { max([$e]); } catch (TypeError) { echo 'M'; }
+      try { round($e); } catch (TypeError) { echo 'r'; }
+      try { date('Y',$e); } catch (TypeError) { echo 'd'; }
+      try { int_parse($e); } catch (TypeError) { echo 'i'; }
+      echo file_get_contents('x');
+    expect:
+      output: "fmMrdiold"
+
+  - id: errors.invalid_previous
+    status: decided
+    oracle: php
+    source: |-
+      <?php try { new Exception('bad', 2, 'x'); } catch (TypeError) { echo 'ok'; }
+    expect:
+      output: "ok"
+
+  - id: errors.getter_clears_source
+    status: decided
+    source: |-
+      <?php $e=new Error('SELECT 1'); $db=new PDO('sqlite:app.db'); try { $db->prepare($e->getMessage()); } catch (Throwable) { echo 'bad'; }
+    expect:
+      error: sql-not-from-source
+
+  - id: errors.nested_rethrow
+    status: decided
+    oracle: php
+    source: |-
+      <?php function fail_deep($n) {
+          try { if ($n) return fail_deep($n-1); throw new Exception('x'); }
+          catch (Exception $e) { echo $n; throw $e; }
+          finally { echo 'f'; }
+      }
+      try { fail_deep(3); } catch (Throwable $e) { echo $e->getMessage(); }
+    expect:
+      output: "0f1f2f3fx"
+
+  - id: errors.pending_return
+    status: decided
+    oracle: php
+    source: |-
+      <?php function snapshot() {
+          $a = ['A'];
+          try { try { return $a; } finally { $a[]='B'; echo 'i'; } }
+          finally { $a[0]='C'; echo 'o'; }
+      }
+      echo json_encode(snapshot());
+    expect:
+      output: "io[\"A\"]"
+
+  - id: errors.return_from_catch
+    status: decided
+    oracle: php
+    source: |-
+      <?php function answer() { try { throw new Error(); } catch (Error) { return 7; } finally { echo 'f'; } } echo answer();
+    expect:
+      output: "f7"
+
+  - id: errors.return_replaced_by_throw
+    status: decided
+    oracle: php
+    source: |-
+      <?php function stop_now() { try { return 1; } finally { throw new Exception('stop'); } } try { echo stop_now(); } catch (Exception $e) { echo $e->getMessage(); }
+    expect:
+      output: "stop"
+
+  - id: errors.finally_chain
+    status: decided
+    oracle: php
+    source: |-
+      <?php try {
+          try { throw new Error('old'); }
+          finally { throw new RuntimeException('new',0,new Exception('middle')); }
+      } catch (Throwable $e) { while ($e) { echo $e->getMessage(); $e=$e->getPrevious(); } }
+    expect:
+      output: "newmiddleold"
+
+  - id: errors.finally_cycle_guard
+    status: decided
+    oracle: php
+    source: |-
+      <?php $a=new Exception('A'); $b=new Exception('B',0,$a);
+      try { try { throw $b; } finally { throw $a; } }
+      catch (Throwable $e) { echo $e===$a, $e->getPrevious()===null; }
+      try { try { throw $a; } finally { throw $a; } }
+      catch (Throwable $e) { echo $e===$a, $e->getPrevious()===null; }
+    expect:
+      output: "1111"
+
+  - id: errors.nested_loop_transfers
+    status: decided
+    oracle: php
+    source: |-
+      <?php for ($i=0;$i<3;$i++) {
+          try {
+              foreach ([1,2] as $j) {
+                  try { if (!$i) continue 2; break 2; }
+                  finally { echo 'a',$i; }
+              }
+          } finally { echo 'b',$i; }
+      }
+    expect:
+      output: "a0b0a1b1"
+
+  - id: errors.loop_within_finally
+    status: decided
+    oracle: php
+    source: |-
+      <?php try { echo 'a'; } finally { foreach ([1,2,3] as $i) { if ($i===1) continue; if ($i===3) break; echo $i; } }
+    expect:
+      output: "a2"
+
+  - id: errors.include_unwinds
+    status: decided
+    oracle: php
+    files:
+      part.bhb: "<?php try { throw new Exception('' . $i); } finally { echo 'f'; }"
+    source: |-
+      <?php foreach ([1,2] as $i) {
+          try { include 'part.bhb'; }
+          catch (Exception $e) { echo $e->getMessage(); }
+          include_once 'part.bhb';
+      }
+    expect:
+      output: "f1f2"
+
+  - id: errors.include_return
+    status: decided
+    oracle: php
+    files:
+      part.bhb: "<?php try { return; } finally { echo 'i'; }"
+    source: |-
+      <?php try { include 'part.bhb'; echo 'r'; } finally { echo 'o'; }
+    expect:
+      output: "iro"
+
+  - id: errors.exit_skips_finally
+    status: decided
+    oracle: php
+    source: |-
+      <?php try { echo 'before'; exit; } finally { echo 'bad'; }
+    expect:
+      output: "before"
+
+  - id: errors.fatal_skips_finally
+    status: decided
+    source: |-
+      <?php try { echo $missing; } finally { file_put_contents('ran.txt','1'); }
+    expect:
+      error: undefined-variable
+      after: data/ran.txt does not exist
+
+  - id: errors.limit_skips_finally
+    status: decided
+    source: |-
+      <?php function recurse() { recurse(); } try { recurse(); } catch (Throwable) {} finally { file_put_contents('ran.txt','1'); }
+    expect:
+      error: depth-limit
+      after: data/ran.txt does not exist
+
+  - id: errors.include_failure_is_fatal
+    status: decided
+    source: |-
+      <?php try { include 'absent.bhb'; } catch (Throwable) {}
+    expect:
+      error: file-not-found
+
+  - id: errors.header_rules
+    status: decided
+    source: |-
+      <?php try { header("X-Test: a\nb"); } catch (TypeError) { echo 'invalid'; }
+    expect:
+      output: invalid
+
+  - id: errors.server_header_is_fatal
+    status: decided
+    source: |-
+      <?php try { header('Content-Length: 1'); } catch (Throwable) { echo 'no'; }
+    expect:
+      error: type-error
+
+  - id: errors.string_offset_is_fatal
+    status: decided
+    source: |-
+      <?php try { echo 'abc'[1]; } catch (Throwable) { echo 'no'; }
+    expect:
+      error: type-error
+
+  - id: errors.unsupported_is_fatal
+    status: decided
+    source: |-
+      <?php try { echo [] + []; } catch (Throwable) {} finally { file_put_contents('ran.txt','1'); }
+    expect:
+      error: unsupported-feature
+      after: data/ran.txt does not exist
+
+  - id: errors.unhandled_message
+    status: decided
+    oracle: php
+    source: |-
+      <?php foreach ([3, true, false, null, [], 'hi', '1234567890123456'] as $x) {
+          try { match ($x) {}; } catch (UnhandledMatchError $e) { echo $e->getMessage(), '|'; }
+      }
+    expect:
+      output: "Unhandled match case 3|Unhandled match case true|Unhandled match case false|Unhandled match case NULL|Unhandled match case of type array|Unhandled match case 'hi'|Unhandled match case '123456789012345...'|"
+
+  - id: errors.modulo_message
+    status: decided
+    oracle: php
+    source: |-
+      <?php try { echo 7 % 0; } catch (ArithmeticError $e) { echo $e->getMessage(); }
+    expect:
+      output: "Modulo by zero"
+
+  - id: errors.builtin_types
+    status: decided
+    oracle: php
+    source: |-
+      <?php try { count(1); } catch (TypeError) { echo 't'; } try { min([]); } catch (ValueError) { echo 'v'; }
+    expect:
+      output: "tv"
+
+  - id: errors.json_decode_codes
+    status: decided
+    oracle: php
+    source: |-
+      <?php foreach (['[}', '"\ud800"', '"\q"', "\"\x01\"", "\"\xff\""] as $s) {
+          try { json_parse($s); } catch (JsonException $e) { echo $e->getCode(), '|'; }
+      }
+      echo JSON_ERROR_STATE_MISMATCH, JSON_ERROR_UTF16, JSON_ERROR_SYNTAX, JSON_ERROR_CTRL_CHAR, JSON_ERROR_UTF8;
+    expect:
+      output: "2|10|4|3|5|210435"
+
+  - id: errors.json_encode_codes
+    status: decided
+    source: |-
+      <?php foreach (["\xff", 1e999] as $v) { try { json_encode($v); } catch (JsonException $e) { echo $e->getCode(); } }
+      echo JSON_ERROR_UTF8, JSON_ERROR_INF_OR_NAN;
+    expect:
+      output: "5757"
+
+  - id: errors.json_depth_code
+    status: decided
+    source: |-
+      <?php $s='0'; $a=0; for ($i=0;$i<513;$i++) { $s='['.$s.']'; $a=[$a]; }
+      try { json_parse($s); } catch (JsonException $e) { echo $e->getCode()===JSON_ERROR_DEPTH; }
+      try { json_encode($a); } catch (JsonException $e) { echo $e->getCode()===JSON_ERROR_DEPTH; }
+    expect:
+      output: "11"
+
+  - id: errors.json_failure_preserves_input
+    status: decided
+    oracle: php
+    source: |-
+      <?php $s='{bad'; try { json_parse($s); } catch (JsonException) { echo $s, '{bad'; }
+    expect:
+      output: "{bad{bad"
+
+  - id: errors.failed_expression
+    status: decided
+    oracle: php
+    source: |-
+      <?php function failure() { throw new Exception('bad'); }
+      $a=[1]; $s=''; $s.='a';
+      try { $a[]=failure(); } catch (Throwable) {}
+      try { $s.=failure(); } catch (Throwable) {}
+      try { $a[0]=min(2, failure()); } catch (Throwable) {}
+      $s.='b'; echo $s,json_encode($a);
+    expect:
+      output: "ab[1]"
+
+  - id: errors.builder_conversion_failure
+    status: decided
+    source: |-
+      <?php $s=''; $s.='a'; try { $s.=new Error(); } catch (TypeError) {} $s.='b'; echo $s;
+    expect:
+      output: "ab"
+
+  - id: errors.file_failures
+    status: decided
+    files:
+      data/dir/file: "x"
+    source: |-
+      <?php $s='a'; $a=[];
+      try { $s.=file_get_contents('../outside'); } catch (RuntimeException) { echo 'p'; }
+      try { $a[]=file_get_contents('dir'); } catch (RuntimeException) { echo 'd'; }
+      try { $a[]=max(1,file_get_contents('missing')); } catch (RuntimeException) { echo 'm'; }
+      echo $s, count($a);
+    expect:
+      output: "pdma0"
+
+  - id: errors.pdo_path_class
+    status: decided
+    source: |-
+      <?php try { new PDO('sqlite:../outside'); } catch (PDOException $e) { echo $e->getCode(); }
+    expect:
+      output: "HY000"
+
+  - id: errors.pdo_other_code
+    status: decided
+    oracle: php
+    source: |-
+      <?php $db=new PDO('sqlite:app.db'); try { $db->prepare('SELECT * FROM absent'); } catch (PDOException $e) { echo $e->getCode(); }
+    expect:
+      output: "HY000"
+
+  - id: errors.pdo_transaction_and_reuse
+    status: decided
+    oracle: php
+    source: |-
+      <?php $db=new PDO('sqlite:app.db'); $db->prepare('CREATE TABLE t(v INTEGER UNIQUE)')->execute();
+      $q=$db->prepare('INSERT INTO t VALUES (?)'); $db->beginTransaction(); $q->execute([1]);
+      try { $q->execute([1]); } catch (PDOException $e) { echo $e->getCode()==='23000',str_contains($e->getMessage(),'UNIQUE'); }
+      $q->execute([2]); $db->commit(); $db->beginTransaction(); $q->execute([3]);
+      try { $q->execute([3]); } catch (PDOException) { $db->rollBack(); }
+      $r=$db->prepare('SELECT count(*) AS n FROM t'); $r->execute(); echo $r->fetch(PDO::FETCH_ASSOC)['n'];
+    expect:
+      output: "112"
+
+  - id: errors.pdo_constraint_kinds
+    status: decided
+    source: |-
+      <?php $db=new PDO('sqlite:app.db');
+      $db->prepare('CREATE TABLE p(id INTEGER PRIMARY KEY)')->execute();
+      $db->prepare('CREATE TABLE t(v INTEGER NOT NULL CHECK(v>0), p INTEGER REFERENCES p(id))')->execute();
+      $q=$db->prepare('INSERT INTO t VALUES (?,?)');
+      foreach ([[null,null,'NOT NULL'],[-1,null,'CHECK'],[1,2,'FOREIGN KEY']] as $v) {
+          try { $q->execute([$v[0],$v[1]]); } catch (PDOException $e) { echo $e->getCode(), str_contains($e->getMessage(),$v[2]), '|'; }
+      }
+    expect:
+      output: "230001|230001|230001|"
+
+  - id: errors.uncaught_script
+    status: decided
+    source: |-
+      <?php echo 'discard';
+      $e=new RuntimeException('<oops>');
+      throw $e;
+    expect:
+      error: uncaught-exception
+      status: 500
+      output_includes: ["line 2", "RuntimeException: &lt;oops&gt;"]
+      output_excludes: ["discard"]
+
+  - id: errors.uncaught_rethrow
+    status: decided
+    source: |-
+      <?php try {
+          echo 1/0;
+      } catch (Throwable $e) { throw $e; }
+    expect:
+      error: division-by-zero
+      status: 500
+      output_includes: ["line 2", "Division by zero"]
+
+  - id: errors.unknown_type_refused
+    status: decided
+    source: |-
+      <?php exit; new CustomError();
+    expect:
+      error: unsupported-feature
+
+  - id: errors.unknown_catch_refused
+    status: decided
+    source: |-
+      <?php exit; try {} catch (Error | CustomError $e) {}
+    expect:
+      error: unsupported-feature
+
+  - id: errors.construct_throwable_refused
+    status: decided
+    source: |-
+      <?php exit; new Throwable();
+    expect:
+      error: unsupported-feature
+
+  - id: errors.unsupported_method_refused
+    status: decided
+    source: |-
+      <?php exit; $e->getFile();
+    expect:
+      error: unsupported-feature
+
+  - id: errors.return_finally_refused
+    status: decided
+    source: |-
+      <?php exit; function f() { try {} finally { return 1; } }
+    expect:
+      error: unsupported-feature
+
+  - id: errors.break_finally_refused
+    status: decided
+    source: |-
+      <?php exit; while (true) { try {} finally { break; } }
+    expect:
+      error: unsupported-feature
+
+  - id: errors.continue_finally_refused
+    status: decided
+    source: |-
+      <?php exit; while (true) { try {} finally { continue; } }
+    expect:
+      error: unsupported-feature
+
+  - id: errors.goto_finally_refused
+    status: decided
+    source: |-
+      <?php exit; try {} finally { goto out; } out:
+    expect:
+      error: unsupported-feature
+
+  - id: errors.orphan_try
+    status: decided
+    source: |-
+      <?php try { echo 1; }
     expect:
       error: syntax-error
 

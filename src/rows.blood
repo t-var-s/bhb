@@ -41,7 +41,7 @@ priv fn run_query(mut st: State, mut db: bsqlite.Database, id: u64, params: Vec<
     db.set_clock_wall_ns(std.sys.Clock.wall().ns)
     let stmt = db.prepare(st.statements[id].sql) catch { e => fail database_error(db, e, line) }
     let result = try {
-        if stmt.parameter_count().to_u64() != st.statements[id].count { fail sql_error(line, "unsupported placeholder syntax") }
+        if stmt.parameter_count().to_u64() != st.statements[id].count { fail unsupported(line, "this placeholder syntax, use ? or :name", false) }
         if preparing { Value.Missing } else { read_rows(mut st, mut db, mut stmt, params, line)? }
     }
     let end = if result is .Err(_) { bsqlite.Statement.cancel(move stmt, mut db) } else { bsqlite.Statement.finish(move stmt, mut db) }

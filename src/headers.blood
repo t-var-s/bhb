@@ -5,10 +5,14 @@ priv struct WebHeader { name: str, value: str }
 priv fn valid_header(name: str, value: str) -> bool {
     if name.is_empty() || http.token_end(name, 0, name.len()) != name.len() ||
         http.field_value_end(value, 0, value.len()) != value.len() { return false }
+    !server_header(name)
+}
+
+priv fn server_header(name: str) -> bool {
     match std.text.ascii_lower_str(name) {
         "content-length" | "transfer-encoding" | "connection" | "upgrade" | "keep-alive" |
-        "status" | "trailer" | "proxy-connection" | "te" => false,
-        _ => true,
+        "status" | "trailer" | "proxy-connection" | "te" => true,
+        _ => false,
     }
 }
 
@@ -27,7 +31,7 @@ priv fn response_call(mut st: State, fun: Builtin, args: Vec<u64>, line: u64) ->
     let id = string_arg(mut st, st.regs[args[0]], line)?
     let replace = args.len() < 2 || boolean_arg(st, st.regs[args[1]], line)?
     let raw = st.strings[id].view_of()
-    if raw.len() > HEAD_LIMIT { fail type_error(line, "response header too long") }
+    if raw.len() > HEAD_LIMIT { fail Error { line, category: "type-error", message: "response header too long", fatal: true } }
     let colon = std.bytes.find_byte(raw, 0, raw.len(), ':')
     if colon == raw.len() { fail type_error(line, "expected a header name and value") }
     let name = std.text.from_utf8_slice(raw[..colon]) ?? ""
@@ -36,7 +40,7 @@ priv fn response_call(mut st: State, fun: Builtin, args: Vec<u64>, line: u64) ->
     let value = std.text.from_utf8_slice(raw[start..]) catch {
         std.Malformed { .. } => fail type_error(line, "expected a UTF-8 header value")
     }
-    if !valid_header(name, value) { fail type_error(line, "invalid or server-owned response header") }
+    if !valid_header(name, value) { fail Error { line, category: "type-error", message: "invalid or server-owned response header", fatal: server_header(name) } }
     let lower = std.text.ascii_lower_str(name)
     if lower == "location" && st.status != 201 && (st.status < 300 || st.status >= 400) { st.status = 302 }
     if replace || lower == "content-type" {
@@ -53,7 +57,7 @@ priv fn response_call(mut st: State, fun: Builtin, args: Vec<u64>, line: u64) ->
     }
     let h = WebHeader { name: move name, value: move value }
     st.header_bytes += header_size(h)
-    if st.header_bytes > HEAD_LIMIT { fail type_error(line, "response headers exceed limit") }
+    if st.header_bytes > HEAD_LIMIT { fail Error { line, category: "type-error", message: "response headers exceed limit", fatal: true } }
     charge(mut st, header_size(h), line)?
     st.headers.push(move h)
     .Null

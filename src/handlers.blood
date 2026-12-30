@@ -1,0 +1,111 @@
+namespace bhb
+
+@derive(Copy)
+priv struct Catch { kind: Kind, slot: u64, entry: u64 }
+
+priv struct Region { catches: Vec<Catch> = [], cleanup: u64 = NONE, after: u64 = NONE }
+
+@derive(Copy)
+priv enum Phase { Body, Catch, Finally }
+
+@derive(Copy)
+priv enum Action { Jump, Return, Throw }
+
+@derive(Copy)
+priv struct Transfer {
+    action: Action,
+    value: Value = .Null,
+    target: u64 = NONE,
+    remaining: u64 = 0,
+}
+
+priv struct Handler {
+    protected: u64,
+    calls: u64,
+    includes: u64,
+    phase: Phase = .Body,
+    pending: Transfer = Transfer { action: .Jump },
+}
+
+priv const HANDLER_BYTES: u64 = 128
+
+priv fn push_handler(mut st: State, move handler: Handler, line: u64) fails { Error } {
+    charge(mut st, HANDLER_BYTES, line)?
+    st.handlers.push(move handler)
+}
+
+priv fn finish_return(mut st: State, tree: Program, value: Value) -> u64 {
+    if (try st.frames.pop()) is .Ok(frame) {
+        let site = leave_function(mut st, move frame)
+        st.regs[site] = value
+        return tree.nodes[site].next
+    }
+    let .Ok(caller) = try st.callers.pop() else { return NONE }
+    st.active[caller.file] = false
+    caller.next
+}
+
+priv fn restore_scope(mut st: State, handler: Handler, line: u64) fails { Error } {
+    while st.frames.len() > handler.calls {
+        let frame = st.frames.pop() ?? fail syntax(line, "missing call frame")
+        let _ = leave_function(mut st, move frame)
+    }
+    while st.callers.len() > handler.includes {
+        let caller = st.callers.pop() ?? fail syntax(line, "missing include frame")
+        st.active[caller.file] = false
+    }
+}
+
+// references/implementations.md, Exceptions
+priv fn unwind(mut st: State, tree: Program, transfer: Transfer, line: u64) -> u64 fails { Error } {
+    let next = transfer
+    while !st.handlers.is_empty() {
+        if next.action is .Jump && next.remaining == 0 { return next.target }
+        let top = st.handlers.len() - 1
+        let handler = st.handlers[top].clone()
+        if next.action is .Return && (handler.calls != st.frames.len() || handler.includes != st.callers.len()) { break }
+        let protected = tree.regions[handler.protected]
+        if next.action is .Throw {
+            restore_scope(mut st, handler, line)?
+            let .Exception(id) = next.value else { fail syntax(line, "missing exception") }
+            if handler.phase is .Body {
+                for clause in protected.catches {
+                    step(mut st, 1, line)?
+                    if !catches(clause.kind, st.exceptions[id].kind) { continue }
+                    st.handlers[top].phase = .Catch
+                    if clause.slot != NONE {
+                        st.builders[clause.slot] = false
+                        st.vars[clause.slot] = next.value
+                    }
+                    return clause.entry
+                }
+            } else if handler.phase is .Finally && handler.pending.action is .Throw {
+                link_previous(mut st, next.value, handler.pending.value)?
+            }
+        }
+        if next.action is .Jump { next.remaining -= 1 }
+        if protected.cleanup != NONE && !(handler.phase is .Finally) {
+            st.handlers[top].phase = .Finally
+            st.handlers[top].pending = next
+            return protected.cleanup
+        }
+        st.handlers.truncate(top)
+        st.used -= HANDLER_BYTES
+    }
+    if next.action is .Return { return finish_return(mut st, tree, next.value) }
+    if next.action is .Throw && next.value is .Exception(id) { fail uncaught(st, id) }
+    next.target
+}
+
+priv fn finish_region(mut st: State, tree: Program, line: u64) -> u64 fails { Error } {
+    if st.handlers.is_empty() { fail syntax(line, "missing handler") }
+    let top = st.handlers.len() - 1
+    let handler = st.handlers[top].clone()
+    if handler.phase is .Finally {
+        st.handlers.truncate(top)
+        st.used -= HANDLER_BYTES
+        return unwind(mut st, tree, handler.pending, line)?
+    }
+    let after = tree.regions[handler.protected].after
+    unwind(mut st, tree, Transfer { action: .Jump, remaining: 1, target: after }, line)?
+}

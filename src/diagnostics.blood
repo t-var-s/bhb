@@ -17,8 +17,7 @@ priv fn keyword_error(line: u64, name: str, word: str) -> Option<Error> {
         "foreach" | "endforeach" | "break" | "continue" | "match" | "isset" | "unset" |
         "empty" | "and" | "or" | "xor" => syntax(line, "unexpected $name"),
         "exit" | "return" => unsupported(line, "exit or return in expressions", false),
-        "print" |
-        "try" | "catch" | "finally" | "throw" | "array" | "die" | "new" => unsupported(line, name, true),
+        "print" | "array" | "die" | "new" => unsupported(line, name, true),
         "function" => unsupported(line, "closures", false),
         "fn" => unsupported(line, "arrow functions", false),
         "class" | "interface" | "trait" | "enum" | "abstract" | "final" | "readonly" |
@@ -27,7 +26,7 @@ priv fn keyword_error(line: u64, name: str, word: str) -> Option<Error> {
         "switch" | "case" | "default" | "endswitch" | "do" | "list" |
         "declare" | "enddeclare" | "eval" | "extract" | "compact" | "__halt_compiler" |
         "__file__" | "__dir__" | "__line__" => unsupported(line, name, false),
-        "echo" => syntax(line, "unexpected echo"),
+        "echo" | "try" | "catch" | "finally" | "throw" => syntax(line, "unexpected $name"),
         _ => return .None,
     }
     .Some(move error)

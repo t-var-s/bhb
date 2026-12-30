@@ -3,12 +3,39 @@ namespace bhb
 @derive(Copy)
 priv struct Container { id: u64, object: bool, first: bool = true }
 
+priv fn json_failure(line: u64, code: i64, move message: str) -> Error {
+    Error { line, category: "json-syntax", code, message }
+}
+
 priv fn bad_json(line: u64) -> Error {
-    Error { line, category: "json-syntax", message: "invalid JSON input" }
+    json_failure(line, 4, "invalid JSON input")
+}
+
+priv fn invalid_json_token(bytes: [u8], at: u64, line: u64) -> Error {
+    if at >= bytes.len() { return bad_json(line) }
+    if bytes[at] == '"' && std.json.scan_string_span(bytes, at, .Reject).is_some() { return bad_json(line) }
+    if bytes[at] == '"' && std.json.scan_string_span(bytes, at, .Replace).is_some() {
+        return json_failure(line, 10, "unpaired UTF-16 surrogate")
+    }
+    let quoted = bytes[at] == '"'
+    let i = if quoted { at + 1 } else { at }
+    while i < bytes.len() {
+        if bytes[i] < 32 { return json_failure(line, 3, "unexpected control character") }
+        if bytes[i] >= 128 {
+            let (end, valid) = utf8_sequence(bytes, i)
+            if !valid { return json_failure(line, 5, "invalid UTF-8") }
+            i = end
+        } else if quoted && bytes[i] == '\\' {
+            let .Some(escaped) = std.json.decode_escape_at(bytes, i, .Reject) else { break }
+            i = escaped.next
+        } else { i += 1 }
+        if !quoted { break }
+    }
+    bad_json(line)
 }
 
 priv fn decoded_string(mut st: State, bytes: [u8], mut at: u64, line: u64) -> Value fails { Error } {
-    let .Some(span) = std.json.scan_string_span(bytes, at, .Reject) else { fail bad_json(line) }
+    let .Some(span) = std.json.scan_string_span(bytes, at, .Reject) else { fail invalid_json_token(bytes, at, line) }
     let end = span.end - 1
     let start = at + 1
     room(st, end - start + 48, line)?
@@ -34,7 +61,7 @@ priv fn decode_bytes(mut st: State, bytes: [u8], line: u64) -> Value fails { Err
         step(mut st, 1, line)?
         at = std.json.skip_ws(bytes, at)
         if stack.is_empty() && !(root is .Missing) {
-            if at != bytes.len() { fail bad_json(line) }
+            if at != bytes.len() { fail invalid_json_token(bytes, at, line) }
             return root
         }
         let key = Value.Missing
@@ -47,8 +74,11 @@ priv fn decode_bytes(mut st: State, bytes: [u8], line: u64) -> Value fails { Err
                 stack.truncate(top)
                 continue
             }
+            if at < bytes.len() && (bytes[at] == ']' || bytes[at] == '}') {
+                fail json_failure(line, 2, "mismatched JSON delimiters")
+            }
             if !parent.first {
-                if at >= bytes.len() || bytes[at] != ',' { fail bad_json(line) }
+                if at >= bytes.len() || bytes[at] != ',' { fail invalid_json_token(bytes, at, line) }
                 at = std.json.skip_ws(bytes, at + 1)
             }
             stack[top].first = false
@@ -56,7 +86,7 @@ priv fn decode_bytes(mut st: State, bytes: [u8], line: u64) -> Value fails { Err
                 let name = decoded_string(mut st, bytes, mut at, line)?
                 key = normalize(st, name, line)?
                 at = std.json.skip_ws(bytes, at)
-                if at >= bytes.len() || bytes[at] != ':' { fail bad_json(line) }
+                if at >= bytes.len() || bytes[at] != ':' { fail invalid_json_token(bytes, at, line) }
                 at = std.json.skip_ws(bytes, at + 1)
             }
         }
@@ -72,10 +102,10 @@ priv fn decode_bytes(mut st: State, bytes: [u8], line: u64) -> Value fails { Err
                     .Numeric(n)
                 },
                 .Open | .OpenList => {
-                    if stack.len() >= 511 { fail Error { line, category: "json-syntax", message: "maximum JSON depth exceeded" } }
+                    if stack.len() >= 511 { fail json_failure(line, 1, "maximum JSON depth exceeded") }
                     .Array(new_array(mut st, line)?)
                 },
-                _ => fail bad_json(line),
+                _ => fail invalid_json_token(bytes, start, line),
             }
         }
         if stack.is_empty() { root = v }
@@ -87,7 +117,7 @@ priv fn decode_bytes(mut st: State, bytes: [u8], line: u64) -> Value fails { Err
 priv fn decode_json(mut st: State, first: Value, line: u64) -> Value fails { Error } {
     let id = string_arg(mut st, first, line)?
     let input = std.mem.replace(mut st.strings[id], std.bytes.Bytes.new())
-    let result = decode_bytes(mut st, input, line)?
+    let result = try decode_bytes(mut st, input, line)
     st.strings[id] = move input
-    result
+    result?
 }

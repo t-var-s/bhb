@@ -67,7 +67,8 @@ priv fn command(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys
         Error { line, category, message, .. } => {
             let file = names[line >> 32].replace("\n", "\\n").replace("\r", "\\r").replace(":", "\\x3a")
             let row = line & 0xffffffff
-            return report("$file:$row: $category: $message", 1)
+            let detail = message.replace("\n", "\\n").replace("\r", "\\r")
+            return report("$file:$row: $category: $detail", 1)
         }
     }
     std.sys.Stdio.write_out_no_sigpipe(output) catch {

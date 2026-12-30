@@ -1,0 +1,124 @@
+namespace bhb
+
+test "pending return values survive writes, recursive calls and collection in finally" {
+    provide { std.sys.Host, std.os.Libc, std.sys.FsSys, Directory } {
+        check_collection(r#"<?php
+            function result($n) {
+                $v=['key'. $n => ['v'. $n]];
+                try { return $v; }
+                finally {
+                    $v['key'.$n][]='changed';
+                    if ($n) echo result($n-1)['key0'][0];
+                    foreach ([1,2] as $i) { $trash=['gone'.$i]; }
+                }
+            }
+            echo json_encode(result(1));"#, r#"v0{"key1":["v1"]}"#)?
+    }
+}
+
+test "collection traces pending exceptions, previous chains, arrays and suspended arguments" {
+    provide { std.sys.Host, std.os.Libc, std.sys.FsSys, Directory } {
+        check_collection(r#"<?php
+            function fail_twice() {
+                try { throw new Exception('old' . 1); }
+                finally {
+                    foreach ([1,2] as $n) $junk=new Error('junk'.$n);
+                    throw new Error('new' . 2, 0, new Exception('middle' . 3));
+                }
+            }
+            function read_pair($a,$b) { return $a[0]->getMessage().$b; }
+            function nested() {
+                try { fail_twice(); }
+                catch (Throwable $e) {
+                    $list=[$e]; unset($e);
+                    foreach ([1,2] as $i) {}
+                    $e=$list[0];
+                    return $e->getMessage().$e->getPrevious()->getMessage().$e->getPrevious()->getPrevious()->getMessage();
+                }
+            }
+            echo read_pair([new Exception('saved' . 4)], nested());"#, "saved4new2middle3old1")?
+    }
+}
+
+test "exceptions unwind recursive calls and restore both foreach snapshots" {
+    provide { std.sys.Host, std.os.Libc, std.sys.FsSys, Directory } {
+        check_collection(r#"<?php
+            function dive($n) {
+                if ($n) return dive($n-1);
+                foreach ([1,2] as $i) { $junk='garbage'.$i; }
+                throw new RuntimeException('deep'. $n);
+            }
+            foreach (['x' . 1,'y' . 2] as $a) {
+                foreach (['a' . 1,'b' . 2] as $b) {
+                    try { dive(3000); }
+                    catch (Exception $e) { echo $a,$b,$e->getMessage(); }
+                }
+            }"#, "x1a1deep0x1b2deep0y2a1deep0y2b2deep0")?
+    }
+}
+
+test "unwinding an include restores its active flag and keeps its once flag" {
+    provide { std.sys.Host, std.os.Libc, std.sys.FsSys, Directory } {
+        check_collection(r#"<?php
+            foreach (['a' . 1, 'b' . 2] as $v) {
+                try { include 'part.bhb'; }
+                catch (Error $e) { echo $v,$e->getMessage(); }
+                include_once 'part.bhb';
+            }"#, "Fa1x2Fb2x2", r#"<?php
+            try { throw new Error('x' . 2); }
+            finally { foreach ([1,2] as $i) {} echo 'F'; }"#)?
+    }
+}
+
+test "finally transfer targets survive collection and nested loop exits" {
+    provide { std.sys.Host, std.os.Libc, std.sys.FsSys, Directory } {
+        check_collection(r#"<?php
+            foreach ([0,1,2] as $n) {
+                try {
+                    foreach ([1,2] as $v) {
+                        try { if (!$n) continue 2; break 2; }
+                        finally { foreach ([1] as $i) {} echo 'i'.$n; }
+                    }
+                } finally { foreach ([1] as $j) {} echo 'o'.$n; }
+            }"#, "i0o0i1o1")?
+    }
+}
+
+test "rethrows retain original lines, categories and diagnostics" {
+    provide { std.sys.Host, std.os.Libc, std.sys.FsSys, Directory } {
+        let source = "<?php\ntry {\n 1/0;\n} catch (Error $$e) {\n throw $$e;\n}"
+        let first = try render(source, compile_test(source)?)
+        assert first is .Err(err) && err.line == 3 && err.category == "division-by-zero" && err.message == "Division by zero"
+        let script = "<?php\n$$e=new RuntimeException('text');\nthrow $$e;"
+        let second = try render(script, compile_test(script)?)
+        assert second is .Err(err) && err.line == 2 && err.category == "uncaught-exception" && err.message == "RuntimeException: text"
+        let method = try compile_test(r#"<?php if(false) $e->getTrace();"#)
+        assert method is .Err(err) && err.message.contains("getMessage, getCode and getPrevious")
+    }
+}
+
+test "collector discards unreachable exception objects and previous chains" {
+    provide { std.sys.Host, std.os.Libc, std.sys.FsSys, Directory } {
+        let source = r#"<?php for($i=0;$i<30;$i++) {
+            try { throw new Error('m'.$i, 1, new Exception('p'.$i)); }
+            catch(Throwable $e) { unset($e); }
+        }"#
+        let tree = compile_test(source)?
+        let st = run_program(source, tree, 0)?
+        assert st.exceptions.is_empty() && st.handlers.is_empty() && st.strings.len() == st.constants
+    }
+}
+
+test "direct field output preserves both source lines and the step budget" {
+    provide { std.sys.Host, std.os.Libc, std.sys.FsSys, Directory } {
+        let missing = "<?php\n echo\n $$row['name'];"
+        let first = try render(missing, compile_test(missing)?)
+        assert first is .Err(err) && err.line == 3 && err.category == "undefined-variable"
+        let invalid = "<?php $$row=['name'=>new Error()];\n echo\n $$row['name'];"
+        let second = try render(invalid, compile_test(invalid)?)
+        assert second is .Err(err) && err.line == 2 && err.category == "type-error"
+        let source = r#"<?php $row=['name'=>'a']; echo $row['name'];"#
+        let st = execute(source, compile_test(source)?)?
+        assert st.steps == 5
+    }
+}

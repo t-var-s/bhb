@@ -6,6 +6,8 @@ priv struct Trace {
     arrays: Vec<u64>,
     strings: Vec<u64>,
     handles: Vec<bool>,
+    exceptions: Vec<u64>,
+    live_exceptions: Vec<u64> = [],
     pending: Vec<u64> = [],
     next_string: u64,
     constants: u64,
@@ -13,6 +15,13 @@ priv struct Trace {
 
 priv fn relocate(mut trace: Trace, value: Value) -> Value {
     match value {
+        .Exception(id) => {
+            if trace.exceptions[id] == NONE {
+                trace.exceptions[id] = trace.live_exceptions.len()
+                trace.live_exceptions.push(id)
+            }
+            .Exception(trace.exceptions[id])
+        },
         .Statement(id) => {
             trace.handles[id] = true
             value
@@ -39,6 +48,7 @@ priv fn relocate(mut trace: Trace, value: Value) -> Value {
 // references/implementations.md, Interpreter shape
 priv fn collect(mut st: State, tree: Program, pc: u64, interval: u64, line: u64) fails { Error } {
     let trace = Trace {
+        exceptions: Vec.filled(st.exceptions.len(), NONE),
         handles: Vec.filled(st.statements.len(), false),
         arrays: Vec.filled(st.arrays.len(), NONE),
         strings: Vec.filled(st.strings.len() - st.constants, NONE),
@@ -47,6 +57,9 @@ priv fn collect(mut st: State, tree: Program, pc: u64, interval: u64, line: u64)
     }
     st.body = relocate(mut trace, st.body)
     for i in 0..st.vars.len() { st.vars[i] = relocate(mut trace, st.vars[i]) }
+    for handler in mut st.handlers {
+        handler.pending.value = relocate(mut trace, handler.pending.value)
+    }
     for frame in mut st.frames {
         for entry in mut frame.saved { entry.value = relocate(mut trace, entry.value) }
     }
@@ -93,6 +106,17 @@ priv fn collect(mut st: State, tree: Program, pc: u64, interval: u64, line: u64)
         arrays.push(move a)
     }
     st.arrays = move arrays
+    let exceptions: Vec<Exception> = []
+    while exceptions.len() < trace.live_exceptions.len() {
+        let id = trace.live_exceptions[exceptions.len()]
+        let item = st.exceptions[id].clone()
+        item.message = relocate(mut trace, item.message)
+        item.code = relocate(mut trace, item.code)
+        item.previous = relocate(mut trace, item.previous)
+        exceptions.push(move item)
+    }
+    st.exceptions = move exceptions
+    used += st.handlers.len() * HANDLER_BYTES + st.exceptions.len() * EXCEPTION_BYTES
     let strings = Vec.filled(trace.next_string, std.bytes.Bytes.new())
     for i in 0..st.constants {
         strings[i] = std.mem.replace(mut st.strings[i], std.bytes.Bytes.new())

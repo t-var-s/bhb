@@ -1,14 +1,12 @@
 namespace bhb
 
-priv fn run_page(app: str, data: str, req: WebInput, mut names: Vec<str>)
+priv fn run_page(fd: std.os.Fd, app: str, data: str, req: WebInput, mut names: Vec<str>)
     -> State needs { std.sys.Clock, std.sys.Random, std.sys.Fs, std.os.Libc, Directory } fails { Error, std.sys.IoError, std.os.Errno } {
     let seed = std.crypto.SipKey.random()?
-    let root = std.os.DirFd.open_dir(app)?
-    defer std.os.DirFd.close_quiet(move root)
-    let fd = open_include(root, req.script, data_identity(root, data)?, 1, true)?
-    defer std.sys.Fs.close_quiet(move fd)
     let (source, tree) = compile_entry(fd, app, data, seed, mut names)?
-    run_program(source, tree, COLLECTION_INTERVAL, req)?
+    let st = run_program(source, tree, COLLECTION_INTERVAL, req)?
+    if st.status < 200 { fail type_error(1, "an informational status requires a final response") }
+    st
 }
 
 priv fn child() -> u8 needs { std.sys.Stdio, std.sys.Clock, std.sys.Fs, std.sys.Random, std.os.Libc, Directory }
@@ -19,18 +17,19 @@ priv fn child() -> u8 needs { std.sys.Stdio, std.sys.Clock, std.sys.Fs, std.sys.
     }
     let (app, data, req) = decode_request(input)?
     let names: Vec<str> = [req.script.clone()]
-    let st = run_page(app, data, req, mut names) catch {
+    let st = try {
+        let root = std.os.DirFd.open_dir(app)?
+        defer std.os.DirFd.close_quiet(move root)
+        let fd = open_include(root, req.script, data_identity(root, data)?, 1, true)?
+        defer std.sys.Fs.close_quiet(move fd)
+        run_page(fd, app, data, req, mut names)?
+    } catch {
         Error { line, category, message, .. } => {
             let frame = encode_error(names[line >> 32], Error { line, category, message })
             std.sys.Stdio.write_out_no_sigpipe(frame)?
             return 0
         },
         std.os.Errno { .. } | std.sys.IoError { .. } => return 1,
-    }
-    if st.status < 200 {
-        let frame = encode_error(req.script, type_error(1, "an informational status requires a final response"))
-        std.sys.Stdio.write_out_no_sigpipe(frame)?
-        return 0
     }
     let head = encode_response(st)
     std.sys.Stdio.write_out_no_sigpipe(head)?

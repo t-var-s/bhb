@@ -7,7 +7,7 @@ priv fn valid_header(name: str, value: str) -> bool {
         http.field_value_end(value, 0, value.len()) != value.len() { return false }
     match std.text.ascii_lower_str(name) {
         "content-length" | "transfer-encoding" | "connection" | "upgrade" | "keep-alive" |
-        "trailer" | "proxy-connection" | "te" => false,
+        "status" | "trailer" | "proxy-connection" | "te" => false,
         _ => true,
     }
 }

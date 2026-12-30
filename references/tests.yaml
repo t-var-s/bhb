@@ -1329,3 +1329,90 @@ tests:
     expect:
       output: ""
       after: standard error names undefined-variable, index.bhb and line 1, and the exit status is not zero
+
+  - id: cgi.get
+    status: decided
+    source: |-
+      <?php echo $_GET['x'], $_SERVER['REQUEST_METHOD'], $_SERVER['REQUEST_URI'], $_SERVER['QUERY_STRING'], $_SERVER['SCRIPT_NAME'], $_SERVER['REMOTE_ADDR'], $_SERVER['HTTPS'], $_SERVER['HTTP_HOST'], $_SERVER['HTTP_X_TITLE'], $_SERVER['HTTP_PROXY'] ?? 'safe';
+    request:
+      path: /?x=a+b
+      headers: {X-Title: hello, Proxy: untrusted}
+      env: {REMOTE_ADDR: "192.0.2.1", HTTPS: "on"}
+    expect:
+      headers: {Content-Type: "text/html; charset=UTF-8"}
+      output: "a bGET/?x=a+bx=a+b/index.bhb192.0.2.1onlocalhosthellosafe"
+
+  - id: cgi.form
+    status: decided
+    source: |-
+      <?php echo $_POST['a'][0], $_SERVER['CONTENT_LENGTH'], request_body();
+    request:
+      method: POST
+      headers: {Content-Type: "application/x-www-form-urlencoded; charset=UTF-8"}
+      body: "a[]=x+y"
+    expect: {output: "x y7a[]=x+y"}
+
+  - id: cgi.raw
+    status: decided
+    source: |-
+      <?php echo array_count($_POST), $_SERVER['CONTENT_TYPE'], request_body();
+    request:
+      method: POST
+      headers: {Content-Type: application/octet-stream}
+      body: "a=\0b"
+    expect: {output: "0application/octet-streama=\0b"}
+
+  - id: cgi.redirect
+    status: decided
+    source: "<?php header('Location: /next');"
+    request: {}
+    expect: {status: 302, headers: {Location: /next}, output: ""}
+
+  - id: cgi.status
+    status: decided
+    source: "<?php http_response_code(201); header('X-Result: done'); echo 'created';"
+    request: {}
+    expect: {status: 201, headers: {X-Result: done}, output: created}
+
+  - id: cgi.error
+    status: decided
+    source: "discard<?php echo $missing;"
+    request: {}
+    expect:
+      status: 500
+      output_includes: ["<h1>BHB error</h1>", "undefined-variable in index.bhb on line 1"]
+      output_excludes: [discard, "<?php"]
+
+  - id: cgi.ignores_arguments
+    status: decided
+    source: "<?php echo $_SERVER['QUERY_STRING'];"
+    request:
+      path: /index.bhb?--data+/+--bhb-worker-v1
+      args: [/path/to/launcher, --data, /, --bhb-worker-v1]
+    expect: {output: "--data+/+--bhb-worker-v1"}
+
+  - id: cgi.no_source
+    status: decided
+    source: "unused"
+    files: {page.BHB: "<?php echo 'rendered';"}
+    request: {path: /page.BHB}
+    expect: {output: rendered}
+
+  - id: cgi.denies_data
+    status: decided
+    source: "unused"
+    files: {data/secret.bhb: "private"}
+    request: {path: /data/secret.bhb}
+    expect: {status: 404, output: "Not found"}
+
+  - id: cgi.oversized
+    status: decided
+    source: "unreachable"
+    request: {method: POST, headers: {Content-Length: "8388609"}}
+    expect: {status: 413, output_excludes: [unreachable]}
+
+  - id: cgi.bad_length
+    status: decided
+    source: "unreachable"
+    request: {method: POST, headers: {Content-Length: "2x"}}
+    expect: {status: 400, output_excludes: [unreachable]}

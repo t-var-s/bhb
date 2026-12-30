@@ -12,6 +12,8 @@ import time
 
 
 def server_case(case):
+    if case["id"].startswith("cgi."):
+        return False
     return (case["id"].startswith(("http.", "isolation.", "serve."))
             or case["id"] in ("limits.parser_never_crashes_the_process", "sqlite.concurrent_writers_both_succeed")
             or "request" in case or "requests" in case or "status" in case.get("expect", {}))

@@ -233,6 +233,14 @@ The parent runs pkg/http's BoundServer with a plain TCP listener and run_on_sign
 - The default content type is text/html with charset=UTF-8. header accepts a UTF-8 field line and an optional replacement boolean. It replaces matching names case-insensitively by default. Content-Type always has a single value. Location selects 302 unless the current status is 201 or in the 300 range. Header names must be HTTP tokens. Values reject invalid control bytes. Framing and connection headers belong to the server. Response headers have a 64 KiB budget including 64 bytes per entry.
 - http_response_code returns the previous status and accepts a replacement from 100 through 599. An informational status must be followed by a final status of at least 200 before the HTTP response ends.
 
+## Experimental CGI comparison
+
+bhb cgi runs one request for the Apache comparison. Production use remains deferred. On macOS an executable text file containing just #!/absolute/path/build/bhb cgi and a newline works as the ScriptAlias target of an Action. Use a short absolute path without spaces. Linux also accepts a single optional interpreter argument on a shebang. It needs an executable filesystem, a path within the kernel's shebang limit and the appropriate Apache CGI module (typically mod_cgid with a threaded MPM). Linux has not been tested.
+
+- Only the first argument selects cgi. The launcher path and any extra arguments from an indexed query are ignored. DOCUMENT_ROOT supplies the application directory, BHB_DATA defaults to data under it and the comparison sets it outside the document root. Apache supplies the decoded PATH_INFO, falling back to PATH_TRANSLATED under the document root. The path is never decoded a second time. Apache handles static files and must route every case spelling of the .bhb extension through the handler.
+- CGI uses the local server's path checks, form and query limits, evaluator, response header rules and development error pages. It takes REMOTE_ADDR and HTTPS from the server. Neither web mode exposes HTTP_PROXY to scripts. Status is a reserved response field. CGI sees only the headers and body Apache forwards, with CGI header names and a decimal CONTENT_LENGTH for nonempty input. It cannot recover original header spelling or duplicates.
+- The process buffers the response and sends nothing until evaluation finishes. The comparison sets Apache TimeOut to 30 seconds so mod_cgi bounds its wait for output. This is an I/O timeout, not an independent wall-clock watchdog. A direct invocation has no parent enforcing that deadline. Apache handles crashes and timeouts with its own errors. The same SQLite memory caveat applies here.
+
 ## Production (deferred until Blood is predictable; candidates)
 
 - The local server hardened for production, behind Caddy or nginx for TLS, compression and static files. It already isolates requests in child processes; the parent still needs a process supervisor.

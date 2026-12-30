@@ -1,0 +1,96 @@
+namespace bhb
+
+priv fn cgi_script(app: str) -> str needs { std.sys.Env } fails { Error } {
+    let path = std.sys.Env.var("PATH_INFO") ?? ""
+    if path.is_empty() {
+        let translated = std.sys.Env.var("PATH_TRANSLATED") ?? ""
+        if !translated.starts_with(app) { fail forbidden_path(1) }
+        path = translated[app.len()..].clone()
+    }
+    if !path.starts_with("/") { fail forbidden_path(1) }
+    let bytes = std.bytes.Bytes.new()
+    bytes.push_str(path[1..])
+    let script = checked_path(bytes)?
+    if !std.text.ascii_lower_str(script).ends_with(".bhb") { fail forbidden_path(1) }
+    script
+}
+
+priv fn cgi_headers(mut req: WebInput) -> bool needs { std.sys.Env } {
+    let count: u64 = 0
+    for entry in std.sys.Env.vars_bytes() {
+        let key = entry.key.to_str() ?? ""
+        if key == "HTTP_PROXY" { continue }
+        if key.starts_with("HTTP_") { key = key[5..].clone() }
+        else if key != "CONTENT_LENGTH" && key != "CONTENT_TYPE" { continue }
+        count += 1
+        if key.is_empty() || http.token_end(key, 0, key.len()) != key.len() ||
+            http.field_value_end(entry.value, 0, entry.value.len()) != entry.value.len() { return false }
+        req.headers.push_str("$key: ")
+        req.headers.push_bytes(entry.value)
+        req.headers.push_str("\r\n")
+    }
+    count <= 128 && req.target.len() + req.method.len() + req.headers.len() + 14 <= HEAD_LIMIT
+}
+
+priv fn cgi_page(method: str) -> http.Response
+    needs { std.sys.Env, std.sys.Stdio, std.sys.Clock, std.sys.Random, std.sys.Fs, std.os.Libc, std.sys.FsSys, Directory }
+    fails { Error, std.os.Errno, std.sys.IoError, BadFrame } {
+    let app = std.sys.Env.var("DOCUMENT_ROOT") ?? ""
+    let data = absolute_path(std.sys.Env.var("BHB_DATA") ?? std.path.join(app, "data"))?
+    if !app.starts_with("/") || app.len() > 4096 || data.len() > 4096 { fail forbidden_path(1) }
+    let script = cgi_script(app)?
+    let root = std.os.DirFd.open_dir(app)?
+    defer std.os.DirFd.close_quiet(move root)
+    let id = data_identity(root, data)?
+    check_app_root(root, id)?
+    let fd = open_include(root, script, id, 1, true)?
+    defer std.sys.Fs.close_quiet(move fd)
+    let _ = web_stat(fd)?
+    let https = std.sys.Env.var("HTTPS") ?? ""
+    let req = WebInput { method: method.clone(), script: script.clone(), remote: std.sys.Env.var("REMOTE_ADDR") ?? "",
+        https: if std.text.ascii_lower_str(https) == "off" { "" } else { https.clone() } }
+    let query = std.sys.Env.var("QUERY_STRING") ?? ""
+    let uri = std.sys.Env.var("REQUEST_URI") ?? "/$script"
+    let end = std.bytes.find_byte(uri, 0, uri.len(), '?')
+    req.target.push_str(uri[..end])
+    if end < uri.len() || !query.is_empty() { req.target.push_str("?$query") }
+    if !cgi_headers(mut req) { return http.Response.text(431, "Invalid request headers") }
+    let length = std.sys.Env.var("CONTENT_LENGTH") ?? "0"
+    let digits: [u8] = length
+    for c in digits {
+        if c < '0' || c > '9' { return http.Response.text(400, "Invalid Content-Length") }
+    }
+    let n = std.num.parse_u64(length) ?? return http.Response.text(400, "Invalid Content-Length")
+    if n > BODY_LIMIT { return http.Response.text(413, "Request body exceeds 8 MiB") }
+    while req.body.len() < n {
+        if std.sys.Stdio.read_in_max(mut req.body, n - req.body.len())? == 0 { return http.Response.text(400, "Incomplete body") }
+    }
+    let content_type = std.sys.Env.var("CONTENT_TYPE") ?? ""
+    if validate_input(method == "POST", content_type, query, req.body, mut req.form) is .Some(error) { return error }
+    let names: Vec<str> = [script.clone()]
+    let st = run_page(fd, app, data, req, mut names) catch {
+        Error { line, category, message, .. } => return developer_error(category, names[line >> 32], line & 0xffffffff, message),
+        std.os.Errno { .. } | std.sys.IoError { .. } => return developer_error("worker-error", script, 1, "Request process failed"),
+    }
+    let response = page_response(st.status)
+    for h in st.headers { add_response_header(mut response, h.name, h.value)? }
+    if st.status != 204 && st.status != 304 { response.body = .Bytes(st.output.into_vec()) }
+    response
+}
+
+priv fn cgi() -> u8
+    needs { std.sys.Env, std.sys.Stdio, std.sys.Clock, std.sys.Random, std.sys.Fs, std.os.Libc, std.sys.FsSys, Directory }
+    fails { std.sys.IoError } {
+    let method = std.sys.Env.var("REQUEST_METHOD") ?? ""
+    let response = match method {
+        "GET" | "HEAD" | "POST" | "PUT" | "PATCH" | "DELETE" | "OPTIONS" => cgi_page(method) catch {
+            BadFrame {} => http.Response.text(500, "Invalid response"),
+            Error { .. } | std.os.Errno { .. } | std.sys.IoError { .. } => http.Response.text(404, "Not found"),
+        },
+        _ => http.Response.text(405, "Method not allowed"),
+    }
+    let head = "Status: ${response.status}\r\nContent-Type: ${response.content_type}\r\n${response.headers}\r\n"
+    std.sys.Stdio.write_out_no_sigpipe(head)?
+    if method != "HEAD" { std.sys.Stdio.write_out_no_sigpipe(response.body.as_bytes())? }
+    0
+}

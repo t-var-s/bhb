@@ -114,3 +114,14 @@ sqlite.function_result_in_sql_refused
 sqlite.current_timestamp_is_not_frozen
 sqlite.database_outside_data_directory_refused
 sqlite.concurrent_writers_both_succeed
+cgi.get
+cgi.form
+cgi.raw
+cgi.redirect
+cgi.status
+cgi.error
+cgi.ignores_arguments
+cgi.no_source
+cgi.denies_data
+cgi.oversized
+cgi.bad_length

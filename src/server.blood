@@ -5,6 +5,10 @@ priv struct ServerSettings { binary: str, app: str, data: str }
 priv fn web_path(path: [u8]) -> str fails { Error } {
     if path.is_empty() || path[0] != '/' || path.len() > 12288 { fail forbidden_path(1) }
     let bytes = unquote_bytes(path[1..], false)?
+    checked_path(bytes)?
+}
+
+priv fn checked_path(bytes: std.bytes.Bytes) -> str fails { Error } {
     if bytes.len() > 4096 { fail forbidden_path(1) }
     for c in bytes.view_of() {
         if c < 32 || c == 127 || c == '\\' || c == ':' { fail forbidden_path(1) }
@@ -20,6 +24,24 @@ priv fn web_path(path: [u8]) -> str fails { Error } {
     name
 }
 
+priv fn validate_input(post: bool, content_type: str, query: [u8], body: [u8], mut form: bool) -> Option<http.Response> {
+    let kind = std.text.ascii_lower_str(content_type)
+    let end = std.bytes.find_byte(kind, 0, kind.len(), ';')
+    let media = kind[..end].trim()
+    if media.starts_with("multipart/") { return .Some(http.Response.text(415, "Multipart uploads are not supported")) }
+    form = post && media == "application/x-www-form-urlencoded"
+    let count: u64 = 0
+    let _ = fields(query, mut count) catch { e => return .Some(http.Response.text(400, e.message)) }
+    if form { let _ = fields(body, mut count) catch { e => return .Some(http.Response.text(400, e.message)) } }
+    .None
+}
+
+priv fn web_stat(fd: std.os.Fd) -> std.sys.Stat needs { std.sys.Fs } fails { Error, std.sys.IoError } {
+    let stat = std.sys.Fs.stat_fd(fd)?
+    if !(stat.kind is .File) || stat.nlink != 1 { fail forbidden_path(1) }
+    stat
+}
+
 priv fn route(settings: ServerSettings, req: http.Request, direct: bool) -> http.Response
     needs { std.sys.Fs, std.os.Libc, std.sys.Process, Activity } fails { Error, std.os.Errno, std.sys.IoError } {
     let name = web_path(req.path())?
@@ -28,8 +50,7 @@ priv fn route(settings: ServerSettings, req: http.Request, direct: bool) -> http
     let data = data_identity(root, settings.data)?
     let fd = open_include(root, name, data, 1, true)?
     defer std.sys.Fs.close_quiet(move fd)
-    let stat = std.sys.Fs.stat_fd(fd)?
-    if !(stat.kind is .File) || stat.nlink != 1 { return http.Response.text(404, "Not found") }
+    let stat = web_stat(fd)?
     if !std.text.ascii_lower_str(name).ends_with(".bhb") {
         if !(req.method() is .Get | .Head) { return http.Response.text(405, "Method not allowed") }
         if stat.len > BODY_LIMIT { return http.Response.text(413, "Static file exceeds 8 MiB") }
@@ -38,14 +59,10 @@ priv fn route(settings: ServerSettings, req: http.Request, direct: bool) -> http
         return http.Response { status: 200, content_type: mime, headers: "", body: .Bytes(bytes.into_vec()) }
     }
     if direct { return http.Response.text(404, "Not found") }
-    let kind = std.text.ascii_lower_str(req.header("Content-Type") ?? "")
-    let end = std.bytes.find_byte(kind, 0, kind.len(), ';')
-    let media = kind[..end].trim()
-    if media.starts_with("multipart/") { return http.Response.text(415, "Multipart uploads are not supported") }
-    let form = req.method() is .Post && media == "application/x-www-form-urlencoded"
-    let count: u64 = 0
-    let _ = fields(req.query(), mut count) catch { e => return http.Response.text(400, e.message) }
-    if form { let _ = fields(req.body_bytes(), mut count) catch { e => return http.Response.text(400, e.message) } }
+    let form = false
+    if validate_input(req.method() is .Post, req.header("Content-Type") ?? "", req.query(), req.body_bytes(), mut form) is .Some(error) {
+        return error
+    }
     Activity.enter()
     defer Activity.leave()
     send_job(settings, req, name, form, data.is_some()) catch {

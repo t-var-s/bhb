@@ -84,7 +84,7 @@ def load_cases():
             raise ValueError(f"{name}: unknown status {case['status']!r}")
         if "oracle" in case and case["oracle"] != "php":
             raise ValueError(f"{name}: unknown oracle {case['oracle']!r}")
-        check_keys(name, case.get("request", {}), REQUEST_KEYS)
+        check_keys(name, case.get("request", {}), REQUEST_KEYS + (" env args" if name.startswith("cgi.") else ""))
         for request in case.get("requests", []):
             check_keys(name, request, REQUEST_KEYS + " expect")
             check_expect(name, request["expect"])
@@ -160,15 +160,18 @@ def php_version(binary):
     return match[1].decode()
 
 
-def cgi_request(request, app):
-    launcher = app.parent / "cgi.php"
-    launcher.write_bytes(b"<?php chdir(__DIR__ . '/app/data'); require __DIR__ . '/app/index.bhb';")
+def cgi_request(request, app, php=True):
     uri = request.get("path", "/index.bhb")
     body = request.get("body", "").encode()
-    env = dict(os.environ, REDIRECT_STATUS="200", SCRIPT_FILENAME=str(launcher),
+    env = dict(DOCUMENT_ROOT=str(app), PATH_INFO=uri.partition("?")[0],
                SCRIPT_NAME=uri.partition("?")[0], REQUEST_URI=uri,
                REQUEST_METHOD=request.get("method", "GET"), QUERY_STRING=uri.partition("?")[2],
                HTTP_HOST="localhost", REMOTE_ADDR="127.0.0.1", CONTENT_LENGTH=str(len(body)))
+    if php:
+        launcher = app.parent / "cgi.php"
+        launcher.write_bytes(b"<?php chdir(__DIR__ . '/app/data'); require __DIR__ . '/app/index.bhb';")
+        env = dict(os.environ, **env, REDIRECT_STATUS="200", SCRIPT_FILENAME=str(launcher))
+    env.update(request.get("env", {}))
     for key, value in request.get("headers", {}).items():
         key = key.upper().replace("-", "_")
         env[key if key in ("CONTENT_TYPE", "CONTENT_LENGTH") else "HTTP_" + key] = value
@@ -191,6 +194,11 @@ def invoke(case, app, args):
         (data / "link").symlink_to(outside)
 
     if args.target == "bhb":
+        if case["id"].startswith("cgi."):
+            request = case["request"]
+            env, body = cgi_request(request, app, php=False)
+            return subprocess.run([args.bhb, "cgi", *request.get("args", [])], env=env, input=body,
+                                  cwd=app.parent, capture_output=True, timeout=args.timeout)
         if server_case(case):
             return run_server_case(case, app, args)
         return subprocess.run([args.bhb, "run", entry], cwd=app, input=b"",
@@ -257,6 +265,8 @@ def compare(case, app, result, started):
         expected["stderr"] = b""
     if needs_http(case):
         actual["status"], headers, body = cgi_response(body)
+        if case["id"].startswith("cgi.") and b"status" not in headers:
+            return "missing CGI Status"
         expected["status"] = expect.get("status", 200)
         for key, value in expect.get("headers", {}).items():
             expected[f"header {key}"] = value.encode()

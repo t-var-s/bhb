@@ -1,7 +1,7 @@
 <img width="1200" height="900" alt="bhb_banner" src="https://github.com/user-attachments/assets/7cc603f1-de6e-4661-adce-7672ac4b3d0b" />
 
 
-BHB is a small PHP-inspired language that is exploring the benefits of [Blood](https://github.com/anomalyco/blood). Today it runs server-rendered CRUD applications. Command-line scripts are the likely next direction.
+BHB is a small PHP-inspired language exploring the benefits of [Blood](https://github.com/anomalyco/blood). Today it can run server-rendered CRUD applications, but command-line scripts are likely the next focus.
 
 BHB is not PHP and does not yet run PHP files. It escapes HTML by default, stops on mistakes PHP only warns about, and names its functions consistently. It still accepts <?php tags, PHP's syntax and many of PHP's own function names.
 

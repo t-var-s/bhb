@@ -1,6 +1,6 @@
 # BHB implementations
 
-Technical decisions and candidates that follow from specifications.md. The toolchain, interpreter through built-in exception types, local development server, SQLite through PDO and test runner are in place.. Facts about Blood refer to commit a3db1a9d42d7fd0599e1c2976e04a060fa50b4a7 of https://github.com/anomalyco/blood (2026-12-29) or to release v0.0.26. They come from reading, except where this file says measured. They are collected in blood.md.
+Technical decisions and candidates that follow from specifications.md. The toolchain, interpreter through built-in exception types, local development server, SQLite through PDO and test runner are in place. Facts about Blood refer to commit a3db1a9d42d7fd0599e1c2976e04a060fa50b4a7 of https://github.com/anomalyco/blood (2026-12-29) or to release v0.0.26. They come from reading, except where this file says measured. They are collected in blood.md.
 
 ## Toolchain
 

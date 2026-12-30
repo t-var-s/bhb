@@ -150,7 +150,21 @@ Three truncations and ten single-bit changes were tried on copies of the 20,000-
 
 Bloodbook is a contact directory with per-contact notes. The BHB and PHP applications in bench/crud share routes, HTML and CSS. Both use a separate setup step to build the schema, foreign key with cascading delete, indexes and sample data. This keeps DDL off read paths. Editing increments a revision even if the submitted values happen to be unchanged. The two apps are local examples without accounts or session protection.
 
-Run uv run bench/crud.py after a release build. Measured on an Apple M4 with macOS 27.3.1, Blood 0.0.26 and PHP 8.6.1. The default run took 47.13 seconds. The harness started three servers on loopback with isolated copies of the app and independent WAL databases of 10,000 contacts and 20,000 notes. The BHB server used eight dynamic request slots. PHP-1 used the default php -S configuration. PHP-8 set PHP_CLI_SERVER_WORKERS=8. On this machine the original process also accepted requests, for nine PHP processes in all. Both PHP runs enabled CLI OPcache, disabled JIT, set file_update_protection to zero for the fresh copies and verified all ten application scripts in opcache_get_status.
+### Running it
+
+The benchmark needs uv, ApacheBench (ab), ps and PHP with PDO SQLite, OPcache and CLI server worker support. Build BHB in release mode first. The default run takes about a minute. It uses separate temporary databases and never touches the demo database.
+
+~~~sh
+uv run bench/crud.py --verify
+uv run bench/crud.py
+uv run bench/crud.py --repeat 5 --scale 3
+~~~
+
+The first command only checks that the pages and writes agree. The last one runs more rounds, with three times the requests in each.
+
+### Setup
+
+Measured on an Apple M4 with macOS 27.3.1, Blood 0.0.26 and PHP 8.6.1. The default run took 47.13 seconds. The harness started three servers on loopback with isolated copies of the app and independent WAL databases of 10,000 contacts and 20,000 notes. The BHB server used eight dynamic request slots. PHP-1 used the default php -S configuration. PHP-8 set PHP_CLI_SERVER_WORKERS=8. On this machine the original process also accepted requests, for nine PHP processes in all. Both PHP runs enabled CLI OPcache, disabled JIT, set file_update_protection to zero for the fresh copies and verified all ten application scripts in opcache_get_status.
 
 The harness first compared response bodies byte for byte, including search and paging variants, Unicode and HTML escaping, validation errors and missing contacts. It checked the status and destination of each redirect and verified note creation, editing and cascading deletion. PHP closes single-row cursors after fetching. Leaving one active across a write produced locked database errors in the first concurrent PHP trial. BHB already drains a statement during execute.
 

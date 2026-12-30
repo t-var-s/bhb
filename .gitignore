@@ -16,3 +16,6 @@ __pycache__/
 
 # Local Bloodbook demo
 /bench/crud/data/
+
+# Drafts of issues to post on GitHub
+/issues/

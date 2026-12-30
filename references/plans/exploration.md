@@ -25,7 +25,7 @@ The figures are in benchmarks.md, under Bloodbook over HTTP and bsqlite without 
 ### Next
 
 1. On Linux, find out why concurrent writes wait. Inserts there peak at two at a time and get slower at four and eight, while the CPU stays half idle. The Mac does not reproduce it. On a checkout prepared with bin/setup --source, run uv run bench/sqlite/run.py. It downloads v0.0.28 and compares it with the pinned release and with SQLite. If bsqlite alone gets slower with a mostly idle CPU, report it to Blood with that program. If it does not, the cause is in BHB.
-2. Report the scanning result to Blood. The text is ready in blood-issue.md, and the owner posts issues.
+2. Report the scanning result to Blood. A draft is in issues/, which git ignores, and the owner posts issues.
 3. Keep an idle read-only connection open beside the requests, in a separate process. This works around bsqlite rather than measuring it, so it waits until Blood's SQLite settles. An idle connection cut an insert from 17.9 to 5.1 ms in an earlier trial on macOS. On Linux it took single inserts only from 70 to 96 per second. The conditions it must meet are in implementations.md, under Keeping a database open between requests.
 4. Start the next request's process before the request arrives. Each process would still serve one request, so isolation does not change. It could hide most of the 1.4 ms start when requests come one at a time. It will not raise the maximum throughput.
 

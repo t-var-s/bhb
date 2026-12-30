@@ -58,7 +58,7 @@ Blood is very young and changes constantly, so BHB keeps a small first-version s
 
 ## Build
 
-You need macOS on Apple Silicon, or Linux on x86-64 or arm64, with Clang 16 or later (Xcode's command line tools are enough on macOS), curl and git. BHB has only been built and tested on macOS so far.
+You need macOS on Apple Silicon, or Linux on x86-64 or arm64, with Clang 16 or later (Xcode's command line tools are enough on macOS), curl and git. BHB has been built and tested on macOS on Apple Silicon and on Ubuntu 26.04 on x86-64 with Clang 21.
 
 ```sh
 bin/setup --source
@@ -67,7 +67,7 @@ bin/blood build --release -o build/bhb
 build/bhb run bench/hello.bhb
 ```
 
-bin/setup --source downloads the pinned Blood compiler, checks its SHA-256 and fetches the matching repository under vendor/. The initial package fetch uses that local clone and the committed package.lock. Blood requires offline mode to be lifted to populate an empty cache. Subsequent builds and tests use bin/blood offline. Blood's caches go to ~/.cache/bhb.
+bin/setup --source downloads the pinned Blood compiler, checks its SHA-256 and fetches the matching repository under vendor/. The initial package fetch uses that local clone and the committed package.lock. Blood requires offline mode to be lifted to populate an empty cache. Subsequent builds and tests use bin/blood offline. Blood's caches go to ~/.cache/bhb, or to the folder named by BHB_CACHE_DIR when the home folder has little space. It must be outside the checkout.
 
 ## Use BHB
 

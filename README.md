@@ -63,9 +63,9 @@ build/bhb run bench/hello.bhb
 
 bin/setup --source downloads the pinned Blood compiler, checks its SHA-256 and fetches the matching repository under vendor/. The initial package fetch uses that local clone and the committed package.lock. Blood requires offline mode to be lifted to populate an empty cache. Subsequent builds and tests use bin/blood offline. Blood's caches go to ~/.cache/bhb.
 
-## Try Fieldbook
+## Try Bloodbook
 
-Fieldbook is a small contact directory with search, sorting, pagination, a JSON list and notes on each contact. The two versions live in bench/crud/bhb and bench/crud/php. From the project root, after building BHB, create the sample data once and start the app.
+Bloodbook is a small contact directory with search, sorting, pagination, a JSON list and notes on each contact. The two versions live in bench/crud/bhb and bench/crud/php. From the project root, after building BHB, create the sample data once and start the app.
 
 ~~~sh
 uv run bench/crud.py --seed bench/crud/data --rows 150
@@ -110,7 +110,7 @@ bin/blood test
 - references/blood.md: what we know about Blood, why BHB starts from a value-only subset of PHP, and the risks that come with the choice
 - src/: the interpreter, CLI and local HTTP server
 - tests/: the test runner, the list of cases that pass today, and BHB's canonical names defined in PHP for the oracle
-- bench/: cold start, escaped template rendering and the Fieldbook server comparison
+- bench/: cold start, escaped template rendering and the Bloodbook server comparison
 - bin/blood: the only way this project runs Blood; it checks the version pinned in toolchain.yaml and keeps Blood offline
 
 ## License

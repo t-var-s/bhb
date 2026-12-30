@@ -4,7 +4,7 @@ Work in progress, started 2026-12-30. This file orders the work that follows the
 
 ## Where things stand
 
-- Working: templates, arrays, control flow, includes, JSON, the local web server, SQLite through PDO, and Fieldbook, a CRUD application compared with PHP over HTTP.
+- Working: templates, arrays, control flow, includes, JSON, the local web server, SQLite through PDO, and Bloodbook, a CRUD application compared with PHP over HTTP.
 - First-version scope still unbuilt: user-defined functions, exceptions, file functions, time and date.
 - Everything has been measured on one Mac. How to test on Linux is the owner's decision. The write performance and php-cgi results below both depend on it.
 
@@ -52,7 +52,7 @@ Both change how the evaluator enters and leaves code, so the design of one const
 - The functions.*, errors.* and limits.deep_recursion_hits_depth_limit cases that are not deferred pass, along with arrays.passed_by_value, semantics.division_by_zero, semantics.unhandled_match, json.parse_throws_on_invalid_input and sqlite.foreign_keys_enforced. The case errors.unsupported_feature_refused_before_running also needs file functions.
 - Generated programs mixing calls, loops, recursion, try and finally give the same output as PHP, including a build that collects memory at every opportunity.
 - The table benchmark is not slower than today, about 0.46 ms per render.
-- Fieldbook uses functions for its repeated queries and validation, and shows a useful message for a database error.
+- Bloodbook uses functions for its repeated queries and validation, and shows a useful message for a database error.
 
 ## 2. File functions, time and date
 
@@ -66,7 +66,7 @@ Both change how the evaluator enters and leaves code, so the design of one const
 
 ### What the measurements say
 
-Requests per second on Fieldbook, one at a time and then eight at a time. PHP is php -S with eight workers. The full results are in implementations.md, under Fieldbook over HTTP.
+Requests per second on Bloodbook, one at a time and then eight at a time. PHP is php -S with eight workers. The full results are in implementations.md, under Bloodbook over HTTP.
 
 - List of 50 contacts: BHB 308 and 1,544, PHP 1,099 and 5,182
 - Search: BHB 144 and 758, PHP 225 and 1,207
@@ -95,15 +95,15 @@ A single query can use memory beyond BHB's limit: one cross join reached about 2
 ### Where it stands
 
 - php-cgi is installed, version 8.6.1. The test suite uses it to check that the HTTP expectations match PHP.
-- It was not part of the Fieldbook benchmark, which used php -S only.
+- It was not part of the Bloodbook benchmark, which used php -S only.
 - BHB has no CGI mode. The specification defers production, CGI included, until Blood is predictable.
 
 ### First measurement
 
-Taken 2026-12-30 on an Apple M4 with macOS. 50 runs each for php-cgi, three rounds of 300 requests for BHB, using the Fieldbook demo with 150 contacts.
+Taken 2026-12-30 on an Apple M4 with macOS. 50 runs each for php-cgi, three rounds of 300 requests for BHB, using the Bloodbook demo with 150 contacts.
 
 - One line of text: php-cgi 41.2 ms ± 1.6, BHB 1.4 ms ± 0.1 (as bhb run)
-- Fieldbook list page: php-cgi 43.0 ms ± 1.4, BHB 2.5 to 2.6 ms
+- Bloodbook list page: php-cgi 43.0 ms ± 1.4, BHB 2.5 to 2.6 ms
 
 The list figures are not measured the same way. BHB's includes the whole HTTP request through its own server. php-cgi's is the process alone, with no web server in front, so the comparison favours php-cgi.
 
@@ -114,7 +114,7 @@ This is the clearest case so far where BHB excels. Both start a new process for 
 - CGI, with php-cgi: the web server starts a new PHP process for every request. This was common on early shared hosting and is rare today. It is the closest match to how BHB works, so it is a comparison of designs, not of what people run.
 - Classic LAMP, with mod_php: PHP lives inside Apache's own processes, which stay alive between requests.
 - Usual setup today, with php-fpm: a pool of PHP processes stays alive behind nginx or Apache. Variables are cleared after each request, but the process and its cache of compiled code remain.
-- php -S with eight workers, used in the Fieldbook benchmark, also keeps its processes alive. It is a rough stand-in for a pool, not a substitute for measuring one.
+- php -S with eight workers, used in the Bloodbook benchmark, also keeps its processes alive. It is a rough stand-in for a pool, not a substitute for measuring one.
 
 ### The comparison to build
 
@@ -130,7 +130,7 @@ This is the clearest case so far where BHB excels. Both start a new process for 
 ### If BHB needs to compete with a pool
 
 - Starting the next process before its request arrives keeps one process per request and hides the start. This is experiment 3 under Database performance.
-- Reusing processes, as php-fpm does, would remove the start entirely. It goes against the decision that each request runs in a process of its own, so it would need a new decision from the owner. Without the 1.4 ms start, the Fieldbook list would take about 1.9 ms, against roughly 0.6 to 0.9 ms for php -S, so reuse alone would not be enough to win.
+- Reusing processes, as php-fpm does, would remove the start entirely. It goes against the decision that each request runs in a process of its own, so it would need a new decision from the owner. Without the 1.4 ms start, the Bloodbook list would take about 1.9 ms, against roughly 0.6 to 0.9 ms for php -S, so reuse alone would not be enough to win.
 
 ## 5. Other core functionality
 
@@ -146,7 +146,7 @@ On 2026-12-30 the owner agreed to add the basic helpers to the first version, be
 
 ### Worth deciding soon, built later
 
-- Sessions, cookies and CSRF protection. They are deferred, and they are what separates Fieldbook from an application more than one person can safely use. They also need a source of random tokens, which BHB does not have.
+- Sessions, cookies and CSRF protection. They are deferred, and they are what separates Bloodbook from an application more than one person can safely use. They also need a source of random tokens, which BHB does not have.
 - The default limits. The specification left them open until the interpreter could be measured, and it now can be. Suggested: confirm the current values, which are 20 million steps, 128 MiB of memory, 30 seconds, 8 MiB per request body, 1,000 input fields and 64 levels of field nesting. The call depth is set in part 1.
 
 ### Testing

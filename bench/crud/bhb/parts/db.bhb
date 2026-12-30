@@ -9,4 +9,4 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_SERVER['HTTP_SEC_FETCH_SITE'] ??
     http_response_code(403);
     exit;
 }
-$db = new PDO('sqlite:fieldbook.db');
+$db = new PDO('sqlite:bloodbook.db');

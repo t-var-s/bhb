@@ -1,4 +1,4 @@
-"""Run Fieldbook against the local BHB server and two PHP development servers."""
+"""Run Bloodbook against the local BHB server and two PHP development servers."""
 import argparse
 import contextlib
 import csv
@@ -19,7 +19,7 @@ from urllib.parse import urlencode
 
 HERE = Path(__file__).resolve().parent
 APP = HERE / 'crud'
-DB = 'fieldbook.db'
+DB = 'bloodbook.db'
 SIDE = ('BHB', 'PHP-1', 'PHP-8', 'PHP-8F')
 FORM = {'name': 'Inês O\'Neil & <Luz>', 'email': 'ines@example.org',
         'company': 'Café "North"', 'phone': '+351 234 567 890'}
@@ -93,7 +93,7 @@ def serve(folder, side, binary):
     seed(folder / 'data', 10000)
     env = os.environ.copy()
     env.pop('PHP_CLI_SERVER_WORKERS', None)
-    env.pop('FIELDBOOK_FULL_FLUSH', None)
+    env.pop('BLOODBOOK_FULL_FLUSH', None)
     if side == 'BHB':
         cmd = [binary, 'serve', public, '--data', folder / 'data', '--port', '0']
     else:
@@ -101,7 +101,7 @@ def serve(folder, side, binary):
         if side != 'PHP-1':
             env['PHP_CLI_SERVER_WORKERS'] = '8'
         if side == 'PHP-8F':
-            env['FIELDBOOK_FULL_FLUSH'] = '1'
+            env['BLOODBOOK_FULL_FLUSH'] = '1'
         (public / 'cache.php').write_text("""<?php
 $s = opcache_get_status(true);
 echo json_encode($s ? array_keys($s['scripts']) : []);
@@ -293,7 +293,7 @@ def benchmark(root, args):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--bhb', type=Path, default=HERE.parent / 'build/bhb')
-    parser.add_argument('--seed', type=Path, help='only create a new Fieldbook database in this directory')
+    parser.add_argument('--seed', type=Path, help='only create a new Bloodbook database in this directory')
     parser.add_argument('--rows', type=int, default=10000)
     parser.add_argument('--repeat', type=int, default=3)
     parser.add_argument('--scale', type=int, default=1, help='multiply request counts')
@@ -305,7 +305,7 @@ def main():
     if args.scale < 1 or args.repeat < 3:
         parser.error('scale must be positive and repeat at least three')
     args.bhb = args.bhb.resolve()
-    with tempfile.TemporaryDirectory(prefix='fieldbook-') as tmp:
+    with tempfile.TemporaryDirectory(prefix='bloodbook-') as tmp:
         benchmark(Path(tmp), args)
 
 

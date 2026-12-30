@@ -9,9 +9,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_SERVER['HTTP_SEC_FETCH_SITE'] ??
     http_response_code(403);
     exit;
 }
-$db = new PDO('sqlite:' . dirname(__DIR__, 2) . '/data/fieldbook.db', options: [
+$db = new PDO('sqlite:' . dirname(__DIR__, 2) . '/data/bloodbook.db', options: [
     PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION,
     PDO::ATTR_TIMEOUT => 5,
 ]);
 $db->exec('PRAGMA foreign_keys=ON');
-if (getenv('FIELDBOOK_FULL_FLUSH')) { $db->exec('PRAGMA checkpoint_fullfsync=ON'); }
+if (getenv('BLOODBOOK_FULL_FLUSH')) { $db->exec('PRAGMA checkpoint_fullfsync=ON'); }

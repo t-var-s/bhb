@@ -356,9 +356,9 @@ Eight processes each ran 500 inserts, 500 updates and 250 deletes, in groups of 
 
 Three truncations and ten single-bit changes were tried on copies of the 20,000-row file. No probe trapped or hung. The trusted writer refused the truncations but accepted three modified files, including one sqlite3 called malformed. Checked BHB opens rejected that file and the truncations with database-error. Two payload changes passed both checks. Structural verification cannot detect arbitrary changes to data.
 
-### 3. Fieldbook over HTTP
+### 3. Bloodbook over HTTP
 
-Fieldbook is a contact directory with per-contact notes. The BHB and PHP applications in bench/crud share routes, HTML and CSS. Both use a separate setup step to build the schema, foreign key with cascading delete, indexes and sample data. This keeps DDL off read paths. Editing increments a revision even if the submitted values happen to be unchanged. The two apps are local examples without accounts or session protection.
+Bloodbook is a contact directory with per-contact notes. The BHB and PHP applications in bench/crud share routes, HTML and CSS. Both use a separate setup step to build the schema, foreign key with cascading delete, indexes and sample data. This keeps DDL off read paths. Editing increments a revision even if the submitted values happen to be unchanged. The two apps are local examples without accounts or session protection.
 
 Run uv run bench/crud.py after a release build. Measured on an Apple M4 with macOS 27.3.1, Blood 0.0.26 and PHP 8.6.1. The default run took 47.13 seconds. The harness started three servers on loopback with isolated copies of the app and independent WAL databases of 10,000 contacts and 20,000 notes. The BHB server used eight dynamic request slots. PHP-1 used the default php -S configuration. PHP-8 set PHP_CLI_SERVER_WORKERS=8. On this machine the original process also accepted requests, for nine PHP processes in all. Both PHP runs enabled CLI OPcache, disabled JIT, set file_update_protection to zero for the fresh copies and verified all ten application scripts in opcache_get_status.
 
@@ -504,7 +504,7 @@ Throwaway programs built with Blood v0.0.26 on an Apple M4 with macOS. Nothing h
 
 #### Keeping a database open between requests
 
-An idle external SQLite connection reduced the Fieldbook insert mean from 17.859 to 5.142 ms. The query stage fell from 4.826 to 0.651 ms and final close from 8.341 to 0.017 ms. This was an experiment only. A second sqlite3 process could insert while the connection was idle, but changing journal mode to DELETE failed with database is locked until the idle connection closed. The WAL and shared memory files also stayed present. A developer replacing only the main file could leave the wrong sidecars beside it.
+An idle external SQLite connection reduced the Bloodbook insert mean from 17.859 to 5.142 ms. The query stage fell from 4.826 to 0.651 ms and final close from 8.341 to 0.017 ms. This was an experiment only. A second sqlite3 process could insert while the connection was idle, but changing journal mode to DELETE failed with database is locked until the idle connection closed. The WAL and shared memory files also stayed present. A developer replacing only the main file could leave the wrong sidecars beside it.
 
 A future experiment could use a separate supervised child holding an idle connection to a specifically configured database, with no open transaction. It would have to detect replacement by device and inode, give up the connection on deletion or external maintenance, and preserve committed data through forced termination and recovery. No such child runs today. Retain the checked admission walk and normal durability settings until those guarantees are demonstrated.
 

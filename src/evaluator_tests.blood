@@ -5,7 +5,7 @@ priv fn compile_test(source: [u8]) -> Program fails { Error } {
     let key = std.crypto.SipKey.from_bytes(seed)
     let slots: std.SecureMap<str, u64> = std.SecureMap.with_key(key)
     let tree = start_program(source, key, mut slots)?
-    prepare(mut tree)
+    prepare(mut tree)?
     tree
 }
 
@@ -95,10 +95,28 @@ test "array append refuses overflow and unreachable calls still fail parsing" {
     }
 }
 
-priv fn check_collection(source: [u8], expected: str) needs { std.sys.Fs, std.sys.Clock, std.os.Libc, Directory } fails { Error } {
-    let tree = compile_test(source)?
-    let state = run_program(source, tree, 0)?
-    assert std.bytes.cmp(state.output, expected) is .Equal
+priv fn check_collection(move source: str, expected: str, partial: str = "") needs { std.sys.Fs, std.sys.Clock, std.os.Libc, Directory } fails { Error } {
+    let tree = if partial.is_empty() { compile_test(source)? } else {
+        let seed: [u8; 16] = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]
+        let key = std.crypto.SipKey.from_bytes(seed)
+        let slots: std.SecureMap<str, u64> = std.SecureMap.with_key(key)
+        let tree = start_program(source, key, mut slots)?
+        let target = tree.nodes.len()
+        parse_unit(mut tree, mut slots, partial, 1, source.len())?
+        tree.file_count = 2
+        for site in tree.includes {
+            let .Include { once, .. } = tree.nodes[site].op else { fail syntax(1, "invalid include") }
+            tree.nodes[site].op = .Include { file: 1, once }
+            tree.nodes[site].target = target
+        }
+        prepare(mut tree)?
+        source.push(partial)
+        tree
+    }
+    for _ in 0..2 {
+        let state = run_program(source, tree, 0)?
+        assert std.bytes.cmp(state.output, expected) is .Equal
+    }
     assert std.bytes.cmp(render(source, tree)?, expected) is .Equal
 }
 
@@ -200,5 +218,84 @@ test "ternary chaining needs parentheses except for short ternaries" {
         check_error(r#"<?php echo 0?:1?2:3;"#, "syntax-error")
         check_template(r#"<?php echo 0?:0?:1,true?true?2:3:4,(false?0:1)?3:4,0?1:(1?4:5);"#, "1234")?
         check_error(r#"<?php echo []+[];"#, "unsupported-feature")
+    }
+}
+
+test "recursive suspension keeps nested foreach cursors, snapshots and local builders" {
+    provide { std.sys.Host, std.os.Libc, std.sys.FsSys, Directory } {
+        check_collection(r#"<?php
+            function walk_rows($n) {
+                $s=''; $s.='[';
+                $rows=[['x'.$n,'y'.$n],['z'.$n]];
+                foreach ($rows as $k=>$row) {
+                    $rows=[];
+                    foreach ($row as $j=>$v) {
+                        $row=[];
+                        if ($n && !$j && !$k) { $s.=walk_rows($n-1); }
+                        $s.=$v;
+                    }
+                }
+                return $s.']';
+            }
+            echo walk_rows(2);"#, "[[[x0y0z0]x1y1z1]x2y2z2]")?
+    }
+}
+
+test "collection preserves match subjects, unfinished arrays, arguments and join buffers" {
+    provide { std.sys.Host, std.os.Libc, std.sys.FsSys, Directory } {
+        check_collection(r#"<?php
+            function pass_value($a) {
+                for ($i=0;$i<2;$i++) { $junk=['x'.$i]; }
+                return $a;
+            }
+            function pair_values($a,$b) { return [$a,$b]; }
+            $discard=['gone' . 0]; unset($discard);
+            $result=pair_values(['a' . 1],['key' . 2=>('a' . 3).'b'.pass_value('c' . 4),
+                match ('m' . 5) { pass_value('m' . 5)=>pass_value(['ok' . 6]),default=>0 }]);
+            echo json_encode($result);"#, r#"[["a1"],{"key2":"a3bc4","0":["ok6"]}]"#)?
+    }
+}
+
+test "suspended paths and superglobal writes are barriers to read and join optimizations" {
+    provide { std.sys.Host, std.os.Libc, std.sys.FsSys, Directory } {
+        check_collection(r#"<?php
+            function replace_text() {
+                $_GET='other';
+                for ($i=0;$i<2;$i++) $junk=[$i];
+                return '!';
+            }
+            function index_value() {
+                $_POST=['new'];
+                foreach ([1] as $v) {}
+                return 0;
+            }
+            $_GET=''; $_GET.='old'; $_GET=$_GET.replace_text();
+            $_POST=['old' . 1]; $a['key' . 2]=$_POST[index_value()];
+            echo $_GET,$a['key2'],$_POST[0];"#, "old!old1new")?
+    }
+}
+
+test "function calls preserve source marks and charge frames through collection" {
+    provide { std.sys.Host, std.os.Libc, std.sys.FsSys, Directory } {
+        let src = r#"<?php $good=via('a'.'b'); $bad=via(trim('ab'));
+            function via($x) { foreach ([1] as $v) {} return $x; }"#
+        let tree = compile_test(src)?
+        let state = run_program(src, tree, 0)?
+        assert state.vars[0] is .Text { source: true, .. }
+        assert state.vars[1] is .Text { source: false, .. }
+        assert state.frames.is_empty() && state.frame_bytes == 0 && state.used >= tree.bytes
+        let wide = "<?php function wide(){"
+        for i in 0..800 { wide.push("$$v$i=0;") }
+        wide.push("wide();} wide();")
+        check_error(wide, "memory-limit")
+    }
+}
+
+test "user arity and missing names are diagnosed before execution" {
+    provide { std.sys.Host, std.os.Libc, std.sys.FsSys, Directory } {
+        let invalid = try compile_test("<?php exit; f(); function f($$a,$$b=2){}")
+        assert invalid is .Err(err) && err.category == "argument-count" && err.message == "f expects 1 to 2 arguments, 0 given"
+        let missing = try compile_test("<?php exit; missing_name();")
+        assert missing is .Err(err) && err.category == "unknown-function"
     }
 }

@@ -1,0 +1,60 @@
+namespace bhb
+
+priv const CALL_LIMIT: u64 = 4096
+
+@derive(Copy)
+priv struct Saved { id: u64, value: Value, builder: bool = false }
+
+priv struct Activation { site: u64, locals: u64, saved: Vec<Saved>, bytes: u64 }
+
+priv fn enter_function(mut st: State, tree: Program, site: u64, fun: Function, args: Vec<u64>, start: u64) -> u64 fails { Error } {
+    let line = tree.nodes[site].line
+    if fun.file != 0 && !st.seen[fun.file] {
+        fail Error { line, category: "unknown-function", message: "function ${display_name(fun.name)} has not been included" }
+    }
+    if st.frames.len() >= CALL_LIMIT {
+        fail Error { line, category: "depth-limit", message: "function call depth exceeds $CALL_LIMIT" }
+    }
+    let count = fun.locals.len() + (site - start)
+    let iterator = tree.nodes[site].target
+    while iterator != NONE {
+        count += 2
+        iterator = tree.nodes[iterator - 1].target
+    }
+    let bytes = 128 + count * 48
+    charge(mut st, bytes, line)?
+    step(mut st, count, line)?
+    let saved: Vec<Saved> = Vec.with_capacity(count)
+    for slot in fun.locals {
+        saved.push(Saved { id: slot, value: st.vars[slot], builder: st.builders[slot] })
+        st.vars[slot] = .Missing
+        st.builders[slot] = false
+    }
+    for i in 0..args.len() { st.vars[fun.locals[i]] = st.regs[args[i]] }
+    for id in start..site { saved.push(Saved { id, value: st.regs[id] }) }
+    iterator = tree.nodes[site].target
+    while iterator != NONE {
+        let .Iterate { source, .. } = tree.nodes[iterator].op else { fail syntax(line, "invalid iterator") }
+        saved.push(Saved { id: source, value: st.regs[source] })
+        saved.push(Saved { id: iterator - 1, value: st.regs[iterator - 1] })
+        iterator = tree.nodes[iterator - 1].target
+    }
+    st.frames.push(Activation { site, locals: fun.locals.len(), saved: move saved, bytes })
+    st.frame_bytes += bytes
+    tree.nodes[fun.skip].next
+}
+
+priv fn leave_function(mut st: State, move frame: Activation) -> u64 {
+    for i in 0..frame.locals {
+        let entry = frame.saved[i]
+        st.vars[entry.id] = entry.value
+        st.builders[entry.id] = entry.builder
+    }
+    for i in frame.locals..frame.saved.len() {
+        let entry = frame.saved[i]
+        st.regs[entry.id] = entry.value
+    }
+    st.frame_bytes -= frame.bytes
+    st.used -= frame.bytes
+    frame.site
+}

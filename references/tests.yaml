@@ -13,7 +13,9 @@ conventions:
     note: the meaning of each expect.error value. Categories marked catchable are exceptions a script can catch, and end the request only when it does not. All others always end the request (specifications.md, Errors).
     syntax-error: the source cannot be parsed
     unsupported-feature: the source uses something BHB refuses (references, classes, closures in the first version, eval, type declarations, refused arguments of familiar functions)
-    unknown-function: the function does not exist in BHB; the message names the BHB replacement when one exists
+    unknown-function: no file declares the function, or its file has not yet been included; the message names the BHB replacement when one exists
+    duplicate-function: a declaration conflicts with another function or language construct, or a file declaring functions runs twice
+    argument-count: a user-defined function received too few or too many arguments; the message gives its name and the expected and given counts
     undefined-variable: a variable is read before it is assigned
     undefined-array-key: a missing array key is read without ?? or isset
     array-to-string: an array is printed or converted to a string
@@ -561,6 +563,431 @@ tests:
       <?php function greet($name, $greeting = 'Hi') { return "$greeting, $name"; } echo greet('Ana'), '|', greet('Rui', 'Olá');
     expect:
       output: "Hi, Ana|Olá, Rui"
+
+  - id: functions.forward_and_mutual_calls
+    status: decided
+    oracle: php
+    source: |-
+      <?php echo EvEn_N(6), odd_n(7);
+      function even_n($n) { return $n === 0 || odd_n($n - 1); }
+      function ODD_N($n) { return $n > 0 && even_n($n - 1); }
+    expect:
+      output: "11"
+
+  - id: functions.null_returns
+    status: decided
+    oracle: php
+    source: |-
+      <?php function nothing($stop) { if ($stop) return; } echo json_encode([nothing(true), nothing(false)]);
+    expect:
+      output: "[null,null]"
+
+  - id: functions.constant_defaults_are_fresh
+    status: decided
+    oracle: php
+    source: |-
+      <?php function grow($a = ['k' => [1 + 2]], $flag = JSON_PRETTY_PRINT | 1) { $a['k'][] = $flag; return $a['k']; }
+      echo json_encode([grow(),grow(),grow(['k' => []], 7)]);
+    expect:
+      output: "[[3,129],[3,129],[7]]"
+
+  - id: functions.explicit_arguments_skip_defaults
+    status: decided
+    oracle: php
+    source: |-
+      <?php function choose_value($x = 1 / 0) { return $x; } echo json_encode([choose_value(null), choose_value(4)]);
+    expect:
+      output: "[null,4]"
+
+  - id: functions.omitted_default_is_evaluated
+    status: decided
+    source: |-
+      <?php function ratio($x = 1 / 0) {} ratio();
+    expect:
+      error: division-by-zero
+
+  - id: functions.fresh_locals
+    status: decided
+    oracle: php
+    source: |-
+      <?php $x = 99; function local_value($n) { $x = ($x ?? 0) + $n; return $x; } echo local_value(1),local_value(2),$x;
+    expect:
+      output: "1299"
+
+  - id: functions.top_level_variable_not_visible
+    status: decided
+    source: |-
+      <?php $x = 3; function hidden() { return $x; } echo hidden();
+    expect:
+      error: undefined-variable
+
+  - id: functions.superglobals_shared
+    status: decided
+    oracle: php
+    source: |-
+      <?php function update_request() { $_GET['x'] .= $_POST['y']; return $_SERVER['z']; }
+      $_GET['x']='a'; $_POST['y']='b'; $_SERVER['z']='c'; echo update_request(), $_GET['x'];
+    expect:
+      output: "cab"
+
+  - id: functions.templates_and_control_flow
+    status: decided
+    oracle: php
+    source: |-
+      <?php function items($rows) { foreach ($rows as $item): if (!$item) continue; ?><b><?= $item ?></b><?php endforeach; return count($rows); } echo items(['<', '', 'A']);
+    expect:
+      output: "<b>&lt;</b><b>A</b>3"
+
+  - id: functions.array_arguments_share_until_written
+    status: decided
+    oracle: php
+    source: |-
+      <?php function size_of_list($a) { return count($a); } $rows=range(1,10000); $total=0;
+      for ($i=0;$i<1000;$i++) { $total+=size_of_list($rows); } echo $total;
+    expect:
+      output: "10000000"
+
+  - id: functions.nested_argument_and_return_by_value
+    status: decided
+    oracle: php
+    source: |-
+      <?php function change_row($a) { $a[0]['k']++; return $a; } $a=[['k'=>1]]; $b=change_row($a); echo $a[0]['k'],$b[0]['k'];
+    expect:
+      output: "12"
+
+  - id: functions.source_mark_through_argument_and_return
+    status: decided
+    oracle: php
+    source: |-
+      <?php function query_text($s) { return $s . ' AS n'; }
+      $db = new PDO('sqlite:app.db'); $q = $db->prepare(query_text('SELECT 7')); $q->execute(); echo $q->fetch(PDO::FETCH_ASSOC)['n'];
+    expect:
+      output: "7"
+
+  - id: functions.builtins_still_clear_source_mark
+    status: decided
+    source: |-
+      <?php function via($s) { return $s; } $db = new PDO('sqlite:app.db'); $db->prepare(via(str_trim('SELECT 1')));
+    expect:
+      error: sql-not-from-source
+
+  - id: functions.include_order
+    status: decided
+    oracle: php
+    files:
+      lib.bhb: "<?php echo lib_value(); return; function lib_value() { return parent_value(); }"
+    source: |-
+      <?php include 'lib.bhb'; require_once 'lib.bhb'; echo Lib_Value(); function parent_value() { return 'P'; }
+    expect:
+      output: "PP"
+
+  - id: functions.not_yet_included
+    status: decided
+    files:
+      lib.bhb: "<?php function lib_value() { return 1; }"
+    source: |-
+      <?php echo lib_value(); include 'lib.bhb';
+    expect:
+      error: unknown-function
+
+  - id: functions.unused_call_before_include
+    status: decided
+    oracle: php
+    files:
+      lib.bhb: "<?php function lib_value() { return 1; }"
+    source: |-
+      <?php if (false) lib_value(); include 'lib.bhb'; echo lib_value();
+    expect:
+      output: "1"
+
+  - id: functions.repeat_plain_include
+    status: decided
+    files:
+      lib.bhb: "<?php function f() {}"
+    source: |-
+      <?php include 'lib.bhb'; include 'lib.bhb';
+    expect:
+      error: duplicate-function
+
+  - id: functions.repeat_unreached_include
+    status: decided
+    oracle: php
+    files:
+      lib.bhb: "<?php function f() { return 'ok'; }"
+    source: |-
+      <?php include 'lib.bhb'; if (false) include 'lib.bhb'; echo f();
+    expect:
+      output: "ok"
+
+  - id: functions.duplicate_across_files
+    status: decided
+    files:
+      lib.bhb: "<?php function SAME_NAME() {}"
+    source: |-
+      <?php function same_name() {} if (false) include 'lib.bhb';
+    expect:
+      error: duplicate-function
+
+  - id: functions.duplicate_in_file
+    status: decided
+    source: |-
+      <?php exit; function f() {} function F() {}
+    expect:
+      error: duplicate-function
+
+  - id: functions.reserved_canonical
+    status: decided
+    source: |-
+      <?php function str_length() {}
+    expect:
+      error: duplicate-function
+
+  - id: functions.reserved_alias
+    status: decided
+    source: |-
+      <?php function StrLen() {}
+    expect:
+      error: duplicate-function
+
+  - id: functions.reserved_planned
+    status: decided
+    source: |-
+      <?php function file_exists() {}
+    expect:
+      error: duplicate-function
+
+  - id: functions.reserved_helper
+    status: decided
+    source: |-
+      <?php function int_parse() {}
+    expect:
+      error: duplicate-function
+
+  - id: functions.reserved_construct
+    status: decided
+    source: |-
+      <?php function Echo() {}
+    expect:
+      error: duplicate-function
+
+  - id: functions.unknown_unreachable
+    status: decided
+    source: |-
+      <?php if (false) missing_function();
+    expect:
+      error: unknown-function
+
+  - id: functions.too_few_unreachable
+    status: decided
+    source: |-
+      <?php if (false) f(); function f($x, $y = 0) {}
+    expect:
+      error: argument-count
+
+  - id: functions.too_many_unreachable
+    status: decided
+    source: |-
+      <?php function f($x) {} if (false) f(1,2);
+    expect:
+      error: argument-count
+
+  - id: functions.included_arity
+    status: decided
+    files:
+      lib.bhb: "<?php function f() {}"
+    source: |-
+      <?php if (false) { include 'lib.bhb'; f(1,2); }
+    expect:
+      error: argument-count
+
+  - id: functions.return_outside_function_refused
+    status: decided
+    source: |-
+      <?php exit; return 2;
+    expect:
+      error: unsupported-feature
+
+  - id: functions.conditional_declaration_refused
+    status: decided
+    source: |-
+      <?php exit; if (false) function f() {}
+    expect:
+      error: unsupported-feature
+
+  - id: functions.loop_declaration_refused
+    status: decided
+    source: |-
+      <?php exit; while (false) { function f() {} }
+    expect:
+      error: unsupported-feature
+
+  - id: functions.braced_declaration_refused
+    status: decided
+    source: |-
+      <?php exit; { function f() {} }
+    expect:
+      error: unsupported-feature
+
+  - id: functions.nested_declaration_refused
+    status: decided
+    source: |-
+      <?php exit; function f() { function g() {} }
+    expect:
+      error: unsupported-feature
+
+  - id: functions.include_in_function_refused
+    status: decided
+    source: |-
+      <?php exit; function f() { include 'part.bhb'; }
+    expect:
+      error: unsupported-feature
+
+  - id: functions.global_refused
+    status: decided
+    source: |-
+      <?php exit; function f() { global $a; }
+    expect:
+      error: unsupported-feature
+
+  - id: functions.static_refused
+    status: decided
+    source: |-
+      <?php exit; function f() { static $a = 1; }
+    expect:
+      error: unsupported-feature
+
+  - id: functions.named_argument_refused
+    status: decided
+    source: |-
+      <?php exit; function f($x) {} f(x: 1);
+    expect:
+      error: unsupported-feature
+
+  - id: functions.variadic_parameter_refused
+    status: decided
+    source: |-
+      <?php exit; function f(...$xs) {}
+    expect:
+      error: unsupported-feature
+
+  - id: functions.unpacked_argument_refused
+    status: decided
+    source: |-
+      <?php exit; function f($x) {} f(...[1]);
+    expect:
+      error: unsupported-feature
+
+  - id: functions.reference_parameter_refused
+    status: decided
+    source: |-
+      <?php exit; function f(&$x) {}
+    expect:
+      error: unsupported-feature
+
+  - id: functions.reference_return_refused
+    status: decided
+    source: |-
+      <?php exit; function &f() {}
+    expect:
+      error: unsupported-feature
+
+  - id: functions.typed_parameter_refused
+    status: decided
+    source: |-
+      <?php exit; function f(?int $x) {}
+    expect:
+      error: unsupported-feature
+
+  - id: functions.typed_return_refused
+    status: decided
+    source: |-
+      <?php exit; function f(): string {}
+    expect:
+      error: unsupported-feature
+
+  - id: functions.closure_refused
+    status: decided
+    source: |-
+      <?php exit; $f = function () {};
+    expect:
+      error: unsupported-feature
+
+  - id: functions.arrow_refused
+    status: decided
+    source: |-
+      <?php exit; $f = fn($x) => $x;
+    expect:
+      error: unsupported-feature
+
+  - id: functions.dynamic_call_refused
+    status: decided
+    source: |-
+      <?php exit; $f = 'strlen'; echo 1 + $f('x');
+    expect:
+      error: unsupported-feature
+
+  - id: functions.variable_default_refused
+    status: decided
+    source: |-
+      <?php exit; function f($x = [$v]) {}
+    expect:
+      error: unsupported-feature
+
+  - id: functions.interpolated_default_refused
+    status: decided
+    source: |-
+      <?php exit; function f($x = "$v") {}
+    expect:
+      error: unsupported-feature
+
+  - id: functions.call_default_refused
+    status: decided
+    source: |-
+      <?php exit; function f($x = g()) {} function g() {}
+    expect:
+      error: unsupported-feature
+
+  - id: functions.builtin_default_refused
+    status: decided
+    source: |-
+      <?php exit; function f($x = strlen('x')) {}
+    expect:
+      error: unsupported-feature
+
+  - id: functions.required_after_optional_refused
+    status: decided
+    source: |-
+      <?php exit; function f($x = 1, $y) {}
+    expect:
+      error: unsupported-feature
+
+  - id: functions.duplicate_parameter_refused
+    status: decided
+    source: |-
+      <?php function f($x,$x) {}
+    expect:
+      error: syntax-error
+
+  - id: functions.this_parameter_refused
+    status: decided
+    source: |-
+      <?php function f($this) {}
+    expect:
+      error: syntax-error
+
+  - id: functions.superglobal_parameter_refused
+    status: decided
+    source: |-
+      <?php function f($_GET) {}
+    expect:
+      error: syntax-error
+
+  - id: functions.other_superglobal_parameter_refused
+    status: decided
+    source: |-
+      <?php function f($_SESSION) {}
+    expect:
+      error: syntax-error
 
   - id: functions.arrow_function_captures_by_value
     status: deferred

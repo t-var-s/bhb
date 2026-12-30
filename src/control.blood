@@ -1,7 +1,7 @@
 namespace bhb
 
 @derive(Copy)
-priv enum BlockKind { If, Else, While, For, Foreach, Plain }
+priv enum BlockKind { If, Else, While, For, Foreach, Function, Plain }
 
 @derive(Copy)
 priv enum Body { Single, Braces, Alternative }
@@ -121,7 +121,7 @@ priv fn transfer(mut s: Scanner, mut tree: Program, mut blocks: Vec<Block>, agai
 }
 
 priv fn start_program(source: [u8], seed: std.crypto.SipKey, mut slots: std.SecureMap<str, u64>) -> Program fails { Error } {
-    let tree = Program { bytes: source.len(), seed, intern: std.SecureMap.with_key(seed) }
+    let tree = Program { bytes: source.len(), seed, function_ids: std.SecureMap.with_key(seed), intern: std.SecureMap.with_key(seed) }
     tree.intern.insert([], 0)
     tree.literals.push(std.bytes.Bytes.new())
     parse_unit(mut tree, mut slots, source, 0, 0)?
@@ -132,6 +132,9 @@ priv fn parse_unit(mut tree: Program, mut slots: std.SecureMap<str, u64>, source
     let s = Scanner { src: source, line: (file << 32) + 1 }
     let first = tree.nodes.len()
     let blocks: Vec<Block> = []
+    tree.first_function.push(NONE)
+    let function = NONE
+    let outer: std.SecureMap<str, u64> = std.SecureMap.with_key(tree.seed)
     let code = false
     let done = false
     loop {
@@ -146,7 +149,7 @@ priv fn parse_unit(mut tree: Program, mut slots: std.SecureMap<str, u64>, source
             let branch = code && (matches_word(s, "elseif") || matches_word(s, "else"))
             let end = match blocks[top].kind {
                 .If | .Else => "endif", .For => "endfor", .While => "endwhile",
-                .Foreach => "endforeach", .Plain => "",
+                .Foreach => "endforeach", .Plain | .Function => "",
             }
             let ending = code && alt && matches_word(s, end)
             if brace || done && body is .Single || alt && branch || ending {
@@ -176,6 +179,12 @@ priv fn parse_unit(mut tree: Program, mut slots: std.SecureMap<str, u64>, source
                     if !ending { fail syntax(line, "expected $end") }
                     s.at += end.len()
                     end_statement(mut s)?
+                }
+                if b.kind is .Function {
+                    let _ = emit(mut tree, line, .Return(NONE))?
+                    finish_function(mut tree, function)
+                    function = NONE
+                    slots = std.mem.replace(mut outer, std.SecureMap.with_key(tree.seed))
                 }
                 if b.again != NONE {
                     let back = emit(mut tree, line, .Back)?
@@ -217,6 +226,13 @@ priv fn parse_unit(mut tree: Program, mut slots: std.SecureMap<str, u64>, source
             }
             continue
         }
+        if matches_word(s, "function") {
+            if !blocks.is_empty() { fail unsupported(line, "function declarations outside file scope", false) }
+            outer = std.mem.replace(mut slots, std.SecureMap.with_key(tree.seed))
+            function = declare_function(mut s, mut tree, mut slots)?
+            blocks.push(Block { kind: .Function, body: .Braces, branch: tree.functions[function].skip })
+            continue
+        }
         if peek(s, 0) == '{' {
             blocks.push(Block { kind: .Plain, body: .Braces })
             s.at += 1
@@ -243,6 +259,7 @@ priv fn parse_unit(mut tree: Program, mut slots: std.SecureMap<str, u64>, source
         }
         done = true
         if matches_word(s, "include") || matches_word(s, "require") || matches_word(s, "include_once") || matches_word(s, "require_once") {
+            if function != NONE { fail unsupported(line, "includes inside functions", false) }
             parse_include(mut s, mut tree, mut slots)?
             continue
         }
@@ -257,11 +274,14 @@ priv fn parse_unit(mut tree: Program, mut slots: std.SecureMap<str, u64>, source
                 s.at += 1
                 skip(mut s)?
             }
+            let result = NONE
             if s.at != source.len() && peek(s, 0) != ';' && !starts(s, "?>") {
-                fail unsupported(line, if exit { "exit with an argument" } else { "return with a value" }, false)
+                if exit { fail unsupported(line, "exit with an argument", false) }
+                if function == NONE { fail unsupported(line, "return with a value outside a function", false) }
+                result = expression(mut s, mut tree, mut slots)?
             }
             if s.at != source.len() { end_statement(mut s)? }
-            let _ = emit(mut tree, line, if exit { .Exit } else { .Return })?
+            let _ = emit(mut tree, line, if exit { .Exit } else { .Return(result) })?
             continue
         }
         if matches_word(s, "break") || matches_word(s, "continue") {
@@ -285,7 +305,7 @@ priv fn parse_unit(mut tree: Program, mut slots: std.SecureMap<str, u64>, source
         end_statement(mut s)?
     }
     if !blocks.is_empty() { fail syntax(s.line, "unclosed block") }
-    if !tree.includes.is_empty() { let _ = emit(mut tree, s.line, .Return)? }
+    if !tree.includes.is_empty() { let _ = emit(mut tree, s.line, .Return(NONE))? }
     for i in first..tree.nodes.len() {
         let node = tree.nodes[i]
         if node.op is .Index { key, .. } && key == NONE { fail syntax(node.line, "cannot read an append position") }

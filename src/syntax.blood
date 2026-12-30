@@ -52,9 +52,11 @@ priv enum Instruction {
     Binary { op: Operator, left: u64, right: u64 },
     Store { path: u64, op: Operator, right: u64, post: bool },
     Call { function: Builtin, args: u64 },
+    Invoke { function: u64, args: u64, start: u64 },
+    Default(u64),
     Output { value: u64, escaped: bool },
     Text { start: u64, end: u64 },
-    Jump, Back, Skip, Exit, Return,
+    Jump, Back, Skip, Exit, Return(u64),
     Include { file: u64, once: bool },
     Unless(u64),
     IsNull(u64),
@@ -86,6 +88,9 @@ priv struct Program {
     intern: std.SecureMap<Vec<u8>, u64>,
     paths: Vec<Path> = [],
     calls: Vec<Vec<u64>> = [],
+    functions: Vec<Function> = [],
+    function_ids: std.SecureMap<str, u64>,
+    first_function: Vec<u64> = [],
     bytes: u64,
     seed: std.crypto.SipKey,
 }
@@ -118,11 +123,17 @@ priv fn literal(mut tree: Program, line: u64, move bytes: std.bytes.Bytes) -> u6
 
 priv fn variable(mut tree: Program, mut slots: std.SecureMap<str, u64>, move name: str, line: u64) -> u64 fails { Error } {
     if slots.get_view(name) is .Some(id) { return id }
+    let global = name == "_GET" || name == "_POST" || name == "_SERVER"
+    if global {
+        for slot in tree.globals {
+            if tree.names[slot] == name { return slot }
+        }
+    }
     tree.bytes += 256 + name.len() * 2
     check_memory(tree.bytes, line)?
     let id = tree.names.len()
     slots.insert(name.clone(), id)
-    if name == "_GET" || name == "_POST" || name == "_SERVER" { tree.globals.push(id) }
+    if global { tree.globals.push(id) }
     tree.names.push(move name)
     id
 }
@@ -178,7 +189,8 @@ priv fn write_path(mut tree: Program, root: u64, op: Operator, line: u64) -> u64
     }
 }
 
-priv fn prepare(mut tree: Program) {
+priv fn prepare(mut tree: Program) fails { Error } {
+    let iterator = NONE
     let last_store: u64 = 0
     for i in 0..tree.nodes.len() {
         let op = tree.nodes[i].op
@@ -187,7 +199,19 @@ priv fn prepare(mut tree: Program) {
                 tree.nodes[i].op = .Binary { op: .Extend, left, right }
             }
         }
-        if op is .Iterate { .. } { tree.iterators.push(i) }
+        while iterator != NONE && tree.nodes[iterator].target <= i {
+            iterator = tree.nodes[iterator - 1].target
+        }
+        if op is .Iterate { .. } {
+            tree.iterators.push(i)
+            tree.nodes[i - 1].target = iterator
+            iterator = i
+        }
+        if op is .Invoke { function, args, .. } {
+            check_call(tree.functions[function], tree.calls[args].len(), tree.nodes[i].line)?
+            tree.nodes[i].target = iterator
+            last_store = i + 1
+        }
         if op is .Store { path, op: change, right, .. } {
             if change is .Set && tree.paths[path].keys.is_empty() {
                 let variable = tree.paths[path].slot
@@ -202,7 +226,7 @@ priv fn prepare(mut tree: Program) {
             last_store = i + 1
         }
         if op is .Index { base, key, quiet } && tree.nodes[key].op is .Literal(_) | .Load { .. } {
-            if tree.nodes[base].op is .Load { slot, .. } {
+            if base >= last_store && tree.nodes[base].op is .Load { slot, .. } {
                 tree.nodes[base].op = .Skip
                 tree.nodes[i].op = .ReadKey { slot, key, quiet }
             }

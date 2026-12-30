@@ -3,7 +3,8 @@ namespace bhb
 priv fn planned_function(name: str) -> bool {
     match name {
         "file_get_contents" | "file_put_contents" | "file_exists" | "file_delete" | "unlink" |
-        "time" | "date" => true,
+        "time" | "date" | "is_array" | "is_string" | "is_int" | "is_numeric" | "min" | "max" |
+        "round" | "floor" | "ceil" | "var_dump" | "int_parse" => true,
         _ => false,
     }
 }
@@ -16,9 +17,8 @@ priv fn display_name(name: str) -> str {
     short
 }
 
-priv fn name_error(s: Scanner, line: u64, name: str, word: str) -> Error {
-    let call = peek(s, 0) == '('
-    match word {
+priv fn keyword_error(line: u64, name: str, word: str) -> Option<Error> {
+    let error = match word {
         "include" | "include_once" | "require" | "require_once" => {
             unsupported(line, "include expressions, use a literal include statement", false)
         },
@@ -28,29 +28,35 @@ priv fn name_error(s: Scanner, line: u64, name: str, word: str) -> Error {
         "exit" | "return" => unsupported(line, "exit or return in expressions", false),
         "print" |
         "try" | "catch" | "finally" | "throw" | "array" | "die" | "new" => unsupported(line, name, true),
-        "function" => unsupported(line, if call { "closures" } else { "declaring functions" }, !call && peek(s, 0) != '&'),
+        "function" => unsupported(line, "closures", false),
+        "fn" => unsupported(line, "arrow functions", false),
         "class" | "interface" | "trait" | "enum" | "abstract" | "final" | "readonly" |
         "clone" | "instanceof" | "extends" | "implements" | "public" | "protected" | "private" |
         "static" | "const" | "var" | "namespace" | "use" | "global" | "goto" | "yield" |
         "switch" | "case" | "default" | "endswitch" | "do" | "list" |
         "declare" | "enddeclare" | "eval" | "extract" | "compact" | "__halt_compiler" |
-        "__file__" | "__dir__" | "__line__" | "fn" => unsupported(line, name, false),
+        "__file__" | "__dir__" | "__line__" => unsupported(line, name, false),
         "echo" => syntax(line, "unexpected echo"),
-        _ => {
-            if starts(s, "::") || peek(s, 0) == '\\' { return unsupported(line, "qualified names", false) }
-            let display = display_name(name)
-            if !call { return syntax(line, "unknown constant $display") }
-            let message = match word {
-                "sort" => "sort uses references, use array_sorted instead",
-                "nl2br" => "use str_replace_all with html_escape instead",
-                "urlencode" => "use url_encode instead",
-                "ksort" => "ksort uses references, use array_sorted_by_key instead",
-                _ if planned_function(word) => "$name is not implemented yet",
-                _ => "unknown function $display",
-            }
-            Error { line, category: "unknown-function", message }
-        },
+        _ => return .None,
     }
+    .Some(move error)
+}
+
+priv fn name_error(s: Scanner, line: u64, name: str, word: str) -> Error {
+    if keyword_error(line, name, word) is .Some(error) { return error }
+    let call = peek(s, 0) == '('
+    if starts(s, "::") || peek(s, 0) == '\\' { return unsupported(line, "qualified names", false) }
+    let display = display_name(name)
+    if !call { return syntax(line, "unknown constant $display") }
+    let message = match word {
+        "sort" => "sort uses references, use array_sorted instead",
+        "nl2br" => "use str_replace_all with html_escape instead",
+        "urlencode" => "use url_encode instead",
+        "ksort" => "ksort uses references, use array_sorted_by_key instead",
+        _ if planned_function(word) => "$name is not implemented yet",
+        _ => "unknown function $display",
+    }
+    Error { line, category: "unknown-function", message }
 }
 
 priv fn unexpected(s: Scanner, operand: bool) -> Error {

@@ -2,7 +2,7 @@ namespace bhb
 
 @derive(Copy)
 priv enum Pending {
-    Group, Index, Array, Pdo(Method), Call(Builtin), Prefix(Operator), Infix(Operator),
+    Group, Index, Array, Pdo(Method), Call(Builtin), Invoke(u64), Prefix(Operator), Infix(Operator),
     Assignment(Operator), Then, Otherwise, Subject, Pattern, Arm,
 }
 
@@ -139,6 +139,7 @@ priv fn insert_literal(mut tree: Program, mut f: Frame, value: u64, line: u64) f
 }
 
 priv fn expression(mut s: Scanner, mut tree: Program, mut slots: std.SecureMap<str, u64>) -> u64 fails { Error } {
+    let start = tree.nodes.len()
     let stack: Vec<Frame> = []
     let current = NONE
     loop {
@@ -166,6 +167,12 @@ priv fn expression(mut s: Scanner, mut tree: Program, mut slots: std.SecureMap<s
                     s.at += 1
                     continue
                 }
+                if c == ')' && kind is .Invoke(function) {
+                    let f = stack.pop() ?? Frame { line, kind: .Group }
+                    current = invocation(mut tree, function, move f, start)?
+                    s.at += 1
+                    continue
+                }
                 if c == ')' && kind is .Call(fun) {
                     let f = stack.pop() ?? Frame { line, kind: .Group }
                     current = finish_call(mut tree, fun, move f, line)?
@@ -189,6 +196,7 @@ priv fn expression(mut s: Scanner, mut tree: Program, mut slots: std.SecureMap<s
                     continue
                 }
             }
+            if starts(s, "...") { fail unsupported(line, "variadic arguments", false) }
             if c == '(' || c == '[' {
                 s.at += 1
                 if c == '(' { stack.push(Frame { line, kind: .Group }) }
@@ -211,6 +219,9 @@ priv fn expression(mut s: Scanner, mut tree: Program, mut slots: std.SecureMap<s
                 let name = take_name(mut s, tree.bytes)?
                 let word = std.text.ascii_lower_str(name)
                 skip(mut s)?
+                if peek(s, 0) == ':' && !starts(s, "::") && !stack.is_empty() && stack[stack.len() - 1].kind is .Call(_) | .Invoke(_) | .Pdo(_) {
+                    fail unsupported(line, "named arguments", false)
+                }
                 if word == "new" && matches_word(s, "pdo") {
                     s.at += 3
                     skip(mut s)?
@@ -225,7 +236,8 @@ priv fn expression(mut s: Scanner, mut tree: Program, mut slots: std.SecureMap<s
                 } else if peek(s, 0) == '(' {
                     let kind: Pending = if word == "match" { .Subject }
                         else if builtin(word) is .Some(fun) { .Call(fun) }
-                        else { fail name_error(s, line, name, word) }
+                        else if reserved_function(word) { fail name_error(s, line, name, word) }
+                        else { .Invoke(function_id(mut tree, word, line)?) }
                     stack.push(Frame { line, kind })
                     s.at += 1
                 } else {
@@ -235,6 +247,7 @@ priv fn expression(mut s: Scanner, mut tree: Program, mut slots: std.SecureMap<s
             } else { fail unexpected(s, true) }
             continue
         }
+        if c == '(' { fail unsupported(line, "dynamic calls", false) }
         if c == '[' {
             stack.push(Frame { line, kind: .Index, left: current })
             current = NONE
@@ -331,6 +344,11 @@ priv fn expression(mut s: Scanner, mut tree: Program, mut slots: std.SecureMap<s
                     f.key = NONE
                     stack.push(move f)
                 }
+            },
+            .Invoke(function) if c == ',' || c == ')' => {
+                f.ends.push(id)
+                if c == ')' { current = invocation(mut tree, function, move f, start)? }
+                else { stack.push(move f) }
             },
             .Call(fun) if c == ',' || c == ')' => {
                 if fun is .Isset && !(tree.nodes[id].op is .Load | .Index) { fail syntax(line, "isset expects a variable") }

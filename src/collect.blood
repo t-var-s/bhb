@@ -47,6 +47,9 @@ priv fn collect(mut st: State, tree: Program, pc: u64, interval: u64, line: u64)
     }
     st.body = relocate(mut trace, st.body)
     for i in 0..st.vars.len() { st.vars[i] = relocate(mut trace, st.vars[i]) }
+    for frame in mut st.frames {
+        for entry in mut frame.saved { entry.value = relocate(mut trace, entry.value) }
+    }
     let regs = tree.initial.clone()
     let suspended = Vec.filled(tree.file_count, NONE)
     for caller in st.callers { suspended[tree.nodes[caller.site].line >> 32] = caller.site }
@@ -62,7 +65,7 @@ priv fn collect(mut st: State, tree: Program, pc: u64, interval: u64, line: u64)
     }
     st.regs = move regs
     let arrays: Vec<Array> = []
-    let used = tree.bytes + st.header_bytes + st.database_bytes
+    let used = tree.bytes + st.header_bytes + st.database_bytes + st.frame_bytes
     let scanned = false
     while arrays.len() < trace.pending.len() || !scanned {
         if arrays.len() == trace.pending.len() {

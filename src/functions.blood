@@ -1,0 +1,130 @@
+namespace bhb
+
+priv struct Function {
+    name: str,
+    file: u64 = NONE,
+    skip: u64 = NONE,
+    first_slot: u64 = 0,
+    locals: Vec<u64> = [],
+    required: u64 = 0,
+    parameters: u64 = 0,
+}
+
+priv fn reserved_function(word: str) -> bool {
+    builtin(word).is_some() || planned_function(word) || keyword_error(1, word, word).is_some() ||
+        word == "sort" || word == "ksort" || word == "nl2br" || word == "urlencode"
+}
+
+priv fn duplicate_function(name: str, line: u64) -> Error {
+    Error { line, category: "duplicate-function", message: "cannot redeclare function ${display_name(name)}" }
+}
+
+priv fn function_id(mut tree: Program, word: str, line: u64) -> u64 fails { Error } {
+    if tree.function_ids.get_view(word) is .Some(id) { return id }
+    tree.bytes += 384 + 2 * word.len()
+    check_memory(tree.bytes, line)?
+    let id = tree.functions.len()
+    tree.function_ids.insert(word.clone(), id)
+    tree.functions.push(Function { name: word.clone() })
+    id
+}
+
+priv fn check_call(fun: Function, given: u64, line: u64) fails { Error } {
+    if fun.file == NONE {
+        fail Error { line, category: "unknown-function", message: "unknown function ${display_name(fun.name)}" }
+    }
+    if given < fun.required || given > fun.parameters {
+        let expected = if fun.required == fun.parameters { "${fun.required}" } else { "${fun.required} to ${fun.parameters}" }
+        fail Error { line, category: "argument-count", message: "${display_name(fun.name)} expects $expected arguments, $given given" }
+    }
+}
+
+priv fn invocation(mut tree: Program, function: u64, move frame: Frame, start: u64) -> u64 fails { Error } {
+    let args = tree.calls.len()
+    tree.calls.push(move frame.ends)
+    emit(mut tree, frame.line, .Invoke { function, args, start })?
+}
+
+priv fn parameter_default(mut s: Scanner, mut tree: Program, mut slots: std.SecureMap<str, u64>, slot: u64) fails { Error } {
+    let line = s.line
+    s.at += 1
+    let guard = emit(mut tree, line, .Default(slot))?
+    let right = expression(mut s, mut tree, mut slots)?
+    for i in (guard + 1)..tree.nodes.len() {
+        match tree.nodes[i].op {
+            .Literal(_) | .NewArray | .Field { .. } | .Insert { .. } | .Index { .. } |
+            .Unary { .. } | .Binary { .. } | .Guard { .. } | .Unless(_) | .Yield(_) => (),
+            _ => fail unsupported(line, "non-constant parameter defaults", false),
+        }
+    }
+    let path = tree.paths.len()
+    tree.paths.push(Path { slot, keys: [] })
+    let store = emit(mut tree, line, .Store { path, op: .Set, right, post: false })?
+    tree.nodes[store].target = NONE
+    tree.nodes[guard].target = store + 1
+}
+
+priv fn parameter(mut s: Scanner, mut tree: Program, mut slots: std.SecureMap<str, u64>, id: u64) fails { Error } {
+    let line = s.line
+    if starts(s, "...") { fail unsupported(line, "variadic parameters", false) }
+    if peek(s, 0) == '&' { fail unsupported(line, "by-reference parameters", false) }
+    if peek(s, 0) != '$' { fail unsupported(line, "parameter types", false) }
+    let next = tree.names.len()
+    let slot = take_slot(mut s, mut tree, mut slots)?
+    match tree.names[slot] {
+        "this" | "GLOBALS" | "_GET" | "_POST" | "_SERVER" | "_REQUEST" | "_FILES" | "_COOKIE" | "_ENV" | "_SESSION" =>
+            fail syntax(line, "cannot use $$${tree.names[slot]} as a parameter"),
+        _ => (),
+    }
+    if slot != next { fail syntax(line, "duplicate parameter $$${display_name(tree.names[slot])}") }
+    skip(mut s)?
+    if peek(s, 0) == '=' {
+        parameter_default(mut s, mut tree, mut slots, slot)?
+    } else {
+        if tree.functions[id].required != tree.functions[id].parameters {
+            fail unsupported(line, "required parameters after optional parameters", false)
+        }
+        tree.functions[id].required += 1
+    }
+    tree.functions[id].parameters += 1
+}
+
+priv fn declare_function(mut s: Scanner, mut tree: Program, mut slots: std.SecureMap<str, u64>) -> u64 fails { Error } {
+    let line = s.line
+    s.at += 8
+    skip(mut s)?
+    if peek(s, 0) == '&' { fail unsupported(line, "by-reference returns", false) }
+    if peek(s, 0) == '(' { fail unsupported(line, "closures", false) }
+    if !name_start(peek(s, 0)) { fail syntax(line, "expected function name") }
+    let name = take_name(mut s, tree.bytes)?
+    let word = std.text.ascii_lower_str(name)
+    if reserved_function(word) { fail duplicate_function(name, line) }
+    let id = function_id(mut tree, word, line)?
+    if tree.functions[id].file != NONE { fail duplicate_function(name, line) }
+    let file = line >> 32
+    if tree.first_function[file] == NONE { tree.first_function[file] = id }
+    tree.functions[id].file = file
+    tree.functions[id].first_slot = tree.names.len()
+    let jump = emit(mut tree, line, .Jump)?
+    tree.functions[id].skip = jump
+    skip(mut s)?
+    expect(mut s, '(')?
+    skip(mut s)?
+    while peek(s, 0) != ')' {
+        parameter(mut s, mut tree, mut slots, id)?
+        if peek(s, 0) == ')' { break }
+        expect(mut s, ',')?
+        skip(mut s)?
+    }
+    s.at += 1
+    skip(mut s)?
+    if peek(s, 0) == ':' { fail unsupported(line, "return types", false) }
+    expect(mut s, '{')?
+    id
+}
+
+priv fn finish_function(mut tree: Program, id: u64) {
+    for slot in tree.functions[id].first_slot..tree.names.len() {
+        if !tree.globals.contains(slot) { tree.functions[id].locals.push(slot) }
+    }
+}

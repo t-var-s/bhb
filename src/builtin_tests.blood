@@ -64,23 +64,10 @@ test "collection in a partial retains the suspended foreach and resets once per 
     provide { std.sys.Host, std.os.Libc, std.sys.FsSys, Directory } {
         let source = r#"<?php $rows=[['v'=>'A' . 1],['v'=>'B' . 2]];foreach($rows as $row){$rows=[];include 'part.bhb';}require_once 'part.bhb';echo $seen;"#
         let partial = r#"<?php for($i=0;$i<2;$i++){$junk='x' . $i;}echo $row['v'];$seen='ok';return; ?>bad"#
-        let seed: [u8; 16] = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]
-        let key = std.crypto.SipKey.from_bytes(seed)
-        let slots: std.SecureMap<str, u64> = std.SecureMap.with_key(key)
-        let tree = start_program(source, key, mut slots)?
-        let target = tree.nodes.len()
-        parse_unit(mut tree, mut slots, partial, 1, source.len())?
-        tree.file_count = 2
-        for site in tree.includes {
-            let .Include { once, .. } = tree.nodes[site].op else { fail syntax(1, "invalid include") }
-            tree.nodes[site].op = .Include { file: 1, once }
-            tree.nodes[site].target = target
-        }
-        prepare(mut tree)
-        source.push(partial)
-        for _ in 0..2 {
-            let state = run_program(source, tree, 0)?
-            assert std.bytes.cmp(state.output, "A1B2ok") is .Equal
-        }
+        check_collection(source, "A1B2ok", partial)?
+        check_collection(r#"<?php
+            function run_loop($s) { for ($i=0;$i<2;$i++) $junk=[$i]; return $s; }
+            foreach (['x' . 1, 'y' . 2] as $entry) include 'part.bhb';"#,
+            "x1p3!y2p3!", r#"<?php foreach (['p' . 3] as $p) echo $entry . $p . run_loop('!');"#)?
     }
 }

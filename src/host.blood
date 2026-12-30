@@ -26,15 +26,16 @@ priv fn compile_entry(fd: std.os.Fd, app: str, data: str, seed: std.crypto.SipKe
         load_includes(mut tree, mut slots, mut source, mut names, fd, app, data)?
     }
     tree.data = if data.starts_with("/") { data.clone() } else { std.path.join(app, data) }
-    prepare(mut tree)
+    prepare(mut tree)?
     (source, tree)
 }
 
 priv fn command(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Random, std.os.Libc, std.sys.FsSys, Directory } {
     let bench = args.len() == 4 && args[0] == "bench" && args[2] == "--iterations"
     let iterations: u64 = if bench { std.num.parse_u64(args[3]) ?? 0 } else { 1 }
+    let force_collection = args.len() == 3 && args[2] == "--collect-every-loop"
     let custom = args.len() == 4 && args[2] == "--data" && !args[3].is_empty()
-    if iterations == 0 || !bench && (args.len() != 2 && !custom || args[0] != "run") {
+    if iterations == 0 || !bench && (args.len() != 2 && !custom && !force_collection || args[0] != "run") {
         return report("bhb: usage: bhb run FILE [--data DIR] | bhb bench FILE --iterations N | bhb serve DIRECTORY [--port N] [--data DIR]", 2)
     }
     let seed = std.crypto.SipKey.random() catch { std.os.Errno { .. } => return report("bhb: no random seed", 2) }
@@ -56,6 +57,9 @@ priv fn command(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys
             let result = std.bytes.Bytes.new()
             result.push_str("${std.text.fmt_f64_fixed(ms, 4)} ms per render, $bytes bytes, $iterations iterations\n")
             result
+        } else if force_collection {
+            let state = run_program(source, tree, 0)?
+            move state.output
         } else { render(source, tree)? }
     } catch {
         std.sys.IoError { .. } => return report("bhb: cannot read $name", 2),

@@ -92,7 +92,7 @@ The first milestone renders bench/table.bhb. Parsing covers template text and co
 - Lists and ordered maps support nested assignment, compound assignment, append, unset, isset and empty.
 - Expressions include comparison, short-circuit logic, and, or, xor, conditional expressions, null coalescing and assignment, prefix and postfix increment and decrement, and strict match.
 - if, elseif, else, while, for and foreach by value accept braced and alternative template syntax. break and continue accept literal loop levels.
-- The second milestone adds the string, HTML, URL, array and JSON sections of Built-in functions for the first version in specifications.md. It also adds include, require, include_once, require_once, bare return and exit without an argument.
+- The second milestone adds the string, HTML, URL, array and JSON sections of Built-in functions in specifications.md. It also adds include, require, include_once, require_once, bare return and exit without an argument.
 - The third milestone adds a loopback web server, mutable $_GET, $_POST and $_SERVER arrays, request_body(), header() and http_response_code(). Under run, these arrays and the body start empty. The CLI writes only the rendered body.
 - The fourth milestone adds file-backed SQLite through prepared PDO statements, positional and named parameters, associative fetches and transactions.
 - Files can declare named functions at top level. Calls pass arguments by value, support constant defaults and return a value or null. Function bodies can cross template tags.

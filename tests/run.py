@@ -80,7 +80,7 @@ def load_cases():
         if name in cases:
             raise ValueError(f"duplicate id {name}")
         check_keys(name, case, CASE_KEYS)
-        if case["status"] not in ("proposed", "decided", "deferred"):
+        if case["status"] not in ("open", "decided", "deferred"):
             raise ValueError(f"{name}: unknown status {case['status']!r}")
         if "oracle" in case and case["oracle"] != "php":
             raise ValueError(f"{name}: unknown oracle {case['oracle']!r}")

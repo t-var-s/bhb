@@ -8,7 +8,7 @@ conventions:
   expect.output: the exact response body.
   expect.error: the request fails with this BHB error category, the process keeps running, and the next request is served normally.
   oracle: php means the same source must give the same output under the official php command, after the harness prepends tests/polyfill.php, sets date.timezone to UTC, and rewrites each <?bhb tag to <?php and each <?= expr ?> to <?= html_escape(expr) ?>. Cases without it test behavior where BHB is deliberately stricter than PHP or outside PHP.
-  status: proposed means the case follows a "Proposed" item in specifications.md and changes if the owner decides otherwise. decided means it follows a "Decided" item. deferred means the feature is postponed until Blood is predictable; the harness skips these cases and they are kept for later.
+  status: decided means the case follows specifications.md as it stands. open means it follows a choice listed there under Open questions and changes if the owner decides otherwise. deferred means the feature is postponed until Blood is predictable; the harness skips these cases and they are kept for later.
   error_categories:
     note: the meaning of each expect.error value. Categories marked catchable are exceptions a script can catch, and end the request only when it does not. All others always end the request (specifications.md, Errors).
     syntax-error: the source cannot be parsed
@@ -54,7 +54,7 @@ conventions:
 tests:
   # Templating
   - id: template.echo_tag
-    status: proposed
+    status: decided
     oracle: php
     source: |-
       Hello <?= 1 + 2 ?>!
@@ -70,14 +70,14 @@ tests:
       output: "<?bhb |<?bhb |1"
 
   - id: template.closing_tag_eats_one_newline
-    status: proposed
+    status: decided
     oracle: php
     source: "<?php $a = 1; ?>\nX\n"
     expect:
       output: "X\n"
 
   - id: template.alternative_syntax
-    status: proposed
+    status: decided
     oracle: php
     source: |-
       <?php $items = ['a' => 1, 'b' => 2]; ?>
@@ -86,7 +86,7 @@ tests:
       output: "<ul><li>a=1</li><li>b=2</li></ul>"
 
   - id: template.if_else_alternative_syntax
-    status: proposed
+    status: decided
     oracle: php
     source: |-
       <?php $n = 0; if ($n > 0): ?>some<?php else: ?>none<?php endif; ?>
@@ -126,7 +126,7 @@ tests:
       output: "a\uFFFDb"
 
   - id: template.echo_statement_is_raw
-    status: proposed
+    status: decided
     oracle: php
     source: |-
       <?php echo "<b>x</b>"; ?>
@@ -134,7 +134,7 @@ tests:
       output: "<b>x</b>"
 
   - id: template.print_is_raw_and_returns_one
-    status: proposed
+    status: decided
     oracle: php
     source: |-
       <?php $a = ['k' => '<b>']; print $a['k']; print('x') . 'y'; $n = print 'z'; echo $n; $i = 0; true and print 1 + 2 . '|'; false or print $i = 5; echo $i ? print 'q' : 'r', isset($a['k']) && print 's' and print 't';
@@ -142,7 +142,7 @@ tests:
       output: "<b>xyz13|5q1st1"
 
   - id: template.html_escape_function
-    status: proposed
+    status: decided
     oracle: php
     source: |-
       <?php echo html_escape("<a href='x'>&</a>"); ?>
@@ -150,7 +150,7 @@ tests:
       output: "&lt;a href=&#039;x&#039;&gt;&amp;&lt;/a&gt;"
 
   - id: template.html_escape_inside_echo_tag_escapes_twice
-    status: proposed
+    status: decided
     oracle: php
     source: |-
       <?= html_escape('&') ?>
@@ -158,7 +158,7 @@ tests:
       output: "&amp;amp;"
 
   - id: template.echo_tag_array_is_an_error
-    status: proposed
+    status: decided
     note: PHP prints the word Array with a warning
     source: |-
       <?= [1, 2] ?>
@@ -166,7 +166,7 @@ tests:
       error: array-to-string
 
   - id: template.include_literal_partial
-    status: proposed
+    status: decided
     oracle: php
     files:
       header.bhb: "<h1><?= $title ?></h1>"
@@ -176,7 +176,7 @@ tests:
       output: "<h1>Notes</h1>"
 
   - id: template.include_computed_path_refused
-    status: proposed
+    status: decided
     source: |-
       <?php $name = 'header'; include $name . '.bhb'; ?>
     expect:
@@ -203,7 +203,7 @@ tests:
       error: include-from-data-directory
 
   - id: template.plain_text_unchanged
-    status: proposed
+    status: decided
     oracle: php
     note: only <?php or <?bhb followed by whitespace, and <?=, open a tag
     source: "<?bhbx ?><?xml version=\"1.0\"?>\n<p title='$a'>{$a} &amp; ?> é</p>\r\n\n"
@@ -211,14 +211,14 @@ tests:
       output: "<?bhbx ?><?xml version=\"1.0\"?>\n<p title='$a'>{$a} &amp; ?> é</p>\r\n\n"
 
   - id: template.echo_tag_eats_one_newline
-    status: proposed
+    status: decided
     oracle: php
     source: "<?php $a = 1; ?>\r\n<?= $a ?>\n\n<?= $a; ?> \nend<?= $a ?>\r\r"
     expect:
       output: "1\n1 \nend1\r"
 
   - id: template.comments
-    status: proposed
+    status: decided
     oracle: php
     note: a closing tag ends a line comment but not a block comment or a string
     source: |-
@@ -228,7 +228,7 @@ tests:
 
   # Arrays
   - id: arrays.insertion_order
-    status: proposed
+    status: decided
     oracle: php
     source: |-
       <?php $a = ['b' => 1, 'a' => 2]; $a['c'] = 3;
@@ -237,7 +237,7 @@ tests:
       output: "b=1,a=2,c=3,"
 
   - id: arrays.integer_like_string_keys_normalize
-    status: proposed
+    status: decided
     oracle: php
     source: |-
       <?php $a = []; $a["1"] = 'x'; $a[1] = 'y'; $a["08"] = 'z';
@@ -246,7 +246,7 @@ tests:
       output: '2[1,"08"]'
 
   - id: arrays.copy_on_assignment
-    status: proposed
+    status: decided
     oracle: php
     source: |-
       <?php $a = [1]; $b = $a; $b[] = 2; echo array_count($a), array_count($b);
@@ -254,7 +254,7 @@ tests:
       output: "12"
 
   - id: arrays.passed_by_value
-    status: proposed
+    status: decided
     oracle: php
     source: |-
       <?php function add($arr) { $arr[] = 9; return array_count($arr); }
@@ -263,7 +263,7 @@ tests:
       output: "32"
 
   - id: arrays.foreach_by_value_does_not_modify
-    status: proposed
+    status: decided
     oracle: php
     source: |-
       <?php $a = [1, 2]; foreach ($a as $v) { $v = 0; } echo json_encode($a);
@@ -271,7 +271,7 @@ tests:
       output: "[1,2]"
 
   - id: arrays.append_after_highest_int_key
-    status: proposed
+    status: decided
     oracle: php
     source: |-
       <?php $a = [5 => 'a']; $a[] = 'b'; echo json_encode(array_keys($a));
@@ -296,7 +296,7 @@ tests:
       output: "1,2,3"
 
   - id: arrays.sorted_returns_new_array
-    status: proposed
+    status: decided
     oracle: php
     source: |-
       <?php $a = [3, 1, 2]; $b = array_sorted($a); echo array_join($a, ','), '|', array_join($b, ',');
@@ -305,7 +305,7 @@ tests:
       output: '3,1,2|1,2,3|{"a":2,"b":1}{"b":1,"a":2}'
 
   - id: arrays.contains_and_has_key_take_array_first
-    status: proposed
+    status: decided
     oracle: php
     source: |-
       <?php $a = ['x' => 'apple', 'y' => null];
@@ -322,7 +322,7 @@ tests:
       error: undefined-array-key
 
   - id: arrays.null_coalescing_on_missing_key
-    status: proposed
+    status: decided
     oracle: php
     source: |-
       <?php $a = []; echo $a['nope'] ?? 'default';
@@ -331,7 +331,7 @@ tests:
 
   # Values and PHP 8 semantics
   - id: semantics.loose_comparisons_php8
-    status: proposed
+    status: decided
     oracle: php
     source: |-
       <?php foreach ([0 == "a", "1" == "01", "10" == "1e1", 100 == "1e2", null == false, "abc" == 0] as $b) { echo $b ? 'T' : 'F'; }
@@ -339,7 +339,7 @@ tests:
       output: "FTTTTF"
 
   - id: semantics.strict_comparison
-    status: proposed
+    status: decided
     oracle: php
     source: |-
       <?php echo (1 === 1.0) ? 'T' : 'F', ("1" === "1") ? 'T' : 'F';
@@ -347,7 +347,7 @@ tests:
       output: "FT"
 
   - id: semantics.echo_float_precision
-    status: proposed
+    status: decided
     oracle: php
     source: |-
       <?php echo 0.1 + 0.2, "|", 1.0, "|", 7 / 2, "|", 6 / 2, "|", "x" . 1.5;
@@ -355,7 +355,7 @@ tests:
       output: "0.3|1|3.5|3|x1.5"
 
   - id: semantics.integer_overflow_becomes_float
-    status: proposed
+    status: decided
     oracle: php
     source: |-
       <?php echo PHP_INT_MAX + 1;
@@ -363,7 +363,7 @@ tests:
       output: "9.2233720368548E+18"
 
   - id: semantics.binary_safe_strings
-    status: proposed
+    status: decided
     oracle: php
     source: |-
       <?php echo str_length("é"), str_length("a\0b");
@@ -379,7 +379,7 @@ tests:
       output: "Division by zero"
 
   - id: semantics.unhandled_match
-    status: proposed
+    status: decided
     oracle: php
     source: |-
       <?php try { echo match (3) { 1 => 'a', 2 => 'b' }; } catch (UnhandledMatchError $e) { echo 'unhandled'; }
@@ -409,7 +409,7 @@ tests:
       error: unsupported-feature
 
   - id: semantics.assignment_and_reassignment
-    status: proposed
+    status: decided
     oracle: php
     source: |-
       <?php $a = $b = 2; $a .= 'x'; $b += 3; $c = $b; $b = 'new'; echo $a, '|', $b, '|', $c;
@@ -417,7 +417,7 @@ tests:
       output: "2x|new|5"
 
   - id: semantics.arithmetic_precedence
-    status: proposed
+    status: decided
     oracle: php
     source: |-
       <?php echo 1 + 2 * 3, '|', (1 + 2) * 3, '|', 10 - 4 - 3, '|', -7 % 3, '|', 5 + -3, '|', 'n=' . 1 + 2 . '!';
@@ -425,7 +425,7 @@ tests:
       output: "7|9|3|-1|2|n=3!"
 
   - id: semantics.numeric_strings_in_arithmetic
-    status: proposed
+    status: decided
     oracle: php
     source: |-
       <?php echo '5' + '1.5', '|', ' 5 ' * 2, '|', '1e2' + 1, '|', null + 1, '|', true + 1;
@@ -433,7 +433,7 @@ tests:
       output: "6.5|10|101|1|2"
 
   - id: semantics.non_numeric_text_in_arithmetic_is_an_error
-    status: proposed
+    status: decided
     note: PHP only warns and uses the leading number
     source: |-
       <?php echo '5 apples' + 1;
@@ -441,14 +441,14 @@ tests:
       error: type-error
 
   - id: semantics.modulo_by_zero_uncaught
-    status: proposed
+    status: decided
     source: |-
       <?php echo 1 % 0;
     expect:
       error: division-by-zero
 
   - id: semantics.modulo_whole_numbers
-    status: proposed
+    status: decided
     oracle: php
     source: |-
       <?php echo '1e3' % 7, '|', '5.0' % 3, '|', 8.0 % 3, '|', '9223372036854775807' % 10;
@@ -480,7 +480,7 @@ tests:
       error: type-error
 
   - id: semantics.float_to_string
-    status: proposed
+    status: decided
     oracle: php
     source: |-
       <?php echo 1 / 3, '|', 1e14, '|', 10000000000000.0, '|', 0.0001, '|', 0.00001, '|', -0.0, '|', 123456789012345678.0, '|', 1.5e-7, '|', 9223372036854775807 * 2;
@@ -496,7 +496,7 @@ tests:
       error: type-error
 
   - id: semantics.nan_in_arithmetic
-    status: proposed
+    status: decided
     oracle: php
     note: only converting NAN to a string is an error; computing with it is not
     source: |-
@@ -505,7 +505,7 @@ tests:
       output: "INF|-INF"
 
   - id: semantics.string_escapes
-    status: proposed
+    status: decided
     oracle: php
     source: |-
       <?php $n = 'N'; echo 'it\'s \n \\ $n', "|\x41\101\u{e9}\q\$n|{$n}|{ $n }|$n's|\{$n}";
@@ -562,7 +562,7 @@ tests:
       output: "outerinner7"
 
   - id: errors.syntax_error
-    status: proposed
+    status: decided
     source: "text\n<?php echo 1 echo 2;"
     expect:
       error: syntax-error
@@ -1078,7 +1078,7 @@ tests:
 
   # Functions and closures
   - id: functions.defaults_and_return
-    status: proposed
+    status: decided
     oracle: php
     source: |-
       <?php function greet($name, $greeting = 'Hi') { return "$greeting, $name"; } echo greet('Ana'), '|', greet('Rui', 'Olá');
@@ -1527,7 +1527,7 @@ tests:
       output: "2"
 
   - id: functions.try_finally_order
-    status: proposed
+    status: decided
     oracle: php
     source: |-
       <?php function f() { try { throw new Exception('boom'); } finally { echo 'finally,'; } }
@@ -1537,14 +1537,14 @@ tests:
 
   # Refused features
   - id: refused.references
-    status: proposed
+    status: decided
     source: |-
       <?php $a = 1; $b = &$a;
     expect:
       error: unsupported-feature
 
   - id: refused.closures_in_first_version
-    status: proposed
+    status: decided
     note: closures are deferred until Blood is predictable
     source: |-
       <?php $f = fn($x) => $x + 1;
@@ -1552,28 +1552,28 @@ tests:
       error: unsupported-feature
 
   - id: refused.closure_use_by_reference
-    status: proposed
+    status: decided
     source: |-
       <?php $n = 0; $f = function () use (&$n) { $n++; };
     expect:
       error: unsupported-feature
 
   - id: refused.class_declaration
-    status: proposed
+    status: decided
     source: |-
       <?php class Note {}
     expect:
       error: unsupported-feature
 
   - id: refused.eval
-    status: proposed
+    status: decided
     source: |-
       <?php eval('echo 1;');
     expect:
       error: unsupported-feature
 
   - id: refused.variable_variables
-    status: proposed
+    status: decided
     source: |-
       <?php $name = 'x'; $$name = 1;
     expect:
@@ -1595,7 +1595,7 @@ tests:
       error: unsupported-feature
 
   - id: refused.extract
-    status: proposed
+    status: decided
     source: |-
       <?php extract(['a' => 1]);
     expect:
@@ -1603,7 +1603,7 @@ tests:
 
   # Strings
   - id: strings.common_functions
-    status: proposed
+    status: decided
     oracle: php
     source: |-
       <?php echo array_join(str_split_by('a,b,c', ','), '-'), '|', str_trim('  x  '), '|', str_upper('abc'), '|', str_replace_all('banana', 'a', 'o'), '|', str_slice('hello', 1, 3), '|', str_lower('ÀB'), '|', url_encode('a b&c');
@@ -1611,7 +1611,7 @@ tests:
       output: "a-b-c|x|ABC|bonono|ell|Àb|a%20b%26c"
 
   - id: strings.number_format
-    status: proposed
+    status: decided
     oracle: php
     source: |-
       <?php echo number_format(1234567.891, 2), '|', number_format(0.5);
@@ -1747,7 +1747,7 @@ tests:
       output: "1970-01-01 00:00:00|Sun, 15 Feb 1970 3:00 pm|Year 1970"
 
   - id: dates.unsupported_format_letter_refused
-    status: proposed
+    status: decided
     note: PHP prints the time zone name
     source: |-
       <?php echo date('e', 0);
@@ -1824,7 +1824,7 @@ tests:
 
   # JSON
   - id: json.list_versus_object
-    status: proposed
+    status: decided
     oracle: php
     source: |-
       <?php $a = [1, 2, 3]; echo json_encode($a); unset($a[1]); echo json_encode($a), json_encode([]), json_encode(['a' => null, 'b' => true]);
@@ -1832,7 +1832,7 @@ tests:
       output: '[1,2,3]{"0":1,"2":3}[]{"a":null,"b":true}'
 
   - id: json.escaping_defaults_and_flags
-    status: proposed
+    status: decided
     oracle: php
     source: |-
       <?php echo json_encode("a/b é"), json_encode("a/b é", JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE);
@@ -1840,7 +1840,7 @@ tests:
       output: '"a\/b \u00e9""a/b é"'
 
   - id: json.float_formatting
-    status: proposed
+    status: decided
     oracle: php
     source: |-
       <?php echo json_encode([1.0, 0.1 + 0.2, 1e100, -0.0]), json_encode([1.0, -0.0], JSON_PRESERVE_ZERO_FRACTION);
@@ -1848,7 +1848,7 @@ tests:
       output: "[1,0.30000000000000004,1.0e+100,-0][1.0,-0.0]"
 
   - id: json.pretty_print
-    status: proposed
+    status: decided
     oracle: php
     source: |-
       <?php echo json_encode(['a' => 1, 'b' => [1, 2]], JSON_PRETTY_PRINT);
@@ -1856,7 +1856,7 @@ tests:
       output: "{\n    \"a\": 1,\n    \"b\": [\n        1,\n        2\n    ]\n}"
 
   - id: json.parse_to_arrays
-    status: proposed
+    status: decided
     oracle: php
     source: |-
       <?php $d = json_parse('{"a":{"b":[1,2]},"c":"x"}'); echo $d['a']['b'][1], $d['c'];
@@ -1864,7 +1864,7 @@ tests:
       output: "2x"
 
   - id: names.aliases_match_canonical
-    status: proposed
+    status: decided
     oracle: php
     source: |-
       <?php $a = ['x' => 1, 'y' => 2];
@@ -1877,7 +1877,7 @@ tests:
       output: '66|ellell|abcabcABCABC|xxxxxx|&lt;&#039;&amp;&quot;&gt;&lt;&#039;&amp;&quot;&gt;|a%20ba%20b|22|{"k":[1]}{"k":[1]}'
 
   - id: names.unlink_alias_deletes
-    status: proposed
+    status: decided
     oracle: php
     source: |-
       <?php file_put_contents('a.txt', '1'); file_put_contents('b.txt', '2'); unlink('a.txt'); file_delete('b.txt');
@@ -1886,7 +1886,7 @@ tests:
       output: "FF"
 
   - id: names.familiar_functions_keep_php_argument_order
-    status: proposed
+    status: decided
     oracle: php
     source: |-
       <?php echo str_replace('a', 'o', 'banana'), str_replace_all('banana', 'a', 'o'), '|';
@@ -1896,7 +1896,7 @@ tests:
       output: "bononobonono|a-b-ca-b-c|TT"
 
   - id: names.in_array_loose_array_contains_strict
-    status: proposed
+    status: open
     oracle: php
     source: |-
       <?php echo in_array('1', [1]) ? 'T' : 'F', array_contains([1], '1') ? 'T' : 'F', array_contains([1], 1) ? 'T' : 'F';
@@ -1904,7 +1904,7 @@ tests:
       output: "TFT"
 
   - id: names.extra_php_arguments_refused
-    status: proposed
+    status: decided
     note: never silently ignored
     source: |-
       <?php echo count([[1, 2]], COUNT_RECURSIVE);
@@ -1912,14 +1912,14 @@ tests:
       error: unsupported-feature
 
   - id: names.explode_limit_refused
-    status: proposed
+    status: decided
     source: |-
       <?php explode(',', 'a,b,c', 2);
     expect:
       error: unsupported-feature
 
   - id: names.json_decode_without_assoc_refused
-    status: proposed
+    status: decided
     note: BHB has no objects; the error message suggests json_parse
     source: |-
       <?php $d = json_decode('{"a":1}');
@@ -1935,7 +1935,7 @@ tests:
       error: json-syntax
 
   - id: names.by_reference_sort_unavailable
-    status: proposed
+    status: decided
     note: the error message names array_sorted
     source: |-
       <?php $a = [2, 1]; sort($a);
@@ -1943,7 +1943,7 @@ tests:
       error: unknown-function
 
   - id: names.unlisted_php_function_unavailable
-    status: proposed
+    status: decided
     source: |-
       <?php echo ucfirst('x');
     expect:
@@ -1960,7 +1960,7 @@ tests:
 
   # Files
   - id: files.round_trip
-    status: proposed
+    status: decided
     oracle: php
     note: under PHP the oracle runs with data/ as the working directory
     source: |-
@@ -1971,7 +1971,7 @@ tests:
         data/notes.txt: "hi"
 
   - id: files.append
-    status: proposed
+    status: decided
     oracle: php
     source: |-
       <?php file_put_contents('log.txt', 'a'); file_put_contents('log.txt', 'b', FILE_APPEND); echo file_get_contents('log.txt');
@@ -2018,7 +2018,7 @@ tests:
       outside_file_unchanged: true
 
   - id: files.urls_refused
-    status: proposed
+    status: decided
     source: |-
       <?php echo file_get_contents('http://example.com/');
     expect:
@@ -2311,7 +2311,7 @@ tests:
       error: sql-not-from-source
 
   - id: sqlite.foreign_keys_enforced
-    status: proposed
+    status: decided
     note: PHP and SQLite leave foreign keys off by default
     source: |-
       <?php $db = new PDO('sqlite:app.db');
@@ -2322,14 +2322,14 @@ tests:
       output: "refused"
 
   - id: sqlite.query_and_exec_refused
-    status: proposed
+    status: decided
     source: |-
       <?php $db = new PDO('sqlite:app.db'); $db->exec('CREATE TABLE t (v)');
     expect:
       error: unsupported-feature
 
   - id: sqlite.current_timestamp_is_not_frozen
-    status: proposed
+    status: decided
     note: bsqlite's clock is frozen at 2026-12-15 16:00:00 UTC unless set (implementations.md, SQLite)
     source: |-
       <?php $db = new PDO('sqlite:app.db'); $st = $db->prepare('SELECT CURRENT_TIMESTAMP AS now'); $st->execute(); echo $st->fetch(PDO::FETCH_ASSOC)['now'];
@@ -2344,7 +2344,7 @@ tests:
       error: path-outside-data-directory
 
   - id: sqlite.concurrent_writers_both_succeed
-    status: proposed
+    status: decided
     setup: two requests run this source at the same time against the same database, which already has table t (v INTEGER)
     source: |-
       <?php $db = new PDO('sqlite:app.db'); $db->prepare('INSERT INTO t VALUES (1)')->execute(); echo 'ok';
@@ -2374,7 +2374,7 @@ tests:
 
   # Requests and responses
   - id: http.query_string
-    status: proposed
+    status: decided
     oracle: php
     request:
       method: GET
@@ -2388,7 +2388,7 @@ tests:
       output: "Hello, &lt;b&gt;Ana"
 
   - id: http.form_post
-    status: proposed
+    status: decided
     oracle: php
     request:
       method: POST
@@ -2402,7 +2402,7 @@ tests:
       output: "POST:Buy milk:1"
 
   - id: http.redirect
-    status: proposed
+    status: decided
     oracle: php
     source: |-
       <?php http_response_code(302); header('Location: /notes.bhb'); exit; echo 'never';
@@ -2413,7 +2413,7 @@ tests:
       output: ""
 
   - id: http.json_response
-    status: proposed
+    status: decided
     oracle: php
     source: |-
       <?php header('Content-Type: application/json'); echo json_encode(['ok' => true]);
@@ -2423,7 +2423,7 @@ tests:
       output: '{"ok":true}'
 
   - id: http.too_many_input_variables_refused
-    status: proposed
+    status: decided
     request:
       method: POST
       path: /index.bhb
@@ -2496,7 +2496,7 @@ tests:
 
   # Isolation and limits
   - id: isolation.no_state_between_requests
-    status: proposed
+    status: decided
     setup: the same source is requested twice in a row
     source: |-
       <?php $count = ($count ?? 0) + 1; echo $count;
@@ -2504,7 +2504,7 @@ tests:
       output_each_time: "1"
 
   - id: limits.infinite_loop_hits_step_limit
-    status: proposed
+    status: decided
     source: |-
       <?php while (true) {}
     expect:
@@ -2512,7 +2512,7 @@ tests:
       status: 500
 
   - id: limits.deep_recursion_hits_depth_limit
-    status: proposed
+    status: decided
     source: |-
       <?php function f($n) { return f($n + 1); } f(0);
     expect:
@@ -2532,7 +2532,7 @@ tests:
       status: 500 for the killed request, while the other request and later requests are answered normally
 
   - id: limits.memory_limit
-    status: proposed
+    status: decided
     source: |-
       <?php $a = []; while (true) { $a[] = 'xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx'; }
     expect:
@@ -2540,13 +2540,13 @@ tests:
       status: 500
 
   - id: limits.parser_never_crashes_the_process
-    status: proposed
+    status: decided
     setup: fuzzed and mutated sources, including truncated tags, unterminated strings and deeply nested expressions
     expect:
       every_input_ends_in: output or a BHB error response, never a process exit
 
   - id: limits.deeply_nested_expression
-    status: proposed
+    status: decided
     note: refused by the parser, before the interpreter's own stack runs out
     setup: the source is <?= followed by 200,000 opening parentheses, 1, 200,000 closing parentheses and ?>
     expect:
@@ -2564,7 +2564,7 @@ tests:
 
   # Local development server
   - id: serve.listens_on_localhost_only
-    status: proposed
+    status: decided
     setup: bhb serve app/ with default options
     expect:
       listening_addresses: [127.0.0.1]
@@ -2592,7 +2592,7 @@ tests:
       second_output: the new content
 
   - id: serve.error_page_shows_details
-    status: proposed
+    status: decided
     source: |-
       <?php echo $nope;
     expect:
@@ -2642,7 +2642,7 @@ tests:
       output: "0"
 
   - id: run.error_goes_to_standard_error
-    status: proposed
+    status: decided
     setup: bhb run index.bhb
     source: |-
       before<?php echo $nope;

@@ -18,36 +18,38 @@ BHB is not PHP and does not yet run PHP files. It escapes HTML by default, stops
 
 A PHP script can normally open any file its user can, connect to other computers and start other programs. A BHB script starts with much less.
 
-- Databases stay inside one data folder, which you choose with --data.
+- Files and databases stay inside one data folder, which you choose with --data.
 - Includes load only .bhb files from the application's own folder, and never from the data folder.
-- Absolute paths, parent folders and symbolic links that would lead elsewhere are refused.
+- Absolute paths, parent folders and symbolic links are refused, and the error names the folder that is allowed.
+- File functions cannot change or delete a SQLite database, not even by mistake.
 - There are no functions for network access, for running other programs or for reading environment variables.
 - SQL must be written in the script itself. Values from a form or a file are passed separately.
 - Every script has limits on steps and memory. On the web server, each request also runs in a process of its own with a time limit. A single large database query can still use more memory than the limit.
 
-For example, this script tries to open a database outside its data folder.
+For example, this script tries to read a file outside its data folder.
 
 ```php
-<?php $db = new PDO('sqlite:../customers.db'); $db->prepare('SELECT 1')->execute();
+<?php echo file_get_contents('../customers.csv');
 ```
 
 ```
-page.bhb:1: path-outside-data-directory: use a relative SQLite name inside the data directory without links or URI options
+page.bhb:1: path-outside-data-directory: refused '../customers.csv', use a relative path without links in the allowed folders: /srv/app/data (read/write)
 ```
-
-General file functions are not built yet. They will follow the same rule.
 
 This protects against mistakes. It is not yet a safe way to run code you do not trust, because Blood's memory-safety checks have known holes, described in references/blood.md.
 
 ## Status
 
-This is an early experiment, not ready for real applications. It can already run a small CRUD application: [Bloodbook](#try-bloodbook), a contact directory with search, sorting, pages, notes and a JSON list, served by BHB's own web server and stored in SQLite. There are no sessions, logins or CSRF protection yet.
+This is an early experiment, not ready for real applications. The first version is feature-complete. It can run a small CRUD application: [Bloodbook](#try-bloodbook), a contact directory with search, sorting, pages, notes and a JSON list, served by BHB's own web server and stored in SQLite. There are no sessions, logins or CSRF protection yet.
 
 - Template text, <?php ... ?> and <?bhb ... ?> code islands, escaped <?= ... ?> output, raw echo and comments
 - Variables, arithmetic, concatenation, comparisons, logical operators, ternaries, null coalescing and interpolation of variables and array elements
 - Lists and ordered maps, nested reads and writes, append, unset, isset and empty
+- User-defined functions with default values, recursion and arguments passed by value
+- Exceptions with try, catch, finally and throw, using PHP's built-in types. Errors in the script itself, such as an undefined variable, always end the request
 - if, elseif, else, while, for, foreach by value, break, continue, alternative template syntax and match
-- Byte string functions, HTML escaping, URL encoding, number formatting, array functions and JSON encoding and parsing, with the PHP aliases and argument orders listed in references/specifications.md
+- Byte string functions, HTML escaping, URL encoding, number formatting, array functions, rounding, type checks, var_dump and JSON encoding and parsing, with the PHP aliases and argument orders listed in references/specifications.md
+- Reading, writing and deleting files in the data folder, and dates in UTC
 - Literal include, require and their once variants, bare return and exit without an argument
 - A local HTTP server with a fresh process for each template request, query and form fields, request_body, header and http_response_code
 - SQLite through PDO with prepared statements, bound parameters, associative rows and transactions
@@ -60,6 +62,7 @@ Blood is very young and changes constantly, so BHB keeps a small first-version s
 
 - BHB starts in about 1 ms, 20 to 30 times as fast as PHP.
 - It renders a template with every value escaped about as fast as PHP with OPcache: slightly faster on a Mac, slightly slower than PHP's JIT on Linux.
+- Behind Apache, PHP as people run it today (php-fpm) is far faster than BHB, which is itself several times as fast as PHP started once per request. BHB uses no memory between requests, against about 100 MiB for a php-fpm pool of eight.
 - PHP's built-in server is faster on every Bloodbook page, about 5 times on most of them, largely because BHB starts a fresh process for every request. Database writes are far slower in BHB, and Blood's SQLite is still changing quickly.
 
 The conditions, every result and the losses are in [references/benchmarks.md](references/benchmarks.md).
@@ -98,7 +101,7 @@ foreach ($notes->fetchAll(PDO::FETCH_ASSOC) as $note): ?>
 <?php endforeach; ?>
 ~~~
 
-A write or explicit transaction switches an existing rollback-journal database to WAL. Use a private local data directory. Database errors end the request. A transaction left open rolls back.
+A write or explicit transaction switches an existing rollback-journal database to WAL. Use a private local data directory. A database error throws a PDOException, which ends the request unless the script catches it. A transaction left open rolls back.
 
 ## Try Bloodbook
 
@@ -137,7 +140,12 @@ The tests need [uv](https://docs.astral.sh/uv/), lsof and pgrep. Server cases st
 uv run tests/run.py
 uv run tests/run.py --target php
 bin/blood test
+uv run tests/generate.py --seed 1 --count 1000
+uv run tests/mutate.py --seconds 30
+uv run tests/file_access.py
 ```
+
+The last three go further. generate.py writes random programs with calls, loops and exceptions and compares BHB with PHP. mutate.py damages programs and checks that BHB never crashes. file_access.py swaps folders for links while scripts read and write, and checks that nothing outside the data folder is touched.
 
 ## Where things are
 

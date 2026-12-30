@@ -1,6 +1,6 @@
 # BHB implementations
 
-Technical decisions and candidates that follow from specifications.md. The toolchain, interpreter through built-in exception types, local development server, SQLite through PDO and test runner are in place. The remaining language features are still in design. Facts about Blood refer to commit a3db1a9d42d7fd0599e1c2976e04a060fa50b4a7 of https://github.com/anomalyco/blood (2026-12-29) or to release v0.0.26. They come from reading, except where this file says measured. They are collected in blood.md.
+Technical decisions and candidates that follow from specifications.md. The toolchain, interpreter through built-in exception types, local development server, SQLite through PDO and test runner are in place.. Facts about Blood refer to commit a3db1a9d42d7fd0599e1c2976e04a060fa50b4a7 of https://github.com/anomalyco/blood (2026-12-29) or to release v0.0.26. They come from reading, except where this file says measured. They are collected in blood.md.
 
 ## Toolchain
 
@@ -66,7 +66,7 @@ Blood refuses outside pull requests, so a bug BHB cannot work around might stay 
 2. Read UPGRADE.md and api-diff.txt of every release since the pinned one (shipped in each archive's share/), especially the Breaking sections, and note the items that touch modules BHB uses.
 3. Run blood pkg update, then blood rewrite with the migrations those releases ship.
 4. Fix what remains by hand, inside the host adapter modules wherever possible (see below).
-5. Run the whole tests.yaml suite, the PHP oracle check and a fixed-length fuzzing run. All three must pass before the upgrade lands.
+5. Run the whole tests.yaml suite, the PHP oracle check, tests/file_access.py and both fuzzers, tests/generate.py and tests/mutate.py. All of them must pass before the upgrade lands.
 6. Record the release's api-diff counts for the modules BHB uses. Those counts are the evidence for the predictability criteria in specifications.md.
 7. Run the benchmarks in benchmarks.md and record the results there. Investigate any slowdown above 10% before the upgrade lands.
 8. Land the upgrade as a single commit, separate from any other change, with a message such as "upgrade blood to v0.0.30". It contains toolchain.yaml, workspace.blood, package.lock and the code changes. Git history is then the upgrade log.
@@ -298,7 +298,7 @@ Run uv run bench/apache.py for three rotating rounds or add --repeat 1 --scale 0
 - tests.yaml lists the expectations. Each case gives a BHB source and, where relevant, a request, and expects specific output, status, headers or error.
 - Cases marked oracle: php also run under the official php command to confirm equal output. Before running PHP, the harness loads tests/polyfill.php first, sets date.timezone to UTC, rewrites each <?bhb tag to <?php and each <?= expr ?> to <?= html_escape(expr) ?>, matching BHB's escape-by-default rule.
 - Cases with status deferred are kept for features postponed until Blood is predictable. The harness skips them.
-- Fuzz the parser and evaluator with random and mutated programs to check the never-trap rule: every input ends in output or a BHB error, never a process exit.
+- uv run tests/generate.py --seed N --count N writes valid random programs and compares BHB with PHP. uv run tests/mutate.py --seed N --seconds N damages the programs in tests.yaml and checks the never-trap rule: every input ends in output or a BHB error, never a crash.
 - Linux is checked on a fanless x86-64 machine with Ubuntu 26.04, reached over SSH and used only for disposable runs, not development. Copy the tracked files over, set BHB_CACHE_DIR and UV_CACHE_DIR to its data drive, then build and run the suites. Every suite passed there: 115 BHB cases, 74 oracle cases under PHP 8.5.4 and 39 Blood tests, along with uv run bench/crud.py --verify.
 
 ## Open points
@@ -328,7 +328,7 @@ Throwaway programs built with Blood v0.0.26 on an Apple M4 with macOS. They were
 
 ### SQLite through bsqlite
 
-- Concurrent writes slow down beyond two at a time on Linux while the CPU stays half idle. The cause is unconfirmed. The measurements are in benchmarks.md, and the next experiment is in plans/exploration.md, part 3.
+- Concurrent writes slow down beyond two at a time on Linux while the CPU stays half idle. The cause is unconfirmed. bench/sqlite measures bsqlite without BHB, and the command to run on Linux is in plans/exploration.md.
 - PHP allows omitted parameters, generally leaving unbound slots NULL. BHB requires every slot, refuses extras and accepts only UTF-8 text inputs. FETCH_BOTH, arbitrary PRAGMAs, user-defined exceptions and session storage remain outside this subset.
 - Fetches currently buffer all rows during execute, including when a caller will read only one. Use LIMIT for bounded pages. An unbounded 200,000-row list stopped with memory-limit. Cross joins of that table with itself returned database-error within a second and the next HTTP request succeeded. The engine can allocate substantial temporary storage before yielding even one row. A projected cross join reached about 221 MiB RSS, beyond the evaluator's 128 MiB estimate. There is no public bsqlite interrupt hook or per-query memory budget. A single engine call can only be stopped externally by the server deadline. Consider an OS limit or an engine budget before production.
 - The configured data directory must be private and stable. The descriptor walk and identity checks do not protect against a local user adding a hard link after admission. The public API exposes no database descriptor to compare directly. Check for a descriptor-based open at future Blood upgrades.
@@ -349,9 +349,10 @@ A future experiment could use a separate supervised child holding an idle connec
 
 ### Testing
 
-- All 74 oracle cases, including the 4 deferred ones, gave the expected result under PHP 8.6.1. HTTP cases run under php-cgi with CGI environment variables, comparing status, headers and body; the rest run under the php command.
+- All 127 oracle cases that are not deferred gave the expected result under PHP 8.6.1. HTTP cases run under php-cgi with CGI environment variables, comparing status, headers and body; the rest run under the php command.
 - The BHB runner uses a free loopback port per server case, issues real HTTP requests and stops the server in a finally block. The isolation cases use pgrep to identify a live child and send process signals. The listener check uses lsof. The CLI cases still run the binary directly.
 - Which PHP version is the oracle? Runs so far used PHP 8.6.1. PHP changes details between versions (the JSON syntax error message changed recently, which is why that test checks the error code instead). Record the oracle's PHP version with each run, and treat tests.yaml as the authority when PHP versions disagree.
-- Fuzzing: no fuzzer has been chosen. It must run against the bhb binary from outside (generating sources and checking that every run ends in output or a BHB error), so it does not depend on Blood having fuzzing support.
+- Both fuzzers run against the bhb binary from outside, so they do not depend on Blood having fuzzing support. They cover the language. Requests and form fields have no fuzzer yet.
+- User-defined functions, exceptions, file functions, dates, the numeric helpers and bhb cgi have only been tested on macOS. Run every suite on Linux at the next occasion.
 - Several tests.yaml cases use descriptive expectations (setup, requests, output_matches, files_after and others, defined in its conventions) that the harness implements case by case. It reports the ones it cannot check yet as skipped, with the reason.
 

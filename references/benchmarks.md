@@ -10,7 +10,8 @@ With Blood 0.0.26:
 - Escaped template rendering: on the Mac, BHB renders the 1,000-row table in about 0.45 ms, 8 to 15% ahead of PHP with OPcache, with or without the JIT. On Linux it is level with PHP without the JIT and about 7% behind the tracing JIT.
 - Bloodbook against php -S: PHP is faster on every dynamic page on both machines. One request at a time it is about 5 times as fast on most pages, twice as fast on search and up to 14 times on the form. With eight workers at concurrency 8 it is 3 to 6 times as fast, and 1.5 times on search. BHB starts a fresh process for every request, which PHP does not. BHB uses less memory than PHP with eight workers.
 - Writes: BHB is much slower than PHP. On macOS much of the gap comes from flush settings. On Linux PHP still writes about 16 times as fast, and BHB's concurrent writes get slower beyond two at a time, for reasons not yet known.
-- php-cgi: BHB starts more than 20 times as fast as php-cgi, but php-cgi is rarely used to run PHP today.
+- Behind Apache: php-fpm answers Bloodbook pages far faster than bhb cgi, about 8 to 14 times at concurrency 8 and 3 times on search. bhb cgi is 5 to 14 times as fast as php-cgi on the pages that only read, partly because of a pause in Apache. BHB holds no memory between requests, against 102 MiB for a static php-fpm pool of eight.
+- bsqlite alone takes about 1.4 times as long as SQLite on the Bloodbook search and twice as long on a full scan, in v0.0.26 and v0.0.28 alike.
 - Command-line scripts: BHB wins while a script is short. Once running, PHP is 4 to 17 times as fast on the loops measured.
 
 ## Machines
@@ -240,6 +241,23 @@ With matching flushes PHP is about 1.4 to 1.5 times as fast as BHB one request a
 
 Clients that open a new connection for every request can run out of local ports after about 16,000 requests on macOS. It looks like a failed request but never reaches the server. Separate stress runs totalling 63,205 answered requests, 25,259 of them concurrent updates, had no other failures and passed integrity_check.
 
+### With the complete first version
+
+The same machine and versions, with functions, exceptions and file functions built and Bloodbook using functions for its queries and validation. Bloodbook now has a unique index on contact and note text, which makes the seeded database 3.7 MB instead of 2.7. Three rounds, no errors. Means in requests per second for BHB, PHP-1 and PHP-8:
+
+- Static CSS at 1: 7,174, 14,224 and 2,442. At 8: 27,386, 33,759 and 9,277.
+- List at 1: 325, 1,540 and 1,044. At 8: 1,606, 2,046 and 4,224.
+- Search at 1: 142, 286 and 237. At 8: 748, 294 and 1,037.
+- Detail at 1: 362, 1,889 and 1,297. At 8: 1,650, 2,463 and 5,484.
+- Form at 1: 466, 6,227 and 1,982. At 8: 1,879, 9,954 and 7,691.
+- JSON list at 1: 343, 1,755 and 1,106. At 8: 1,681, 1,915 and 5,283.
+- Insert at 1: 52, 1,512 and 1,044, with PHP-8F at 77. At 8: 189, 1,782 and 2,786, with PHP-8F at 1,645.
+- Update at 1: 51, 1,476 and 1,047, with PHP-8F at 78. At 8: 194, 1,713 and 3,638, with PHP-8F at 1,227.
+
+Pages that read are slightly faster than before. Concurrent writes fell by a third, and the cause is the larger database, not BHB. Six interleaved rounds of inserts at concurrency 8 gave 280 requests per second for the old binary with the old Bloodbook, 286 for the new binary with the old Bloodbook and 190 for the new binary with the new one. bsqlite checks a database when it opens it for writing, so that cost probably grows with the file.
+
+Rendering bench/table.bhb took 0.4082, 0.4071 and 0.4046 ms, against 0.536, 0.530 and 0.531 ms for PHP with OPcache and the JIT off and 0.495, 0.496 and 0.490 ms with the tracing JIT. Cold start over 50 runs was 1.4 ms for hello.bhb and 2.0 ms for table.bhb, against 40.7 and 45.6 ms for PHP.
+
 ### Linux
 
 The same default run on a fanless four-core x86-64 machine with Ubuntu 26.04, Blood 0.0.26 and PHP 8.5.4. It took 60 seconds. Every body, redirect and write check passed, and so did every integrity check. The machine is slower than the M4 and has half the cores, so the comparison that matters is between servers, not between machines. PHP-8F is identical to PHP-8 here, because SQLite's full flush setting only changes anything on Apple systems. Means in requests per second for BHB, PHP-1 and PHP-8:
@@ -272,7 +290,44 @@ Temporary instrumented release builds timed 60 sequential loopback requests afte
 
 Two queries previously opened and closed four readers. Sharing one within a request saved about 0.85 ms of database setup and teardown. No query results or database handles survive the request. The remaining large costs are process isolation for reads and durable commits plus final close for writes.
 
-## 4. php-cgi
+## 4. Behind Apache
+
+uv run bench/apache.py runs Bloodbook and a one-line page behind the Apache 2.4.67 that ships with macOS, as bhb cgi, php-cgi and php-fpm with a static pool of eight workers. PHP 8.6.1, OPcache on for php-fpm, JIT off, 10,000 contacts, a new connection per request. These figures are from --scale 0.3, which is 64 to 96 requests per round for pages, over three rounds with no errors. Only measured on the Mac.
+
+Means in requests per second for bhb cgi, php-cgi and php-fpm at concurrency 8, where the pause described below matters least:
+
+- One line of text: 1,473, 105 and 16,459
+- List: 751, 109 and 6,351
+- Search: 456, 95 and 1,344
+- Detail: 814, 109 and 7,723
+- Form: 1,003, 106 and 13,755
+- JSON list: 784, 106 and 6,185
+- Insert: 157, 107 and 1,910
+- Update: 170, 100 and 2,242
+
+Median time per request in milliseconds, one at a time, in the same order:
+
+- One line of text: 2.2, 92.3 and 0.2
+- List: 3.7, 94.0 and 0.7
+- Search: 7.9, 97.0 and 3.7
+- Detail: 3.4, 93.8 and 0.5
+- Form: 2.7, 93.2 and 0.2
+- JSON list: 3.8, 93.8 and 0.6
+- Insert: 19.9, 94.0 and 0.7
+- Update: 20.2, 94.0 and 0.7
+
+About 47 ms of every php-cgi figure is Apache and not PHP. A single php-cgi list page arrived in 45 ms, and the benchmark then waited for the connection to close. The likely cause is the fixed pause Apache's library makes when a CGI process has sent its output but has not finished exiting. BHB usually exits in time, but it hits the same pause on some requests, which is why its 95th percentile is about 52 ms on most pages while its median is under 4.
+
+Memory of the PHP or BHB processes, without Apache's own:
+
+- Idle: none for bhb cgi and php-cgi, 24.8 MiB for php-fpm with an ondemand pool, 102.1 MiB for the static pool
+- Peak seen under load: 51 MiB for bhb cgi, 174 MiB for php-cgi, 106 MiB for php-fpm
+
+First list page after five quiet seconds: 5.2 ms for bhb cgi, 45.4 for php-cgi, 1.5 for the static pool and 2.5 for the ondemand pool.
+
+php-fpm wins every page. BHB's strengths against it are memory while idle and a new process for every request.
+
+### php-cgi without a web server
 
 Taken on the Mac. 50 runs each for php-cgi, three rounds of 300 requests for BHB, using the Bloodbook demo with 150 contacts.
 
@@ -285,7 +340,39 @@ On Linux, php-cgi -q took 21.0 ms for one line of text, against 0.9 ms for bhb r
 
 Both start a new process for every request, which is the strongest isolation either offers. PHP avoids that cost by keeping processes alive, with php-fpm or php-cgi in FastCGI mode. Against those, expect results closer to php -S, where PHP wins.
 
-## 5. Command-line scripts
+## 5. bsqlite without BHB
+
+uv run bench/sqlite/run.py measures Blood's SQLite in small standalone programs, against the standard SQLite 3.55.0 through Python. Apple M4, 10,000 contacts, Blood v0.0.26 and v0.0.28, two runs with 150 inserts per process.
+
+Queries, 100 warm runs each, in milliseconds for SQLite, v0.0.26 and v0.0.28:
+
+- Bloodbook search: 1.43, 2.06 and 2.08
+- Count of matches: 1.42, 1.93 and 1.87
+- Sum over the whole table: 0.21, 0.40 and 0.39
+
+SQLite reads the search and the count from an index. bsqlite reports a table scan for both. Forced to scan the table, SQLite takes 1.68 and 1.63 ms. The Bloodbook search page runs both, so the engine explains about 1.1 ms of the 3.6 ms by which PHP-1 is faster there.
+
+Inserts per second with 1, 2, 4 and 8 processes, opening and closing the database for each insert as BHB does. Means of the two runs:
+
+- SQLite: 78, 233, 598 and 411
+- v0.0.26: 53, 217, 205 and 225
+- v0.0.28: 54, 243, 218 and 230
+
+With one connection kept open per process:
+
+- SQLite: 7,045, 5,313, 5,978 and 876
+- v0.0.26: 1,567, 1,140, 2,200 and 3,582
+- v0.0.28: 1,539, 1,248, 1,451 and 3,665
+
+What this shows:
+
+- The two versions perform alike. Their lock, wait and checkpoint code did not change between them.
+- bsqlite does not gain from more than two processes when each insert reopens the database. At eight processes an insert waits 24 to 28 ms for its turn to begin and spends less than 1 ms writing.
+- Opening for writing takes 3 to 5 ms in bsqlite and 0.2 to 1.2 ms in SQLite.
+- The two runs differ a lot with several processes, more than three times for SQLite at four, so only large differences mean anything.
+- Read in the source, not measured: a waiting writer sleeps for 0.5 ms, then twice as long each time up to 10 ms, and is not woken when the lock is released. That could explain waiting while the CPU is idle, as seen on Linux. On the Mac the processes kept more than one core busy, so this run does not reproduce the Linux result.
+
+## 6. Command-line scripts
 
 Taken on the Mac, with Python 3.15.3. Means of 40 runs for the start and 20 for the loops.
 

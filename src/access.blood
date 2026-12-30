@@ -54,7 +54,7 @@ priv fn open_parent(folders: [Folder], name: str, access: Access, line: u64) -> 
     }
     if index == NONE || !(access is .Read) && !folders[index].writable { fail blocked_path(folders, name, line) }
     let folder = folders[index]
-    let dir = std.os.DirFd.open_dir_nofollow(folder.path) catch {
+    let dir = std.os.DirFd.open_dir(folder.path) catch {
         std.os.Errno { code } if code == std.os.ENOENT => {
             let advice = "cannot open data directory, create it or use --data DIR"
             if access is .Database { fail sql_error(line, advice) }

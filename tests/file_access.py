@@ -38,8 +38,9 @@ def checks(app, outside):
     data = app / "data"
     run(app, "file_exists('missing');", None, {"file-error"})
     data.symlink_to(outside)
-    run(app, "file_put_contents('outside', 'x');", None, {BLOCKED})
-    assert not (outside / "outside").exists()
+    run(app, "echo file_put_contents('chosen', 'x');", b"1")
+    assert (outside / "chosen").read_bytes() == b"x"
+    (outside / "chosen").unlink()
     data.rename(app / "link-to-outside")
     data.mkdir()
     run(app, """file_put_contents("written.bhb", "<?php echo 'ran';");""")

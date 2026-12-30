@@ -16,7 +16,7 @@ Work in progress, started 2026-12-30. This file orders the work that follows the
 4. A CGI comparison with php-cgi
 5. Small helpers, which the owner added to the first version
 
-Part 6 is a possible direction that does not change this order.
+Part 6 is the likely direction after these. It does not change their order, but limited file access shapes the design of part 2.
 
 Parts 3 and 4 do not depend on the others and can move earlier. File functions come after exceptions because their failures must be catchable.
 
@@ -58,7 +58,11 @@ Both change how the evaluator enters and leaves code, so the design of one const
 
 ## 2. File functions, time and date
 
+The owner decided on 2026-12-30 that limited file access is BHB's main idea, so the design of this part matters beyond the first version.
+
 - file_get_contents, file_put_contents, file_exists and file_delete, confined to the data directory. The path checks already exist for databases and includes.
+- Suggested: one check decides every file and database access, from a list of allowed folders that each permit reading or reading and writing. The first version has a single entry, the data directory. Command-line scripts could later be given more folders without changing how the functions work.
+- An error for a refused path should name the path and the folders that are allowed.
 - Writing is new. The open risks are symbolic links, and folders being replaced while a write is in progress.
 - A script could overwrite its own open database file through file_put_contents. Suggested: refuse to write or delete a database the request has open, and its companion files. A database opened by another request needs a separate check.
 - time and date, always in UTC, with the format letters in the specification.
@@ -155,9 +159,9 @@ On 2026-12-30 the owner agreed to add the basic helpers to the first version, be
 
 - Comparing thousands of generated programs with PHP found many of the faults in the earlier milestones, but those scripts were temporary. Suggested: add a small version to tests/ during part 1, so it also covers future Blood upgrades.
 
-## 6. A possible direction: command-line scripts
+## 6. Likely direction: command-line scripts
 
-Raised by the owner on 2026-12-30, not decided. The owner expects Linux to show PHP roughly on par with BHB for CRUD, which would leave cold start as BHB's clearest advantage. That points to BHB as a PHP-like language for command-line scripts.
+On 2026-12-30 the owner leaned towards command-line scripts as the future after parts 1 to 5, with limited file access as the main idea. CRUD stays supported and is still measured on Linux, even if it does not beat PHP. The owner expects Linux to show PHP roughly on par with BHB for CRUD, which would leave cold start as BHB's clearest advantage. That points to BHB as a PHP-like language for command-line scripts.
 
 ### What a first measurement says
 
@@ -173,16 +177,18 @@ BHB wins while a script is short. Once running, PHP is about 4 times as fast on 
 
 ### What is missing for scripts
 
-- Arguments, standard input, standard error and an exit status. bhb run accepts none of them today. A #! first line is printed as text, so a script cannot be run directly by name.
+- Arguments, standard input, writing to standard error and choosing the exit status. Scripts can do none of these today. A #! first line is printed as text, so a script cannot be run directly by name.
 - Output as it is produced. BHB holds everything back until the script ends, which suits web pages but not long scripts or pipes.
 - Access to files outside the data directory. The specification confines scripts to it. A script tool would need folders granted on the command line, which keeps the idea of limited access.
 - Limits that fit longer work than a web request.
 - Regular expressions, sprintf and sorting with a callback, which scripts use far more than web pages do.
 - Running other programs, which many shell scripts exist to do and which goes against limited access.
 
-### Suggested
+### Next steps
 
-- Do not pivot yet. Functions, exceptions, files, dates and the basic helpers are needed for both directions, so parts 1 and 2 do not change.
+- Keep to the plan. Functions, exceptions, files, dates and the basic helpers are needed for both web pages and scripts.
 - After part 2, write three real scripts, for example a CSV import into SQLite, a log summary and a JSON report, in BHB, PHP and Python. Compare them and note what BHB lacked.
-- Measure cold start on Linux at the same time as the web comparison. If PHP starts in a few milliseconds there, this direction loses most of its case.
-- Perl and sh already start as fast as BHB. The case has to rest on PHP's syntax, SQLite in a single program and limited access, with the fast start as support. Limited access cannot be promised for untrusted scripts while Blood's memory-safety checks have known holes.
+- Measure cold start on Linux at the same time as the web comparison. If PHP starts in a few milliseconds there, the fast start stops being an argument and limited access has to carry the case alone.
+- Perl and sh already start about as fast as BHB. The case rests on PHP's syntax, SQLite in a single program and limited access, with the fast start as support.
+- Decide how folders are granted, for example with options such as --read DIR and --write DIR, and what a script may reach when none is given.
+- Limited access cannot be promised for untrusted scripts while Blood's memory-safety checks have known holes.

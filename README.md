@@ -1,7 +1,9 @@
 <img width="1200" height="900" alt="bhb_banner" src="https://github.com/user-attachments/assets/7cc603f1-de6e-4661-adce-7672ac4b3d0b" />
 
 
-In its current scope, BHB is a small PHP-inspired templating language for server-rendered CRUD web applications, implemented in [Blood](https://github.com/anomalyco/blood) instead of C. BHB is not PHP and does not yet run PHP files. It escapes HTML by default, stops on mistakes PHP only warns about, and gives functions consistent names.
+BHB is a small PHP-inspired language whose scripts can only reach the folders you choose. It is implemented in [Blood](https://github.com/anomalyco/blood) instead of C, and comes as one program with a web server and SQLite built in. Today it runs server-rendered CRUD applications. Command-line scripts are the likely next direction.
+
+BHB is not PHP and does not yet run PHP files. It escapes HTML by default, stops on mistakes PHP only warns about, and gives functions consistent names.
 
 ```php
 <?php $name = "Ana <admin>"; $total = 3 * 1.25; ?>
@@ -11,6 +13,31 @@ In its current scope, BHB is a small PHP-inspired templating language for server
 ```html
 <p>Hello, Ana &lt;admin&gt;. You owe 3.75.</p>
 ```
+
+## Limited access
+
+A PHP script can normally open any file its user can, connect to other computers and start other programs. A BHB script starts with much less.
+
+- Databases stay inside one data folder, which you choose with --data.
+- Includes load only .bhb files from the application's own folder, and never from the data folder.
+- Absolute paths, parent folders and symbolic links that would lead elsewhere are refused.
+- There are no functions for network access, for running other programs or for reading environment variables.
+- SQL must be written in the script itself. Values from a form or a file are passed separately.
+- Every script has limits on steps and memory. On the web server, each request also runs in a process of its own with a time limit.
+
+For example, this script tries to open a database outside its data folder.
+
+```php
+<?php $db = new PDO('sqlite:../customers.db'); $db->prepare('SELECT 1')->execute();
+```
+
+```
+page.bhb:1: path-outside-data-directory: use a relative SQLite name inside the data directory without links or URI options
+```
+
+General file functions are not built yet. They will follow the same rule.
+
+This protects against mistakes. It is not yet a safe way to run code you do not trust, because Blood's memory-safety checks have known holes, described in references/blood.md.
 
 ## Status
 
@@ -27,7 +54,7 @@ This is an early experiment, not ready for real applications. It can already run
 
 Unsupported code is refused during parsing. What comes next is planned in [references/plans/exploration.md](references/plans/exploration.md).
 
-Blood is very young and changes constantly, so BHB keeps a small first-version scope and adds nothing beyond it until Blood becomes more predictable. Blood's memory-safety checks also have known holes, described in references/blood.md. Do not run templates you do not trust.
+Blood is very young and changes constantly, so BHB keeps a small first-version scope and adds nothing beyond it until Blood becomes more predictable.
 
 ## Build
 

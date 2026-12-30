@@ -4,7 +4,9 @@ BHB is a small PHP-inspired templating language for server-rendered CRUD web app
 
 The motivation is a PHP-style developer experience (drop a file, write HTML with code islands, reload the page) on a runtime whose host code is memory-safe and whose access to the outside world is limited by design.
 
-Background for the choice of Blood and for the value-only subset approach is in blood.md.
+Background for the choice of Blood and for the value-only subset approach is in blood.md. 
+
+This reference document still includes items that have been proposed but not fully decided on.
 
 ## Decided
 
@@ -29,7 +31,7 @@ Background for the choice of Blood and for the value-only subset approach is in 
 - The first version runs on a local web server built into BHB, for development. It takes priority over CGI, which would be simpler to isolate but gives worse developer tooling. How BHB runs in production is decided later.
 - Sessions, and the cookies and CSRF protection that go with them, are not in the first version. When they come, their server-side state is stored in SQLite only, never in separate files.
 - BHB is released under the MIT license.
-- BHB aims to stay faster than PHP at cold start (starting the program and running a small file). Every published comparison names the PHP setup it was measured against. Benchmark details are in implementations.md, under Benchmarks.
+- BHB aims to stay faster than PHP at cold start (starting the program and running a small file). Every published comparison names the PHP setup it was measured against. Benchmark details are in benchmarks.md.
 - Safe limited access can become attractive for BHB: a script can reach only the application's own files and the folders it has been given, with no network access and no way to run other programs. In the first version the only such folder is the data directory. After the initial exploration, BHB leans towards command-line scripts, while CRUD web applications stay supported.
 
 Text written in the source code stays acceptable to prepare when it passes through a user-defined function, as an argument or as a return value, so applications can write their own query helpers. Built-in functions still remove that status, and so does joining the text with anything from outside the source. Calling a user-defined function with too few or too many arguments is a language error, which a script cannot catch. The first version also includes a small set of helpers that CRUD pages need: is_array, is_string, is_int, is_numeric, min, max, round, floor, ceil and var_dump, which behave as in PHP, and int_parse($text), which returns an integer or throws a ValueError when the text is not a whole number. A bhb cgi command may be built as an experiment, only to compare BHB with php-cgi and php-fpm. Running BHB in production stays deferred.

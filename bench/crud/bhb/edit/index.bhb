@@ -1,6 +1,20 @@
 <?php
 $page = 'form';
 include '../parts/db.bhb';
+
+function field_error($key, $label, $value) {
+    if (str_length($value) > 160) { return "$label must be at most 160 bytes."; }
+    if ($key === 'name' && $value === '') { return 'Enter a name.'; }
+    if ($key === 'email') {
+        $parts = str_split_by($value, '@');
+        if (array_count($parts) !== 2 || $parts[0] === '' || !str_contains($parts[1], '.') ||
+            str_starts_with($parts[1], '.') || str_ends_with($parts[1], '.') || str_contains($value, ' ')) {
+            return 'Enter an email like ana@example.org.';
+        }
+    }
+    return '';
+}
+
 $editing = isset($_GET['id']);
 $contact = ['name' => '', 'company' => '', 'email' => '', 'phone' => ''];
 $back = '/';
@@ -18,22 +32,15 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         $contact[$key] = $_POST[$key] ?? '';
         $value = str_trim($contact[$key]);
         $values[] = $value;
-        if (str_length($value) > 160) { $errors[$key] = "$label must be at most 160 bytes."; }
-        elseif ($key === 'name' && $value === '') { $errors[$key] = 'Enter a name.'; }
-        elseif ($key === 'email') {
-            $parts = str_split_by($value, '@');
-            if (array_count($parts) !== 2 || $parts[0] === '' || !str_contains($parts[1], '.') ||
-                str_starts_with($parts[1], '.') || str_ends_with($parts[1], '.') || str_contains($value, ' ')) {
-                $errors[$key] = 'Enter an email like ana@example.org.';
-            }
-        }
+        $error = field_error($key, $label, $value);
+        if ($error !== '') { $errors[$key] = $error; }
     }
     if (!$errors) {
         if ($editing) {
             $values[] = $id;
-            $db->prepare('UPDATE contacts SET name=?, company=?, email=?, phone=?, revision=revision+1 WHERE id=?')->execute($values);
+            run_query($db, 'UPDATE contacts SET name=?, company=?, email=?, phone=?, revision=revision+1 WHERE id=?', $values);
         } else {
-            $db->prepare('INSERT INTO contacts (name, company, email, phone) VALUES (?, ?, ?, ?)')->execute($values);
+            run_query($db, 'INSERT INTO contacts (name, company, email, phone) VALUES (?, ?, ?, ?)', $values);
             $id = $db->lastInsertId();
         }
         http_response_code(303);

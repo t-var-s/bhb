@@ -2,10 +2,8 @@
 if (!isset($db)) { http_response_code(404); exit; }
 $id = $_GET['id'] ?? '';
 $contact = false;
-if ($id !== '' && str_length($id) <= 19 && str_trim($id, '0123456789') === '') {
-    $find = $db->prepare('SELECT id, name, company, email, phone FROM contacts WHERE id = ?');
-    $find->execute([$id]);
-    $contact = $find->fetch(PDO::FETCH_ASSOC);
+if (digits_only($id, 19)) {
+    $contact = find_all($db, 'SELECT id, name, company, email, phone FROM contacts WHERE id = ?', [$id])[0] ?? false;
 }
 if (!$contact) {
     http_response_code(404);

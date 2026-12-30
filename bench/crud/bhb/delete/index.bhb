@@ -7,6 +7,6 @@ if ($_SERVER['REQUEST_METHOD'] !== 'POST') {
 $page = 'delete';
 include '../parts/db.bhb';
 include '../parts/find.bhb';
-$db->prepare('DELETE FROM contacts WHERE id = ?')->execute([$id]);
+run_query($db, 'DELETE FROM contacts WHERE id = ?', [$id]);
 http_response_code(303);
 header('Location: /');

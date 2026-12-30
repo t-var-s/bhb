@@ -10,15 +10,21 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         $error = 'Enter a note of up to 2,000 bytes.';
         http_response_code(422);
     } else {
-        $db->prepare('INSERT INTO notes (contact_id, body) VALUES (?, ?)')->execute([$id, str_trim($note)]);
-        http_response_code(303);
-        header("Location: /contact/?id=$id");
-        exit;
+        try {
+            $db->prepare('INSERT INTO notes (contact_id, body) VALUES (?, ?)')->execute([$id, str_trim($note)]);
+            http_response_code(303);
+            header("Location: /contact/?id=$id");
+            exit;
+        } catch (PDOException $e) {
+            if ($e->getCode() !== '23000' || !str_contains($e->getMessage(), 'UNIQUE')) {
+                database_unavailable();
+            }
+            $error = 'This note is already saved for this contact.';
+            http_response_code(409);
+        }
     }
 }
-$notes = $db->prepare('SELECT body FROM notes WHERE contact_id = ? ORDER BY id DESC');
-$notes->execute([$id]);
-$entries = $notes->fetchAll(PDO::FETCH_ASSOC);
+$entries = find_all($db, 'SELECT body FROM notes WHERE contact_id = ? ORDER BY id DESC', [$id]);
 $title = $contact['name'];
 include '../parts/top.bhb';
 ?>

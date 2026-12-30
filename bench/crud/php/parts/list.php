@@ -10,7 +10,7 @@ $order = match ($sort) {
     default => 'name, id',
 };
 $number = $_GET['page'] ?? '1';
-if ($number === '' || strlen($number) > 7 || trim($number, '0123456789') !== '' || $number < 1) {
+if (!digits_only($number, 7) || $number < 1) {
     $number = '1';
 }
 $number = $number + 0;
@@ -21,13 +21,8 @@ if ($q !== '') {
     $where = ' WHERE instr(lower(name), lower(?)) > 0 OR instr(lower(company), lower(?)) > 0';
     $params = [$q, $q];
 }
-$count = $db->prepare('SELECT count(*) AS total FROM contacts' . $where);
-$count->execute($params);
-$total = $count->fetch(PDO::FETCH_ASSOC)['total'];
-$count->closeCursor();
+$total = find_all($db, 'SELECT count(*) AS total FROM contacts' . $where, $params)[0]['total'];
 $offset = ($number - 1) * $limit;
-$list = $db->prepare('SELECT id, name, company, email, phone FROM contacts' . $where . ' ORDER BY ' . $order . ' LIMIT ? OFFSET ?');
 $params[] = $limit;
 $params[] = $offset;
-$list->execute($params);
-$rows = $list->fetchAll(PDO::FETCH_ASSOC);
+$rows = find_all($db, 'SELECT id, name, company, email, phone FROM contacts' . $where . ' ORDER BY ' . $order . ' LIMIT ? OFFSET ?', $params);

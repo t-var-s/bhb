@@ -54,7 +54,7 @@ def seed(folder, rows):
             CREATE INDEX by_name ON contacts(name, id);
             CREATE INDEX by_company ON contacts(company, name, id);
             CREATE TABLE notes(id INTEGER PRIMARY KEY, contact_id INTEGER NOT NULL REFERENCES contacts(id)
-                ON DELETE CASCADE, body TEXT NOT NULL);
+                ON DELETE CASCADE, body TEXT NOT NULL, UNIQUE(contact_id, body));
             CREATE INDEX by_contact ON notes(contact_id, id);
         """)
         with db:
@@ -184,11 +184,26 @@ def verify(servers, uncached=('BHB',)):
     compare(detail, 422, {'body': ' '})
     compare(detail, 303, {'body': '<hello> & goodbye'}, detail)
     check(b'&lt;hello&gt; &amp; goodbye' in compare(detail), 'note missing')
+    duplicate = compare(detail, 409, {'body': '  <hello> & goodbye  '})
+    check(b'This note is already saved for this contact.' in duplicate and
+          duplicate.count(b'<p class="note">') == 1 and b'  &lt;hello&gt; &amp; goodbye  ' in duplicate,
+          'duplicate note was not rejected or lost the original input')
     compare('/edit/?id=10001', 422, dict(FORM, name=''))
     compare('/edit/?id=10001', 303, dict(FORM, name='Revised'), detail)
     check(b'Revised' in compare(detail), 'edit failed')
     compare('/delete/?id=10001', 303, {}, '/')
     compare(detail, 404)
+    for _, _, folder in servers.values():
+        with contextlib.closing(sqlite3.connect(folder / 'data' / DB)) as db:
+            db.execute('ALTER TABLE notes RENAME TO offline')
+    try:
+        unavailable = compare('/contact/?id=42', 503)
+        check(b'Please try again later' in unavailable, 'database failure did not show a useful message')
+    finally:
+        for _, _, folder in servers.values():
+            with contextlib.closing(sqlite3.connect(folder / 'data' / DB)) as db:
+                db.execute('ALTER TABLE offline RENAME TO notes')
+    compare('/contact/?id=42')
     for side, (port, _, folder) in servers.items():
         integrity(folder, 0, 0)
         if side not in uncached:
@@ -267,7 +282,7 @@ def benchmark(root, args):
     with contextlib.ExitStack() as stack:
         servers = {s: stack.enter_context(serve(root / s, s, args.bhb)) for s in SIDE}
         verify(servers)
-        print('Read bodies, validation, 303 redirects, note cascade and database checks passed.', flush=True)
+        print('Read bodies, validation, 303 redirects, duplicate notes, database failure and integrity checks passed.', flush=True)
         if args.verify:
             return
         measure(root, args, servers, {}, memory)

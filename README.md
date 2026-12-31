@@ -1,68 +1,71 @@
 <img width="1200" height="900" alt="bhb_banner" src="https://github.com/user-attachments/assets/7cc603f1-de6e-4661-adce-7672ac4b3d0b" />
 
+# BHB
 
-BHB is a small PHP-inspired language written in [Blood](https://github.com/anomalyco/blood). You can run a script from the command line or drop a file into a folder and serve a page backed by SQLite.
+BHB is a small PHP-inspired scripting language written in [Blood](https://github.com/anomalyco/blood). **One file can answer a request.** Edit the file and the next request sees the change.
 
-BHB uses .bhb files and accepts <?php tags, familiar syntax and many of PHP's function names. It escapes HTML by default, stops on mistakes PHP only warns about, and names its functions consistently. Existing PHP applications won't run as they are.
+We're exploring how you or a coding agent could add a feature to a running Blood application without rebuilding it. Your application would supply the inputs, decide which operations the script can use and get back a result. The feature would keep working without the agent.
 
-```php
-<?php $name = "Ana <admin>"; $total = 3 * 1.25; ?>
-<p>Hello, <?= $name ?>. You owe <?= $total ?>.</p>
-```
+**There is no embedding API yet.** Today you can [build BHB](#build), run scripts from the command line and serve HTML or JSON backed by SQLite. Try [Bloodbook](#try-bloodbook), a working contact directory.
 
-```html
-<p>Hello, Ana &lt;admin&gt;. You owe 3.75.</p>
-```
+## One file, one request
 
-## Performance
+Suppose your app displays a timeline. A user wants to compare the visible period with the one immediately before it. If the chart shows days 14 through 20, the comparison should cover days 7 through 13.
 
-- BHB starts in about 1 ms, 20 to 30 times as fast as PHP, so short scripts finish quickly.
-- It renders HTML about as fast as PHP with OPcache.
-- Once running, PHP is faster. It is quicker at long loops and calculations, and its web server answers two to four times as many requests, whether they read or write a database. Where each commit waits for the disk, as on the Linux test machine, both write at about the same rate one at a time. BHB starts a fresh process for every web request, which keeps requests isolated from each other.
-- BHB's web server keeps database connections open between requests, so writes cost about as much as reads.
-
-Every result and its conditions are in [references/benchmarks.md](references/benchmarks.md).
-
-## Limited access
-
-A PHP script can normally open any file its user can, connect to other computers and start other programs. A BHB script starts with much less.
-
-- Files and databases stay inside one data folder, which you choose with --data.
-- Includes load only .bhb files from the application's own folder, and never from the data folder.
-- Absolute paths, parent folders and symbolic links are refused, and the error names the folder that is allowed.
-- Databases live in their own folder inside the data folder, which file functions cannot reach. A script cannot change, delete or plant a database, not even by mistake.
-- There are no functions for network access, for running other programs or for reading environment variables.
-- SQL must be written in the script itself. Values from a form or a file are passed separately.
-- Every script has limits on steps and memory. On the web server, each request also runs in a process of its own with a time limit. A single large database query can still use more memory than the limit.
-
-For example, this script tries to read a file outside its data folder.
+Save this rule as timeline.bhb. Each range includes its start and excludes its end.
 
 ```php
-<?php echo file_get_contents('../customers.csv');
+<?php
+function periods($from, $to) {
+    $span = $to - $from;
+    return [
+        'current' => [$from, $to],
+        'previous' => [$from - $span, $from],
+    ];
+}
+
+echo json_encode(periods(14, 21));
 ```
 
-```
-page.bhb:1: path-outside-data-directory: refused '../customers.csv', use a relative path without links in the allowed folders: /srv/app/data (read/write)
+After [building BHB](#build), run the file from the project root.
+
+```sh
+build/bhb run timeline.bhb
 ```
 
-This protects against mistakes. It is not yet a safe way to run code you do not trust, because Blood's memory-safety checks have [known gaps](references/blood.md#risks-accepted-by-choosing-blood).
+```json
+{"current":[14,21],"previous":[7,14]}
+```
+
+The function is pure. The same two numbers always give the same ranges. It can do its job without reading the clock or seeing anyone's events. The last line prints the result as JSON.
+
+We want your Blood app to [call the file like a function](references/specifications.md#execution-model) and receive the array directly. The app would check permissions and ask SQLite for counts. JavaScript would draw the chart. To compare against the same period four weeks ago, you could change just the BHB file.
+
+## How Blood fits in
+
+Blood lets a function declare the services it needs. For a working example, follow the [evaluator](src/evaluator.blood) to the [database service](src/database_service.blood). The command line supplies a [local implementation](src/database.blood). The web server supplies one that [talks to a separate database process](src/remote_database.blood). Both run the same BHB scripts.
+
+The timeline rule needs neither implementation. We'd like the host to be able to withhold database access entirely and tell you before execution if a script might try to use it. Blood checks the interpreter's dependencies. BHB would need to check the script's own calls, including those in other files.
+
+The [exploration plan](references/plans/exploration.md) lays out how we'll compare this approach with writing the rule directly in Blood or JavaScript. New features wait until [Blood becomes more predictable](references/specifications.md#keeping-up-with-blood).
+
+## Working with a coding agent
+
+If you're asking an agent to write a .bhb file, point it to the [BHB writing skill](skills/bhb/SKILL.md) and give it sample input and the result you expect. The skill covers differences from PHP, [available functions](skills/bhb/references/functions.md) and how to check the result with BHB.
+
+For work on the interpreter itself, [AGENTS.md](AGENTS.md) explains how to use the project's Blood compiler and test the change.
 
 ## Status
 
-BHB is an early experiment and isn't ready for production. The first version runs [Bloodbook](#try-bloodbook), a contact directory with search, sorting, pages, notes and a JSON list. There are no sessions, logins or CSRF protection yet. Command-line scripts can read files in the data folder but can't receive arguments or read standard input. Unsupported code is refused during parsing.
+BHB is an early experiment and isn't ready for production. Use scripts you trust. Blood's memory-safety checks have [known gaps](references/blood.md#risks-accepted-by-choosing-blood).
 
-## What we're exploring
+BHB uses .bhb files and accepts <?php tags, familiar syntax and many of PHP's function names. It escapes HTML by default, stops on mistakes PHP only warns about, and names its functions consistently. Existing PHP applications won't run as they are. Unsupported code is refused during parsing.
 
-Could a Blood application give a BHB template just the data it needs? An invoicing app could supply a customer and a list of purchases. Someone could edit the invoice template without rebuilding the app, and the template could render the invoice without access to files, the database or the clock.
-
-We also want to see how much BHB can tell you about the access a script might request before you run it. For a command-line script that imports a CSV file into SQLite, could you see which files it might read and which databases it might change? How much time and memory could you save by letting Blood parse the file in batches?
-
-These are [experiments we want to try](references/plans/exploration.md). BHB will keep supporting web applications like Bloodbook. New features wait until [Blood becomes more predictable](references/specifications.md#keeping-up-with-blood).
-
+Command-line scripts can read files in the data folder but can't receive arguments or read standard input. The web server has no sessions, logins or CSRF protection yet.
 
 ## Build
 
-You need macOS on Apple Silicon, or Linux on x86-64 or arm64, with Clang 16 or later (Xcode's command line tools are enough on macOS), curl and git. BHB is developed on macOS, and every test suite also passes on Linux x86-64.
+You don't need Blood installed. The setup script downloads the version BHB uses. You need macOS on Apple Silicon, or Linux on x86-64 or arm64, with Clang 16 or later (Xcode's command line tools are enough on macOS), curl and git. BHB is developed on macOS, and every test suite also passes on Linux x86-64.
 
 ```sh
 bin/setup --source
@@ -83,6 +86,17 @@ build/bhb serve DIRECTORY
 run renders one template to standard output. serve starts a web server for development on http://127.0.0.1:8080, where / and /dir/ use index.bhb. Save a change and reload the page to see it. Use --port N to choose another port, and Ctrl-C to stop.
 
 Ordinary files in the served directory are sent to the browser as they are, so only serve a directory meant for it. Keep private files in the data directory, which is never served. It is the folder named data inside the application, unless --data DIR says otherwise.
+
+A page can mix code and HTML. The short output tag escapes the name in this example.
+
+```php
+<?php $name = "Ana <admin>"; $total = 3 * 1.25; ?>
+<p>Hello, <?= $name ?>. You owe <?= $total ?>.</p>
+```
+
+```html
+<p>Hello, Ana &lt;admin&gt;. You owe 3.75.</p>
+```
 
 Create the data directory before using files or SQLite. Databases go in its sqlite folder, which BHB creates on first use, so sqlite:app.db below means data/sqlite/app.db. bhb serve keeps connections open between requests. Stop the server before replacing or repairing a database file. Damage to a file can go unnoticed until the server restarts.
 
@@ -119,6 +133,37 @@ php -d opcache.enable_cli=1 -S 127.0.0.1:8080 -t bench/crud/php
 These are local demos without authentication. Serve only the selected app folder. Its sibling data directory stays outside the web root.
 
 To compare the speed of both versions, see [references/benchmarks.md](references/benchmarks.md), under Bloodbook over HTTP.
+
+## Limited access
+
+A PHP script can normally open any file its user can, connect to other computers and start other programs. A BHB script starts with much less.
+
+- Files and databases stay inside one data folder, which you choose with --data.
+- Includes load only .bhb files from the application's own folder, and never from the data folder.
+- Absolute paths, parent folders and symbolic links are refused, and the error names the folder that is allowed.
+- Databases live in their own folder inside the data folder, which file functions cannot reach. A script cannot change, delete or plant a database, not even by mistake.
+- There are no functions for network access, for running other programs or for reading environment variables.
+- SQL must be written in the script itself. Values from a form or a file are passed separately.
+- Every script has limits on steps and memory. On the web server, each request also runs in a process of its own with a time limit. A single large database query can still use more memory than the limit.
+
+For example, this script tries to read a file outside its data folder.
+
+```php
+<?php echo file_get_contents('../customers.csv');
+```
+
+```
+page.bhb:1: path-outside-data-directory: refused '../customers.csv', use a relative path without links in the allowed folders: /srv/app/data (read/write)
+```
+
+## Performance
+
+- BHB starts in about 1 ms, 20 to 30 times as fast as PHP, so short scripts finish quickly.
+- It renders HTML about as fast as PHP with OPcache.
+- Once running, PHP is faster. It is quicker at long loops and calculations, and its web server answers two to four times as many requests, whether they read or write a database. Where each commit waits for the disk, as on the Linux test machine, both write at about the same rate one at a time. BHB starts a fresh process for every web request, which keeps requests isolated from each other.
+- BHB's web server keeps database connections open between requests, so writes cost about as much as reads.
+
+Every result and its conditions are in [references/benchmarks.md](references/benchmarks.md).
 
 ## Test
 

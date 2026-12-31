@@ -1,19 +1,18 @@
 ## Purpose
 
-BHB is a small PHP-inspired language written in [Blood](https://github.com/anomalyco/blood). It explores what Blood can offer people who write scripts and people who want to run those scripts inside their own applications.
+BHB is a small PHP-inspired language written in [Blood](https://github.com/anomalyco/blood). **One file can answer a request.** Edit the file and the next request sees the change.
 
-The first version runs server-rendered CRUD applications. These stay supported. The next investigations cover embedding BHB in Blood applications, making script permissions visible before execution and finding work that Blood can do faster or with less memory. Command-line scripts give us practical ways to test permissions and performance.
+The first version runs scripts from the command line and serves web pages and JSON backed by SQLite. Server-rendered CRUD applications stay supported.
 
-BHB aims to keep two things simple.
+The next goal is to let a person or a coding agent give a running Blood application new behavior by editing a BHB file. The application supplies the inputs, controls access to its services and decides what to do with the result. Once written, the file should keep working without the agent or a rebuild of the application.
 
-- Writing a page should feel familiar to a PHP developer. Drop a file in a folder, mix HTML and code, then reload the page.
-- Someone running a script should know what it can reach. Includes load application code. Files and databases stay in the folders the script has been given. Scripts cannot use the network or run other programs.
+For example, a user could ask an agent to compare the visible dates on a timeline with the preceding period. The BHB file would choose the two ranges. The host would check the user's access, ask SQLite for counts and pass the result to the chart. Changing the comparison rule would require editing only the file.
 
 Blood checks ownership in the host code, but its checker has known gaps. BHB also manages its own storage for script values. Limited access helps prevent mistakes. BHB cannot yet promise to run untrusted code safely.
 
 The one speed goal is to stay faster than PHP at cold start, meaning starting the program and running a small file. Results are kept in benchmarks.md.
 
-The choice of Blood and the reasons for the value-only subset are in [blood.md](blood.md). The [exploration plan](plans/exploration.md) orders the experiments. Everything in this document is decided, unless it is listed under Open questions.
+The choice of Blood and the reasons for the value-only subset are in [blood.md](blood.md). The [exploration plan](plans/exploration.md) orders the experiments. Everything in this document is decided unless listed under [Open questions](#open-questions). Embedding is a design goal. The first version has no embedding API.
 
 ## Identity
 
@@ -24,10 +23,46 @@ The choice of Blood and the reasons for the value-only subset are in [blood.md](
 
 ## Relationship to PHP
 
+- Preserve the experience of dropping a file in a folder, mixing HTML and code and reloading the page. A small script should need no framework, build step or entry point declaration.
+- Keep familiar control flow, associative arrays and functions that take and return values. Favor operations that leave their inputs alone, such as array_sorted.
 - BHB does not have to match PHP exactly. It can fix PHP's inconsistent function names and argument orders.
 - A name that also exists in PHP means exactly what it means in PHP, including argument order. Anything that behaves differently gets a name PHP does not use. This protects PHP developers from familiar names with surprising behavior.
 - The one exception is strictness. Where PHP would only warn or report a deprecation, BHB stops with an error. Reading an undefined variable or a missing array key is an error, and ?? and isset are the ways to read optional values. Built-in functions throw on failure instead of returning false or null.
-- The official php command is an internal test reference only. A small polyfill.php defines BHB's canonical names in terms of PHP's, so every BHB program that runs without errors also runs under PHP 8 and produces the same output. For that comparison each <?bhb is rewritten to <?php and each <?= expr ?> is rewritten to escape.
+- The official php command is an internal test reference. Every successful BHB program in the first version should produce the same output under PHP 8. For that comparison, polyfill.php defines BHB's canonical names in terms of PHP's, each <?bhb is rewritten to <?php and each <?= expr ?> is rewritten to escape.
+
+## Execution model
+
+A request is one invocation of a program. The caller supplies input and receives a result or an error. HTTP is one way to make a request. Running a file from the command line is another.
+
+- A host may reuse the compiled program. Each invocation starts with fresh variables and an empty output buffer, even after a failure. Changes to files or databases can persist.
+- In the first version, literal text, echo, print and <?= ... ?> build the response body. The web server also sends a status and headers. The command line prints the body. A function can return a value to its caller. At file level a bare return ends the file and a return with a value is refused.
+
+The goal for embedding is to make evaluating a file as simple as calling a function. Consider three files that receive the same article from the host.
+
+- A template renders the title and excerpt as HTML.
+- A transformation returns an array containing the title and estimated reading time.
+- A rule returns a boolean indicating whether to feature the article.
+
+All three should use the same calling convention. The host should be able to use the result directly and encode it as JSON only when needed.
+
+## Coding agents
+
+People and coding agents are both intended users of BHB. An agent should be able to write a small program, run it against sample data and correct a mistake without reading the interpreter's source. A person should be able to review the resulting file and run it again without the agent.
+
+- Keep the [writing skill](../skills/bhb/SKILL.md) short enough to use alongside a task. Focus on where assumptions carried over from PHP produce wrong answers or rejected code. Examples should run on the current interpreter. Document how to check the result and interpret a failure.
+- Make diagnostics useful to both readers. Identify the source location and the kind of mistake. When BHB rejects a familiar PHP operation and offers a replacement, name it.
+- Keep the language separate from the application that embeds it. A future host should be able to describe the inputs it supplies and the operations available to this caller, including arguments, results, effects and required permissions. Describing an operation never grants access to it.
+- Judge usability by whether agents produce correct programs on the first attempt, how much guidance and correction they need, and whether they stay within the intended permissions. A program that runs but gives the wrong answer fails that test.
+
+## Purity and effects
+
+BHB favors pure computation. Given the same program, including its source dependencies, and the same inputs, a pure computation produces the same value or application error without observing changing external state or changing anything outside the invocation.
+
+- Local assignments, loops and building a private response buffer all fit this model. A template can be pure when the caller supplies all its data and the host collects the output.
+- Reading the clock, a file or a live database is an effect, even when the script writes nothing. A caller can instead supply a timestamp, file contents or a snapshot of the relevant rows.
+- Describing a query or proposing a change can be pure. Carrying it out is a separate operation. For example, a script can return the IDs of records it proposes to archive. The host can preview the list and must check authorization before acting on it.
+- When a script needs direct access to a service, the goal is to make that dependency visible before execution, including access through functions and includes. The host must enforce permissions when the operation runs. A script cannot grant itself access by naming an operation.
+- Fresh state, purity and limited access are separate properties. A web request can start fresh and still update a database. A pure script can still exhaust its budget or reveal private input in its output.
 
 ## Keeping up with Blood
 
@@ -132,6 +167,8 @@ Canonical names first, familiar PHP names after.
 
 ## Limited access
 
+In the first version, includes load application code and file and database operations stay within the folders given to the script. Scripts cannot use the network or start other programs.
+
 ### Files and folders
 
 - The only folder a script is given in the first version is the data directory. It is DIRECTORY/data, where DIRECTORY is the application directory, and a command-line option can place it elsewhere.
@@ -154,7 +191,7 @@ Canonical names first, familiar PHP names after.
 - Databases BHB creates use SQLite's WAL journal mode, because concurrent writers were unreliable in Blood's SQLite without it.
 - Known limit: SQL kept in separate files, such as a schema.sql, cannot be run by a script. It has to be written in a .bhb file.
 
-### Isolation and limits
+### Web request isolation and limits
 
 - Each request runs in a process of its own. A script error, a limit hit, an internal failure or a crash ends that request with an error response, and neither the server nor any other request is affected.
 - Each request starts with a fresh state. Nothing a script creates survives into the next request, apart from files and the database.
@@ -212,13 +249,21 @@ Canonical names first, familiar PHP names after.
 
 These need a decision from the owner. The [exploration plan](plans/exploration.md) describes experiments to inform those decisions. Technical questions about the current implementation are in [Open points](implementations.md#open-points).
 
-### Embedding and permissions
+### Files as functions
 
-- Should a Blood application be able to supply a template and its data, render it repeatedly with fresh state and receive the output or an error? Which values can cross that boundary, and who supplies included files?
-- Should an embedded script start without access to files, databases or the clock? Which services may the application grant, and which grants should also be available on the command line?
-- What should someone be able to learn before running a script? A script may read a file only on one branch, compute its name at run time or build SQL from several pieces of source text. How should BHB report possible access and uncertainty?
-- Where should the host enforce each permission when the script runs? What should happen when a script asks for access it lacks, and should the script be able to catch that failure?
-- What isolation should an application expect when it runs a script in its own process? The local web server gives every request its own process today.
+- Should the host evaluate the file directly with named inputs, pass one request value or call an ordinary function defined in the file? Who supplies includes?
+- Should an entry file be able to return a value directly? Which values can cross the boundary? What should the caller receive if a script both prints and returns a value, or does neither?
+- Should the same file be usable from a web view, the command line and an agent? How should each caller handle structured results, errors and diagnostics?
+- Should every future BHB program still run under PHP after the current test adaptations? If embedding introduces behavior that PHP cannot express, how should we test that behavior while keeping PHP as the reference for shared constructs?
+
+### Effects and permissions
+
+- Should embedded scripts be pure by default? Should BHB infer effects, let authors declare them or check declarations against inferred effects?
+- Which host operations should scripts be able to call directly? When should they return a query or proposed change for the host to review instead?
+- How should agents discover the host's available operations? Can people and agents use the same description? Would structured diagnostics improve recovery from mistakes?
+- What can BHB report before execution when a file name is computed, a write is conditional or SQL is assembled from source strings? How should it show uncertainty?
+- Which permissions should also be available on the command line? What happens when permission is denied, and can a script catch that failure?
+- What isolation and resource limits can an application offer when running a script in its own process? The local web server gives each request its own process today.
 
 ### Production
 

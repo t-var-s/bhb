@@ -7,7 +7,7 @@ Start with [README.md](README.md) for what runs today, how to build it and how t
 
 ## Scope and decisions
 
-The owner maintains [specifications.md](references/specifications.md). Edit it only when asked. Check [the feature freeze](references/specifications.md#keeping-up-with-blood) before adding behavior. The [exploration plan](references/plans/exploration.md) contains experiments, including embedding and permission analysis. Neither is a public interface today.
+The owner maintains [specifications.md](references/specifications.md). Edit it only when asked. BHB is [exploring what to keep](references/specifications.md#exploration-and-scope). Prototypes may test a question in the [exploration plan](references/plans/exploration.md). Keep them distinct from supported behavior and respect the deferred list. The owner decides what to adopt and when to freeze the scope.
 
 Use [implementations.md](references/implementations.md) for technical decisions and [tests.yaml](references/tests.yaml) for observable behavior. Keep the two aligned when a decision changes. Keep the behavioral tests independent of Blood internals. Mark cases for the PHP oracle only where the specified behavior agrees with PHP after the harness adaptations.
 

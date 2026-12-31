@@ -1,6 +1,6 @@
 # Measuring BHB
 
-What does it cost to run a small rule once, and what can a host save by reusing the prepared program? The only speed goal in the [specification](specifications.md#purpose) is to start a small script faster than PHP. For repeated calls, compare BHB with its previous build on the same machine.
+What does it cost to run a small rule once, and what can a host save by reusing the prepared program? Measure the [cost to the caller](specifications.md#performance) by comparing BHB builds on the same machine. PHP timings give context for the CLI workload.
 
 ## Invocation checks
 
@@ -16,7 +16,7 @@ The [driver](../bench/invocation.py) checks the hello and timeline results again
 - **Warm calls.** The [timeline rule](../bench/periods.bhb) computes two ranges and encodes JSON. The [table](../bench/table.bhb) builds 1,000 rows and renders escaped HTML. For each of five rounds, bhb bench prepares the file once, runs one untimed call, then times fresh evaluations with private output buffers. It reports the warmup output size and mean time per call rounded to 0.0001 ms. The timer excludes process startup, preparation and writing the result to stdout.
 - **Memory.** Record the release executable size and compare peak resident memory for separate short and long runs of each prepared program. A rising peak warrants investigation. A flat peak alone cannot establish that all allocations were released.
 
-On a Blood upgrade, use the same fixtures, driver, PHP configuration and idle machine for both builds. Record versions, sample counts, mean, standard deviation, range and memory. Repeat suspicious changes before attributing them to Blood. Investigate a lost cold-start advantage, sustained memory growth or a reproducible regression that matters to a real workload.
+On a Blood upgrade, use the same fixtures, driver, PHP configuration and idle machine for both builds. Record versions, sample counts, mean, standard deviation, range and memory. Repeat suspicious changes before attributing them to Blood. Investigate sustained memory growth or a reproducible regression that matters to a real workload.
 
 ### First run after retiring CGI
 

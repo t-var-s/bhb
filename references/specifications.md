@@ -1,22 +1,14 @@
 ## Purpose
 
-BHB is a small PHP-inspired language written in [Blood](https://github.com/anomalyco/blood). **One file can answer a request.** Edit the file and the next request sees the change.
+BHB is a small PHP-inspired scripting language written in [Blood](https://github.com/anomalyco/blood). Its purpose is to let people and coding agents give a running Blood application new behavior by editing a file, without recompiling the application.
 
-The first version runs scripts from the command line and serves web pages and JSON backed by SQLite. Server-rendered CRUD applications stay supported.
+A BHB file should be as simple to use as a function. The application supplies inputs, controls access to its services and decides what to do with the result. The script should be easy to inspect, test, replace and run again without the agent.
 
-The next goal is to let a person or a coding agent give a running Blood application new behavior by editing a BHB file. The application supplies the inputs, controls access to its services and decides what to do with the result. Once written, the file should keep working without the agent or a rebuild of the application.
-
-For example, a user could ask an agent to compare the visible dates on a timeline with the preceding period. The BHB file would choose the two ranges. The host would check the user's access, ask SQLite for counts and pass the result to the chart. Changing the comparison rule would require editing only the file.
-
-Blood checks ownership in the host code, but its checker has known gaps. BHB also manages its own storage for script values. Limited access helps prevent mistakes. BHB cannot yet promise to run untrusted code safely.
-
-The one speed goal is to stay faster than PHP at cold start, meaning starting the program and running a small file. For embedding, measure the cost of preparing a program, calling it repeatedly with fresh state and exchanging values with its host. The local server exists for development and testing. HTTP throughput against PHP is outside the project's goals. See [measurements](benchmarks.md).
-
-The choice of Blood and the reasons for the value-only subset are in [blood.md](blood.md). The [exploration plan](plans/exploration.md) orders the experiments. Everything in this document is decided unless listed under [Open questions](#open-questions). Embedding is a design goal. The first version has no embedding API.
+Today BHB runs scripts from the command line and serves HTML and JSON through a local development server. There is no embedding API yet. We are [exploring which capabilities to keep](#exploration-and-scope) while Blood stabilizes.
 
 ## Identity
 
-- The project is called BHB. The name does not stand for anything: it is PHP written in Blood, with Blood's B in place of the P.
+- The project is called BHB. The name replaces both Ps in PHP with the B from Blood.
 - BHB is described publicly as a small PHP-inspired language written in Blood, never as PHP or as PHP-compatible. Existing PHP code is not expected to run.
 - Source files use the extension .bhb, so nobody mistakes them for PHP files and no web server hands them to PHP by accident.
 - BHB is released under the MIT license.
@@ -35,7 +27,7 @@ The choice of Blood and the reasons for the value-only subset are in [blood.md](
 A request is one invocation of a program. The caller supplies input and receives a result or an error. HTTP is one way to make a request. Running a file from the command line is another.
 
 - A host may reuse the compiled program. Each invocation starts with fresh variables and an empty output buffer, even after a failure. Changes to files or databases can persist.
-- In the first version, literal text, echo, print and <?= ... ?> build the response body. The web server also sends a status and headers. The command line prints the body. A function can return a value to its caller. At file level a bare return ends the file and a return with a value is refused.
+- Today, literal text, echo, print and <?= ... ?> build the response body. The web server also sends a status and headers. The command line prints the body. A function can return a value to its caller. At file level a bare return ends the file and a return with a value is refused.
 
 The goal for embedding is to make evaluating a file as simple as calling a function. Consider three files that receive the same article from the host.
 
@@ -64,10 +56,24 @@ BHB favors pure computation. Given the same program, including its source depend
 - When a script needs direct access to a service, the goal is to make that dependency visible before execution, including access through functions and includes. The host must enforce permissions when the operation runs. A script cannot grant itself access by naming an operation.
 - Fresh state, purity and limited access are separate properties. A web request can start fresh and still update a database. A pure script can still exhaust its budget or reveal private input in its output.
 
+## Performance
+
+Keep the cost of running a script small for its caller. [Measure](benchmarks.md) startup, preparation, repeated calls, memory use and the cost of exchanging values with the host. Judge performance by the needs of representative applications. PHP timings provide context only.
+
+## Exploration and scope
+
+BHB is in active exploration. The CLI, templates, local server and [Bloodbook](../README.md#try-bloodbook) give us working examples to evaluate. The [exploration plan](plans/exploration.md) guides what we try next.
+
+- Prototype changes to the interpreter, language, commands or host interfaces when they answer a specific question in the plan. Keep experimental behavior distinct from supported behavior in documentation and tests. The [deferred features](#deferred-until-blood-is-predictable) stay deferred.
+- Compare working examples with the simplest reasonable alternative, including writing the behavior directly in Blood or JavaScript. Consider what we could simplify or remove and what it costs to keep working across Blood upgrades.
+- The owner decides which changes to adopt and when to freeze the scope. We may decide to keep less than we have today.
+
+We can stop exploring when we can show who benefits from BHB, why they would choose it, what the host can rely on, and which capabilities those examples actually need. Record what to keep, simplify, remove or reconsider later. Skip experiments that would no longer change the decision.
+
 ## Keeping up with Blood
 
-- Blood is a very early language that changes constantly. BHB keeps a small, solid scope and a clear process for keeping up, described in implementations.md, under Keeping up with Blood.
-- No new features until Blood becomes predictable. Until then, work is limited to the first-version scope, bug fixes, security fixes and Blood upgrades.
+Once the owner freezes the scope, pause feature development until Blood is predictable. Maintain the agreed behavior through bug and security fixes, Blood upgrades, compatibility work, documentation and tests. Record new ideas for later. The owner may reopen exploration if a change in Blood undermines a fundamental assumption.
+
 - Blood counts as predictable when either Blood 1.0 is released, or a period of 30 days contains at least three Blood releases and none of them removed or changed a public API item in the Blood modules BHB uses, read from each release's api-diff. A new ownership-checker security advisory restarts the 30 days.
 - Meeting the criteria allows new features to be considered. The owner still decides each one.
 - The toolchain is kept and updated at the project level: the compiler, Blood's own packages and a clone of the Blood repository belong to the BHB project, not to a user-wide or system-wide installation. Blood's caches are the one exception. Blood refuses to keep them inside a project, so BHB uses a cache directory of its own that no other project shares.
@@ -167,16 +173,18 @@ Canonical names first, familiar PHP names after.
 
 ## Limited access
 
-In the first version, includes load application code and file and database operations stay within the folders given to the script. Scripts cannot use the network or start other programs.
+Includes load application code. File and database operations stay within the folders given to the script. Scripts cannot use the network or start other programs.
+
+Use trusted scripts. Access restrictions help prevent mistakes. [Blood's ownership checks have known gaps](blood.md#risks-accepted-by-choosing-blood), and BHB manages its own shared storage and handles. BHB cannot safely run arbitrary untrusted code.
 
 ### Files and folders
 
-- The only folder a script is given in the first version is the data directory. It is DIRECTORY/data, where DIRECTORY is the application directory, and a command-line option can place it elsewhere.
+- File functions currently have access to one data directory. It is DIRECTORY/data, where DIRECTORY is the application directory, and a command-line option can place it elsewhere.
 - One check decides every file and database access, from a list of allowed folders that each permit reading or reading and writing. Paths that leave them, including through symbolic links, fail.
 - Relative paths in file functions resolve against the data directory, and PDO's sqlite: names against its database folder. Relative include paths resolve against the folder of the including file. All differ from PHP, which uses the current working directory.
 - Whether a path is inside the data directory is judged on the real file it leads to, not on how it is spelled. On macOS /DATA/app.db and /data/app.db are the same file.
 - include and require refuse files inside the data directory, so a script cannot write code and then run it.
-- SQLite databases live in a folder of their own inside the data directory, named sqlite. PDO opens databases only there, and file functions cannot reach it. As a consequence, a script cannot change, delete or plant a database, or the files SQLite keeps beside one.
+- SQLite databases live in a folder of their own inside the data directory, named sqlite. PDO opens databases only there, and file functions cannot reach it. Scripts can change records through PDO.
 
 ### SQLite
 
@@ -247,6 +255,11 @@ In the first version, includes load application code and file and database opera
 ## Open questions
 
 These need a decision from the owner. The [exploration plan](plans/exploration.md) describes experiments to inform those decisions. Technical questions about the current implementation are in [Open points](implementations.md#open-points).
+
+### Scope
+
+- Which parts of the CLI, templates and SQLite support are essential to the chosen uses?
+- Should the local server stay part of BHB, become a separate development tool or be simplified? Which parts of its isolation and database handling would an embedded host also need?
 
 ### Files as functions
 

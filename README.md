@@ -2,11 +2,11 @@
 
 # BHB
 
-BHB is a small PHP-inspired scripting language written in [Blood](https://github.com/anomalyco/blood). **One file can answer a request.** Edit the file and the next request sees the change.
+BHB is a small PHP-inspired scripting language written in [Blood](https://github.com/anomalyco/blood). We're exploring how you or a coding agent could give a running Blood application new behavior by editing a file. The application would supply the inputs, control access to its services and use the result. The feature would keep working without the agent or a rebuild.
 
-We're exploring how you or a coding agent could add a feature to a running Blood application without rebuilding it. Your application would supply the inputs, decide which operations the script can use and get back a result. The feature would keep working without the agent.
+**One file can answer a request.** Today you can [build BHB](#build), test a rule from the command line or try it in a browser with the local development server. Edit the file and reload the page to see the change. [Bloodbook](#try-bloodbook) shows how the same application can serve HTML and JSON backed by SQLite.
 
-**There is no embedding API yet.** Today you can [build BHB](#build), run scripts from the command line and serve HTML or JSON backed by SQLite. Try [Bloodbook](#try-bloodbook), a working contact directory.
+There is no embedding API yet.
 
 ## One file, one request
 
@@ -47,7 +47,7 @@ Blood lets a function declare the services it needs. For a working example, foll
 
 The timeline rule needs neither implementation. We'd like the host to be able to withhold database access entirely and tell you before execution if a script might try to use it. Blood checks the interpreter's dependencies. BHB would need to check the script's own calls, including those in other files.
 
-The [exploration plan](references/plans/exploration.md) lays out how we'll compare this approach with writing the rule directly in Blood or JavaScript. New features wait until [Blood becomes more predictable](references/specifications.md#keeping-up-with-blood).
+The [exploration plan](references/plans/exploration.md) starts with the services a script needs, then tries calling a BHB function from Blood. We'll compare that with writing the same behavior directly in Blood or JavaScript. These experiments will help us [choose a small scope to maintain](references/specifications.md#exploration-and-scope) while Blood stabilizes.
 
 ## Working with a coding agent
 
@@ -134,7 +134,7 @@ These are local demos without authentication. Serve only the selected app folder
 
 Try searching for Ana, sorting by company and clicking **View JSON**. The [directory](bench/crud/bhb/index.bhb) and [JSON endpoint](bench/crud/bhb/api/index.bhb) share [one file](bench/crud/bhb/parts/list.bhb) that interprets the filters and queries SQLite.
 
-We [tried separating the search rule](references/plans/exploration.md#start-with-bloodbook) in a copy of Bloodbook. One BHB function could choose the search term, sort order and page without seeing the address book. The next question is whether a Blood application could call just that function and keep control of which rows the caller may see. The existing BHB and PHP apps give us [working results to compare against](references/benchmarks.md#bloodbook-and-sqlite).
+We [tried separating the search rule](references/plans/exploration.md#4-test-the-rule-in-bloodbook) in a copy of Bloodbook. One BHB function could choose the search term, sort order and page without seeing the address book. The next question is whether a Blood application could call just that function and keep control of which rows the caller may see. The existing BHB and PHP apps give us [working results to compare against](references/benchmarks.md#bloodbook-and-sqlite).
 
 ## Limited access
 
@@ -160,7 +160,7 @@ page.bhb:1: path-outside-data-directory: refused '../customers.csv', use a relat
 
 ## Performance
 
-Starting a process and calling a prepared script are different costs. BHB starts a small script faster than PHP on the machines we've tested. A future host could prepare a file once and run it repeatedly with fresh state. You can try that part today with [the timeline rule](bench/periods.bhb).
+A command-line run pays for startup and preparation each time. A host could prepare a file once and call it repeatedly with fresh state. You can try that part today with [the timeline rule](bench/periods.bhb).
 
 ~~~sh
 build/bhb bench bench/periods.bhb --iterations 100000
@@ -210,7 +210,7 @@ On Blood upgrades, also run uv run bench/invocation.py. Reserve [HTTP load and S
 - references/specifications.md: purpose, broad decisions, scope and open questions
 - references/implementations.md: technical design, including the process for keeping up with Blood
 - references/tests.yaml defines expected behavior and marks the cases we also check against PHP
-- references/plans/exploration.md: what comes next, in order, with the open choices
+- [references/plans/exploration.md](references/plans/exploration.md) describes the experiments and how to decide when to stop
 - [references/benchmarks.md](references/benchmarks.md) covers cold start, prepared calls, memory use and the archived comparisons
 - references/blood.md: what we know about Blood, why BHB starts from a value-only subset of PHP, and the risks that come with the choice
 - src/: the interpreter, CLI and local HTTP server

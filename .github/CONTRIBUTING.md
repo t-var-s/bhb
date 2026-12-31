@@ -14,7 +14,7 @@ The same goes for patches, diffs and suggested code in an issue: they are not ap
 - Use the latest commit on main. There are no releases yet, so the commit is the version.
 - Keep one problem per issue.
 - Check whether the behavior is intended. BHB stops on mistakes PHP only warns about, escapes HTML in <?= ?> by default and renames some PHP functions. These differences are described in references/specifications.md, under Relationship to PHP.
-- Feature requests are welcome but will wait. No new features are added until Blood becomes predictable, as described in references/specifications.md, under Keeping up with Blood.
+- Feature requests help us [choose what to keep](../references/specifications.md#exploration-and-scope) while Blood stabilizes. Describe a real use case and check the [deferred and out-of-scope lists](../references/specifications.md#not-included).
 - If the bug is in Blood itself and you can reproduce it without BHB, report it to Blood: https://github.com/anomalyco/blood/issues
 
 ## What a good report contains

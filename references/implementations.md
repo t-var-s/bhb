@@ -11,7 +11,7 @@ Technical decisions and candidates that follow from specifications.md. The toolc
 
 ## Keeping up with Blood
 
-The specification decides that BHB keeps a small scope and adds no features until Blood is predictable. This is the process that makes that workable.
+BHB is [exploring what to keep](specifications.md#exploration-and-scope). Use the same pinned toolchain and upgrade checks during exploration and after the owner freezes the scope.
 
 ### Project-level toolchain
 
@@ -74,7 +74,7 @@ Blood refuses outside pull requests, so a bug BHB cannot work around might stay 
 4. Fix what remains by hand, inside the host adapter modules wherever possible (see below).
 5. Rebuild in release mode. Run bin/blood check, bin/blood lint and all [correctness checks](../README.md#test), including the focused HTTP pass for PDO, recovery, Bloodbook verification, PHP reference cases and both fuzzers. Resolve failures and account for any skipped cases before landing the upgrade.
 6. Record the release's api-diff counts for the modules BHB uses. Those counts are the evidence for the predictability criteria in specifications.md.
-7. Repeat the invocation checks on the new build and compare with the baseline. Record cold start, warm calls, executable size and peak memory. Investigate reproducible changes that affect the speed goal or a real workload. Select extra measurements only for a relevant change or a specific regression.
+7. Repeat the invocation checks on the new build and compare with the baseline. Record cold start, warm calls, executable size and peak memory. Investigate sustained memory growth and reproducible regressions in representative workloads. Select extra measurements only for a relevant change or a specific regression.
 8. Land the upgrade as a single commit, separate from any other change, with a message such as "upgrade blood to v0.0.30". It contains toolchain.yaml, workspace.blood, package.lock and the code changes. Git history is then the upgrade log.
 
 ### Keeping the Blood surface small

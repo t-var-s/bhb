@@ -11,11 +11,11 @@ priv enum Transaction { Begin, Commit, Rollback }
 priv struct DatabaseBudget { bytes: u64, steps: u64, deadline: u64, writer_bytes: u64 = 0 }
 
 priv service Database {
-    fn open(name: str, line: u64) -> u64 fails { Error };
+    fn open(name: str, budget: DatabaseBudget, line: u64) -> u64 fails { Error };
     fn check(conn: u64, sql: str, write: bool, count: u64, mut budget: DatabaseBudget, line: u64) fails { Error };
     fn execute(conn: u64, sql: str, write: bool, params: Vec<SqlParameter>, mut budget: DatabaseBudget, line: u64) -> SqlRows fails { Error };
     fn transaction(conn: u64, action: Transaction, mut budget: DatabaseBudget, line: u64) fails { Error };
-    fn last_insert_id(conn: u64) -> i64 fails { Error };
+    fn last_insert_id(conn: u64, budget: DatabaseBudget, line: u64) -> i64 fails { Error };
 }
 
 priv fn database_budget(st: State) -> DatabaseBudget {

@@ -1,7 +1,7 @@
 namespace bhb
 
 priv const FRAME_LIMIT: u64 = MEMORY_LIMIT + 262_144
-priv const MAGIC: u32 = 0x42484201
+priv const MAGIC: u32 = 0x42484202
 
 @derive(Copy)
 priv struct BadFrame {}
@@ -35,11 +35,13 @@ priv fn read_text_part(raw: [u8], mut at: u64, limit: u64) -> str fails { BadFra
     std.text.from_utf8_slice(bytes) catch { std.Malformed { .. } => fail BadFrame {} }
 }
 
-priv fn decode_request(raw: [u8]) -> (str, str, WebInput) fails { BadFrame } {
+priv fn decode_request(raw: [u8]) -> (str, str, str, WebInput) fails { BadFrame } {
     let at: u64 = 0
     if read_word(raw, mut at)? != MAGIC.to_u64() { fail BadFrame {} }
     let app = read_text_part(raw, mut at, 4096)?
     let data = read_text_part(raw, mut at, 4096)?
+    let socket = read_text_part(raw, mut at, std.os.UNIX_PATH_MAX)?
+    if !socket.is_empty() && (!socket.starts_with("/") || socket.contains("\x00")) { fail BadFrame {} }
     let script = read_text_part(raw, mut at, 4096)?
     let method = read_text_part(raw, mut at, 16)?
     let form = read_word(raw, mut at)?
@@ -50,7 +52,7 @@ priv fn decode_request(raw: [u8]) -> (str, str, WebInput) fails { BadFrame } {
         !std.text.ascii_lower_str(script).ends_with(".bhb") || script.contains("\x00") || script.starts_with("/") {
         fail BadFrame {}
     }
-    (app, data, WebInput { method, script, target, headers, body, form: form == 1 })
+    (app, data, socket, WebInput { method, script, target, headers, body, form: form == 1 })
 }
 
 priv fn encode_error(file: str, err: Error) -> std.bytes.Bytes {
@@ -86,7 +88,7 @@ priv fn developer_error(category: str, file: str, row: u64, message: str) -> htt
     http.Response { status: 500, content_type: "text/html; charset=UTF-8", headers: "", body: .Bytes(page.into_vec()) }
 }
 
-priv fn decode_response(raw: [u8]) -> http.Response fails { BadFrame } {
+priv fn decode_response(raw: [u8]) -> (http.Response, bool) fails { BadFrame } {
     let at: u64 = 0
     if read_word(raw, mut at)? != MAGIC.to_u64() { fail BadFrame {} }
     let code = read_word(raw, mut at)?
@@ -96,7 +98,9 @@ priv fn decode_response(raw: [u8]) -> http.Response fails { BadFrame } {
         let row = read_word(raw, mut at)?
         let message = read_text_part(raw, mut at, HEAD_LIMIT)?
         if at != raw.len() || row == 0 { fail BadFrame {} }
-        return developer_error(category, file, row, message)
+        let broken = category == "database-unavailable"
+        let label = if broken { "database-error" } else { category.clone() }
+        return (developer_error(label, file, row, message), broken || category == "time-limit")
     }
     if code < 200 || code > 599 { fail BadFrame {} }
     let count = read_word(raw, mut at)?
@@ -111,7 +115,7 @@ priv fn decode_response(raw: [u8]) -> http.Response fails { BadFrame } {
     let bytes = read_part(raw, mut at, MEMORY_LIMIT)?
     if at != raw.len() { fail BadFrame {} }
     if code != 204 && code != 304 { response.body = .Bytes(bytes.to_vec()) }
-    response
+    (response, false)
 }
 
 priv fn page_response(status: u16) -> http.Response {

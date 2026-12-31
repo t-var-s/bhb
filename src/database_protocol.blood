@@ -1,0 +1,161 @@
+namespace bhb
+
+priv const SQL_MAGIC: u32 = 0x42444201
+priv const SQL_END: u64 = 0
+priv const SQL_OPEN: u64 = 1
+priv const SQL_CHECK: u64 = 2
+priv const SQL_EXECUTE: u64 = 3
+priv const SQL_BEGIN: u64 = 4
+priv const SQL_COMMIT: u64 = 5
+priv const SQL_ROLLBACK: u64 = 6
+priv const SQL_LAST_ID: u64 = 7
+priv const SQL_FRESH_OPEN: u64 = 8
+
+priv struct DatabaseCall {
+    op: u64, conn: u64 = 0, text: str = "", write: bool = false,
+    count: u64 = 0, params: Vec<SqlParameter> = [],
+}
+
+priv struct DatabaseReply { number: i64 = 0, rows: SqlRows = SqlRows {} }
+
+priv fn read_long(raw: [u8], mut at: u64) -> u64 fails { BadFrame } {
+    let high = read_word(raw, mut at)?
+    (high << 32) | read_word(raw, mut at)?
+}
+
+priv fn database_header(op: u64, budget: DatabaseBudget) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.new()
+    out.push_u32_be(SQL_MAGIC)
+    word(mut out, op)
+    word(mut out, budget.bytes)
+    word(mut out, budget.steps)
+    out.push_u64_be(budget.deadline)
+    word(mut out, budget.writer_bytes)
+    out
+}
+
+priv fn read_database_header(raw: [u8], mut at: u64, mut budget: DatabaseBudget) -> u64 fails { BadFrame } {
+    if raw.len() > FRAME_LIMIT || read_word(raw, mut at)? != SQL_MAGIC.to_u64() { fail BadFrame {} }
+    let op = read_word(raw, mut at)?
+    budget.bytes = read_word(raw, mut at)?
+    budget.steps = read_word(raw, mut at)?
+    budget.deadline = read_long(raw, mut at)?
+    budget.writer_bytes = read_word(raw, mut at)?
+    if op > SQL_FRESH_OPEN || budget.bytes > MEMORY_LIMIT || budget.steps > STEP_LIMIT || budget.writer_bytes > MEMORY_LIMIT {
+        fail BadFrame {}
+    }
+    op
+}
+
+priv fn encode_call(op: u64, conn: u64, text: str, write: bool, count: u64, params: Vec<SqlParameter>, budget: DatabaseBudget) -> std.bytes.Bytes {
+    let out = database_header(op, budget)
+    if op == SQL_OPEN || op == SQL_FRESH_OPEN { part(mut out, text) }
+    else if op != SQL_END { word(mut out, conn) }
+    if op == SQL_CHECK || op == SQL_EXECUTE {
+        part(mut out, text)
+        word(mut out, if write { 1 } else { 0 })
+        word(mut out, count)
+        for p in params {
+            match p {
+                .Null => word(mut out, 0),
+                .Text(s) => { word(mut out, 1); part(mut out, s) },
+            }
+        }
+    }
+    out
+}
+
+priv fn decode_call(raw: [u8], mut budget: DatabaseBudget) -> DatabaseCall fails { BadFrame } {
+    let at = 0u64
+    let op = read_database_header(raw, mut at, mut budget)?
+    let call = DatabaseCall { op }
+    if op == SQL_OPEN || op == SQL_FRESH_OPEN { call.text = read_text_part(raw, mut at, 4096)? }
+    else if op != SQL_END { call.conn = read_word(raw, mut at)? }
+    if op == SQL_CHECK || op == SQL_EXECUTE {
+        call.text = read_text_part(raw, mut at, MEMORY_LIMIT)?
+        let flag = read_word(raw, mut at)?
+        call.write = flag == 1
+        call.count = read_word(raw, mut at)?
+        if flag > 1 || call.count > 32766 { fail BadFrame {} }
+        if op == SQL_EXECUTE {
+            for _ in 0..call.count {
+                call.params.push(match read_word(raw, mut at)? {
+                    0 => .Null,
+                    1 => .Text(read_text_part(raw, mut at, MEMORY_LIMIT)?),
+                    _ => fail BadFrame {},
+                })
+            }
+        }
+    }
+    if at != raw.len() || budget.writer_bytes != 0 { fail BadFrame {} }
+    call
+}
+
+priv fn encode_reply(op: u64, budget: DatabaseBudget, result: Result<DatabaseReply, Error>) -> std.bytes.Bytes {
+    let out = database_header(op, budget)
+    if result is .Err(e) {
+        word(mut out, match e.database { .None => 1, .Some(.Usage) => 2, .Some(.Constraint) => 3 })
+        part(mut out, e.category)
+        part(mut out, e.message)
+        return out
+    }
+    word(mut out, 0)
+    if result is .Ok(reply) {
+        if op == SQL_OPEN || op == SQL_FRESH_OPEN || op == SQL_LAST_ID { out.push_u64_be(reply.number.to_u64()) }
+        if op == SQL_EXECUTE {
+            out.push_u64_be(reply.rows.changes.to_u64())
+            word(mut out, reply.rows.columns.len())
+            for name in reply.rows.columns { part(mut out, name) }
+            word(mut out, reply.rows.cells.len())
+            for cell in reply.rows.cells {
+                match cell {
+                    .Null => word(mut out, 0),
+                    .Integer(n) => { word(mut out, 1); out.push_u64_be(n.to_u64()) },
+                    .Float(n) => { word(mut out, 2); out.push_u64_be(n.to_bits()) },
+                    .Bytes(b) => { word(mut out, 3); part(mut out, b) },
+                }
+            }
+        }
+    }
+    out
+}
+
+priv fn decode_reply(raw: [u8], op: u64, mut budget: DatabaseBudget, line: u64) -> Result<DatabaseReply, Error> fails { BadFrame } {
+    let at = 0u64
+    let next = budget
+    if read_database_header(raw, mut at, mut next)? != op || next.deadline != budget.deadline ||
+        next.steps > budget.steps || next.bytes + next.writer_bytes > budget.bytes { fail BadFrame {} }
+    let status = read_word(raw, mut at)?
+    if status != 0 {
+        let database: Option<DatabaseError> = match status {
+            1 => .None, 2 => .Some(.Usage), 3 => .Some(.Constraint), _ => fail BadFrame {},
+        }
+        let category = read_text_part(raw, mut at, 128)?
+        let message = read_text_part(raw, mut at, HEAD_LIMIT)?
+        if at != raw.len() { fail BadFrame {} }
+        budget = next
+        return .Err(Error { line, category, message, database })
+    }
+    let reply = DatabaseReply {}
+    if op == SQL_OPEN || op == SQL_FRESH_OPEN || op == SQL_LAST_ID { reply.number = read_long(raw, mut at)?.to_i64() }
+    if op == SQL_EXECUTE {
+        reply.rows.changes = read_long(raw, mut at)?.to_i64()
+        let n = read_word(raw, mut at)?
+        if n > MEMORY_LIMIT / 48 { fail BadFrame {} }
+        for _ in 0..n { reply.rows.columns.push(read_part(raw, mut at, MEMORY_LIMIT)?.to_vec()) }
+        let cells = read_word(raw, mut at)?
+        if cells > STEP_LIMIT || (n == 0 && cells != 0) || (n > 0 && cells % n != 0) { fail BadFrame {} }
+        for _ in 0..cells {
+            reply.rows.cells.push(match read_word(raw, mut at)? {
+                0 => .Null,
+                1 => .Integer(read_long(raw, mut at)?.to_i64()),
+                2 => .Float(std.f64.from_bits(read_long(raw, mut at)?)),
+                3 => .Bytes(read_part(raw, mut at, MEMORY_LIMIT)?.to_vec()),
+                _ => fail BadFrame {},
+            })
+        }
+    }
+    if at != raw.len() { fail BadFrame {} }
+    budget = next
+    .Ok(move reply)
+}

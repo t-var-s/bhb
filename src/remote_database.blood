@@ -1,0 +1,164 @@
+namespace bhb
+
+priv fn socket_ready(fd: std.os.Fd, events: i16, deadline: u64) needs { std.os.Libc } fails { BadFrame } {
+    let now = std.perf.now_ns()
+    if now >= deadline { fail BadFrame {} }
+    let ms = std.num.min(30_000, (deadline - now + 999_999) / 1_000_000)
+    let poll = std.os.poll_batch_fd(fd.borrow(), events)
+    if (std.os.Libc.poll(mut poll, std.ffi.CNfds.from_u64(1), ms.to_i32()) ?? 0) <= 0 { fail BadFrame {} }
+}
+
+priv fn send_bytes(fd: std.os.Fd, raw: [u8], deadline: u64) needs { std.os.Libc } fails { BadFrame } {
+    let at = 0u64
+    while at < raw.len() {
+        if at != 0 && std.perf.now_ns() >= deadline { fail BadFrame {} }
+        let n = std.os.send(fd, raw[at..]) catch {
+            std.os.Errno { code } if code == std.os.EAGAIN => { socket_ready(fd, std.os.POLLOUT, deadline)?; continue },
+            std.os.Errno { .. } => fail BadFrame {},
+        }
+        if n == 0 { fail BadFrame {} }
+        at += n
+    }
+}
+
+priv fn send_frame(fd: std.os.Fd, raw: [u8], deadline: u64) needs { std.os.Libc } fails { BadFrame } {
+    if raw.len() > FRAME_LIMIT { fail BadFrame {} }
+    let prefix = std.bytes.Bytes.new()
+    word(mut prefix, raw.len())
+    send_bytes(fd, prefix, deadline)?
+    send_bytes(fd, raw, deadline)?
+}
+
+priv fn receive_bytes(fd: std.os.Fd, len: u64, deadline: u64) -> std.bytes.Bytes needs { std.os.Libc } fails { BadFrame } {
+    let bytes = std.bytes.Bytes.new()
+    while bytes.len() < len {
+        if std.perf.now_ns() >= deadline { fail BadFrame {} }
+        let n = bytes.read_from_fd_upto(fd, std.num.min(65536, len - bytes.len())) catch {
+            std.os.Errno { code } if code == std.os.EAGAIN => { socket_ready(fd, std.os.POLLIN, deadline)?; continue },
+            std.os.Errno { .. } => fail BadFrame {},
+        }
+        if n == 0 { fail BadFrame {} }
+    }
+    bytes
+}
+
+priv fn receive_frame(fd: std.os.Fd, deadline: u64) -> std.bytes.Bytes needs { std.os.Libc } fails { BadFrame } {
+    let prefix = receive_bytes(fd, 4, deadline)?
+    let len = std.bytes.load_u32_be(prefix, 0).to_u64()
+    if len < 28 || len > FRAME_LIMIT { fail BadFrame {} }
+    receive_bytes(fd, len, deadline)?
+}
+
+priv fn unavailable(line: u64) -> Error {
+    Error { line, category: "database-unavailable", message: "Database process failed" }
+}
+
+priv fn remote_call(fd: std.os.Fd, op: u64, conn: u64, text: str, write: bool, count: u64, params: Vec<SqlParameter>,
+    mut budget: DatabaseBudget, line: u64) -> DatabaseReply needs { std.os.Libc } fails { Error } {
+    let frame = encode_call(op, conn, text, write, count, params, budget)
+    let result = try {
+        send_frame(fd, frame, budget.deadline)?
+        let raw = receive_frame(fd, budget.deadline)?
+        decode_reply(raw, op, mut budget, line)?
+    } catch {
+        BadFrame {} => { database_deadline(budget.deadline, line)?; fail unavailable(line) },
+    }
+    database_deadline(budget.deadline, line)?
+    result?
+}
+
+priv fn end_remote(move fd: std.os.Fd, ended: std.sync.Atomic<u64>, deadline: u64) needs { std.os.Libc } {
+    defer std.os.close_quiet(move fd)
+    let budget = DatabaseBudget { bytes: 0, steps: 0, deadline }
+    if (try remote_call(fd, SQL_END, 0, "", false, 0, [], mut budget, 1)) is .Ok(_) {
+        ended.store(1, .Release)
+    }
+}
+
+priv layer RemoteDatabase(move fd: std.os.Fd, ended: std.sync.Atomic<u64>, deadline: u64, open_op: u64): Database needs { std.os.Libc } {
+    defer end_remote(move fd, ended, deadline)
+
+    fn open(name: str, budget: DatabaseBudget, line: u64) -> u64 fails { Error } {
+        let left = budget
+        remote_call(fd, open_op, 0, name, false, 0, [], mut left, line)?.number.to_u64()
+    }
+
+    fn check(conn: u64, sql: str, write: bool, count: u64, mut budget: DatabaseBudget, line: u64) fails { Error } {
+        let _ = remote_call(fd, SQL_CHECK, conn, sql, write, count, [], mut budget, line)?
+    }
+
+    fn execute(conn: u64, sql: str, write: bool, params: Vec<SqlParameter>, mut budget: DatabaseBudget, line: u64) -> SqlRows fails { Error } {
+        let result = remote_call(fd, SQL_EXECUTE, conn, sql, write, params.len(), params, mut budget, line)?
+        move result.rows
+    }
+
+    fn transaction(conn: u64, action: Transaction, mut budget: DatabaseBudget, line: u64) fails { Error } {
+        let op = match action { .Begin => SQL_BEGIN, .Commit => SQL_COMMIT, .Rollback => SQL_ROLLBACK }
+        let _ = remote_call(fd, op, conn, "", false, 0, [], mut budget, line)?
+    }
+
+    fn last_insert_id(conn: u64, budget: DatabaseBudget, line: u64) -> i64 fails { Error } {
+        let left = budget
+        remote_call(fd, SQL_LAST_ID, conn, "", false, 0, [], mut left, line)?.number
+    }
+}
+
+priv fn remote_page(source: [u8], tree: Program, req: WebInput, socket: str)
+    -> State needs { std.sys.Clock, std.os.Libc } fails { Error } {
+    let deadline = std.perf.now_ns() + 24_000_000_000
+    let fd = std.os.unix_connect_nonblocking(socket) ?? fail unavailable(1)
+    let ended = std.sync.Atomic.new<u64>(0)
+    evaluate_remote(source, tree, req, move fd, ended, deadline)?
+}
+
+priv fn evaluate_remote(source: [u8], tree: Program, req: WebInput, move fd: std.os.Fd, ended: std.sync.Atomic<u64>, deadline: u64)
+    -> State needs { std.sys.Clock, std.os.Libc } fails { Error } {
+    let op = if needs_fresh_connection(tree) { SQL_FRESH_OPEN } else { SQL_OPEN }
+    let result = provide { RemoteDatabase(move fd, ended, deadline, op) } {
+        try evaluate(source, tree, COLLECTION_INTERVAL, req)
+    }
+    if ended.load(.Acquire) == 0 {
+        database_deadline(deadline, 1)?
+        fail unavailable(1)
+    }
+    result?
+}
+
+priv fn needs_fresh_connection(tree: Program) -> bool {
+    for node in tree.nodes {
+        if node.op is .Pdo { method: .RowCount, .. } { return true }
+    }
+    let parts: Vec<str> = []
+    for literal in tree.literals {
+        let text = std.text.ascii_lower_str(std.text.from_utf8_lossy(literal))
+        if text.is_empty() { continue }
+        parts.push(move text)
+    }
+    possible_sql_word(parts, "last_insert_rowid") || possible_sql_word(parts, "changes") || possible_sql_word(parts, "conflict")
+}
+
+priv fn possible_sql_word(parts: Vec<str>, word: str) -> bool {
+    let n = word.len()
+    let prefix = Vec.filled(n + 1, false)
+    let following = false
+    for part in parts {
+        if (try std.text.find(part, word)) is .Ok(at) {
+            if at + n < part.len() { return true }
+            prefix[n] = true
+        }
+        let next = part.trim()
+        if next.starts_with("(") || next.starts_with("/*") || next.starts_with("--") || next.starts_with("\"") ||
+            next.starts_with("]") || next.starts_with("`") { following = true }
+        for i in 1..n {
+            if part.ends_with(word[..i]) { prefix[i] = true }
+        }
+    }
+    for i in 1..n {
+        if !prefix[i] { continue }
+        for part in parts {
+            if part.starts_with(word[i..]) && part.len() > n - i { return true }
+            if word[i..].starts_with(part) { prefix[i + part.len()] = true }
+        }
+    }
+    prefix[n] && (word == "conflict" || following)
+}

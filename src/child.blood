@@ -1,10 +1,11 @@
 namespace bhb
 
-priv fn run_page(fd: std.os.Fd, app: str, data: str, req: WebInput, mut names: Vec<str>)
+priv fn run_page(fd: std.os.Fd, app: str, data: str, req: WebInput, mut names: Vec<str>, socket: str = "")
     -> State needs { std.sys.Clock, std.sys.Random, std.sys.Fs, std.os.Libc, Directory } fails { Error, std.sys.IoError, std.os.Errno } {
     let seed = std.crypto.SipKey.random()?
     let (source, tree) = compile_entry(fd, app, data, seed, mut names)?
-    let st = run_program(source, tree, COLLECTION_INTERVAL, req)?
+    let st = if socket.is_empty() || !tree.has_database { run_program(source, tree, COLLECTION_INTERVAL, req)? }
+        else { remote_page(source, tree, req, socket)? }
     if st.status < 200 { fail type_error(1, "an informational status requires a final response") }
     st
 }
@@ -15,14 +16,14 @@ priv fn child() -> u8 needs { std.sys.Stdio, std.sys.Clock, std.sys.Fs, std.sys.
     while std.sys.Stdio.read_in(mut input)? > 0 {
         if input.len() > BODY_LIMIT + 262_144 { fail BadFrame {} }
     }
-    let (app, data, req) = decode_request(input)?
+    let (app, data, socket, req) = decode_request(input)?
     let names: Vec<str> = [req.script.clone()]
     let st = try {
         let root = std.os.DirFd.open_dir(app)?
         defer std.os.DirFd.close_quiet(move root)
         let fd = open_include(root, req.script, data_identity(root, data)?, 1, true)?
         defer std.sys.Fs.close_quiet(move fd)
-        run_page(fd, app, data, req, mut names)?
+        run_page(fd, app, data, req, mut names, socket)?
     } catch {
         Error { line, category, message, .. } => {
             let frame = encode_error(names[line >> 32], Error { line, category, message })
@@ -37,12 +38,13 @@ priv fn child() -> u8 needs { std.sys.Stdio, std.sys.Clock, std.sys.Fs, std.sys.
     0
 }
 
-priv fn send_job(settings: ServerSettings, req: http.Request, script: str, form: bool, has_data: bool)
+priv fn send_job(settings: ServerSettings, req: http.Request, script: str, form: bool, has_data: bool, socket: str, mut restart: bool)
     -> http.Response needs { std.sys.Process } fails { std.sys.IoError, BadFrame } {
     let input = std.bytes.Bytes.new()
     input.push_u32_be(MAGIC)
     part(mut input, settings.app)
     part(mut input, settings.data)
+    part(mut input, socket)
     part(mut input, script)
     part(mut input, http.method_name(req.method()))
     word(mut input, if form { 1 } else { 0 })
@@ -75,5 +77,7 @@ priv fn send_job(settings: ServerSettings, req: http.Request, script: str, form:
         fail BadFrame {}
     }
     if proc.wait()? != std.sys.Exit.Code(0) { fail BadFrame {} }
-    decode_response(output)?
+    let answer = decode_response(output)?
+    restart = answer.1
+    move answer.0
 }

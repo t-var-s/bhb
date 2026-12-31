@@ -1,0 +1,85 @@
+namespace bhb
+
+priv fn inserts_rows(sql: str, seed: std.crypto.SipKey) -> bool {
+    let q = Query { connection: 0, sql: sql.clone(), names: std.SecureMap.with_key(seed) }
+    scan_sql(mut q, 1) ?? return false
+    q.insert
+}
+
+priv fn companion(dir: std.os.DirFd, name: str) -> Option<std.sys.FileId> needs { std.os.Libc } {
+    let entry = dir.fstatat(name, std.os.AT_SYMLINK_NOFOLLOW) ?? return .None
+    let meta = std.sys.stat_meta(entry)
+    if meta.kind is .File && meta.nlink == 1 { meta.file_id() } else { .None }
+}
+
+priv fn preserve_log(dir: std.os.DirFd, c: CachedFile) needs { std.os.Libc } fails { Error } {
+    let leaf = std.path.file_name(c.name) ?? fail bad_database_path(1)
+    let wal = "$leaf-wal"
+    let shm = "$leaf-shm"
+    let old_wal = c.wal.is_some() && companion(dir, wal) == c.wal
+    let old_shm = c.shm.is_some() && companion(dir, shm) == c.shm
+    if !old_wal && !old_shm { return }
+    let archive = ".bhb-replaced-${std.os.current_pid()}-${std.perf.now_ns()}"
+    dir.mkdir_at_bytes(archive, 0o700) ?? fail bad_database_path(1)
+    let saved = dir.open_dir_at_nofollow(archive) ?? fail bad_database_path(1)
+    defer std.os.DirFd.close_quiet(move saved)
+    if old_wal { dir.rename_at_bytes(wal, saved, wal) ?? fail bad_database_path(1) }
+    if old_shm { dir.rename_at_bytes(shm, saved, shm) ?? fail bad_database_path(1) }
+}
+
+priv fn recheck_files(mut s: DatabaseSession, root: str) needs { std.sys.Fs, std.os.Libc, Directory } fails { Error } {
+    s.persistent = true
+    let i = s.idle.len_linear()
+    while i > 0 {
+        i -= 1
+        if s.idle[i].cached is .Some(c) && (try database_identity(root, c.name, 1)) is .Ok(now) &&
+            now.parent == c.location.parent {
+            if now.file == c.location.file { continue }
+            preserve_log(s.idle[i].dir, c)?
+        }
+        let file = s.idle.swap_remove(i) ?? break
+        close_file(move file)
+    }
+}
+
+priv fn keep_file(mut s: DatabaseSession, move file: DatabaseFile) needs { std.sys.Fs, std.os.Libc, Directory } {
+    if file.cached is .Some(c) && !file.db.is_poisoned() && (try enter(file.dir, 1)) is .Ok(_) {
+        if file.db.is_in_transaction() && (try file.db.exec("ROLLBACK")) is .Err(_) {
+            close_file(move file)
+            return
+        }
+        if !file.db.is_poisoned() && !file.db.is_in_transaction() && s.idle.len_linear() < 8 {
+            for other in s.idle.view_linear() {
+                if other.cached is .Some(prior) && prior.name == c.name {
+                    close_file(move file)
+                    return
+                }
+            }
+            let leaf = std.path.file_name(c.name) ?? ""
+            let wal = companion(file.dir, "$leaf-wal")
+            let shm = companion(file.dir, "$leaf-shm")
+            file.cached = .Some(CachedFile { wal, shm, ..c.clone() })
+            s.idle.push_linear(move file)
+            return
+        }
+    }
+    close_file(move file)
+}
+
+priv fn take_cached(mut s: DatabaseSession, conn: u64, write: bool, line: u64)
+    -> bool needs { std.sys.Fs, std.os.Libc, Directory } fails { Error } {
+    for i in 0..s.idle.len_linear() {
+        if s.idle[i].cached is .Some(c) && c.name == s.connections[conn].name {
+            let reader = !c.writer
+            enter(s.idle[i].dir, line)?
+            let file = s.idle.swap_remove(i) ?? return false
+            if write && reader {
+                close_file(move file)
+                return false
+            }
+            s.files.push_linear(move file)
+            return true
+        }
+    }
+    false
+}

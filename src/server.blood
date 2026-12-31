@@ -1,6 +1,6 @@
 namespace bhb
 
-priv struct ServerSettings { binary: str, app: str, data: str }
+priv struct ServerSettings { binary: str, app: str, data: str, sockets: str }
 
 priv fn web_path(path: [u8]) -> str fails { Error } {
     if path.is_empty() || path[0] != '/' || path.len() > 12288 { fail forbidden_path(1) }
@@ -43,7 +43,7 @@ priv fn web_stat(fd: std.os.Fd) -> std.sys.Stat needs { std.sys.Fs } fails { Err
 }
 
 priv fn route(settings: ServerSettings, req: http.Request, direct: bool) -> http.Response
-    needs { std.sys.Fs, std.os.Libc, std.sys.Process, Activity } fails { Error, std.os.Errno, std.sys.IoError } {
+    needs { std.sys.Fs, std.os.Libc, std.sys.Process, Activity, Supervision, std.sys.Clock } fails { Error, std.os.Errno, std.sys.IoError } {
     let name = web_path(req.path())?
     let root = std.os.DirFd.open_dir(settings.app)?
     defer std.os.DirFd.close_quiet(move root)
@@ -63,29 +63,46 @@ priv fn route(settings: ServerSettings, req: http.Request, direct: bool) -> http
     if validate_input(req.method() is .Post, req.header("Content-Type") ?? "", req.query(), req.body_bytes(), mut form) is .Some(error) {
         return error
     }
-    Activity.enter()
-    defer Activity.leave()
-    send_job(settings, req, name, form, data.is_some()) catch {
+    let slot = Activity.enter()
+    if slot >= 8 { return http.Response.text(503, "Server busy") }
+    defer Activity.leave(slot)
+    let remote = !settings.sockets.is_empty()
+    let socket = if remote { "${settings.sockets}/$slot" } else { "" }
+    let restart = true
+    let answer = send_job(settings, req, name, form, data.is_some(), socket, mut restart) catch {
         std.sys.IoError { kind: .TimedOut, .. } => developer_error("time-limit", name, 1, "Request exceeded 30 seconds"),
         BadFrame {} | std.sys.IoError { .. } => developer_error("worker-error", name, 1, "Request process failed"),
     }
+    if remote && restart {
+        Supervision.restart(slot)
+        let _ = wait_ready(1u64 << slot)
+    }
+    answer
 }
 
 priv shareable service Activity {
-    fn enter();
-    fn leave();
+    fn enter() -> u64;
+    fn leave(slot: u64);
     fn full() -> bool;
 }
 
 priv layer ActiveChildren: Activity {
-    let count: std.sync.Atomic<u64> = std.sync.Atomic.new<u64>(0)
-    fn enter() { let _ = count.fetch_add(1, .AcqRel) }
-    fn leave() { let _ = count.fetch_sub(1, .AcqRel) }
-    fn full() -> bool { count.load(.Acquire) >= 8 }
+    let mask: std.sync.Atomic<u64> = std.sync.Atomic.new<u64>(0)
+    fn enter() -> u64 {
+        loop {
+            let active = mask.load(.Acquire)
+            let slot = (~active).trailing_zeros()
+            if slot >= 8 { return 8 }
+            let (_, claimed) = mask.compare_exchange(active, active | (1u64 << slot), .AcqRel, .Acquire)
+            if claimed { return slot }
+        }
+    }
+    fn leave(slot: u64) { let _ = mask.fetch_and(~(1u64 << slot), .AcqRel) }
+    fn full() -> bool { mask.load(.Acquire) == 255 }
 }
 
 priv fn answer_request(settings: ServerSettings, req: http.Request, direct: bool) -> http.Response
-    needs { std.sys.Process, std.sys.Fs, std.os.Libc, std.sys.Stdio, Activity } {
+    needs { std.sys.Process, std.sys.Fs, std.os.Libc, std.sys.Stdio, Activity, Supervision, std.sys.Clock } {
     let answer = route(settings, req, direct) catch {
         Error { .. } | std.sys.IoError { .. } | std.os.Errno { .. } => http.Response.text(404, "Not found"),
     }
@@ -98,7 +115,7 @@ priv fn answer_request(settings: ServerSettings, req: http.Request, direct: bool
     answer
 }
 
-priv layer Routes(settings: ServerSettings): http.Exchange needs { std.sys.Process, std.sys.Fs, std.os.Libc, std.sys.Stdio, Activity } {
+priv layer Routes(settings: ServerSettings): http.Exchange needs { std.sys.Process, std.sys.Fs, std.os.Libc, std.sys.Stdio, Activity, Supervision, std.sys.Clock } {
     fn check_head(meta: http.RequestMeta, req: http.Request) -> http.ExchangeHeadVerdict {
         if Activity.full() && req.method() is .Get | .Head {
             let path = web_path(req.path()) ?? ""
@@ -119,7 +136,7 @@ priv layer Routes(settings: ServerSettings): http.Exchange needs { std.sys.Proce
     }
 }
 
-priv layer Jobs(settings: ServerSettings): http.WorkerHandler needs { std.sys.Process, std.sys.Fs, std.os.Libc, std.sys.Stdio, Activity } {
+priv layer Jobs(settings: ServerSettings): http.WorkerHandler needs { std.sys.Process, std.sys.Fs, std.os.Libc, std.sys.Stdio, Activity, Supervision, std.sys.Clock } {
     fn handle(meta: http.RequestMeta, mut req: http.Request, body: http.CompletedBody) -> http.Outcome {
         .Reply(answer_request(settings, req, false))
     }
@@ -131,15 +148,19 @@ priv fn serve(settings: ServerSettings, port: u16)
     let watch: Vec<std.sys.Signal> = [.Int, .Term]
     let signals = std.sys.Signals.open(watch)?
     defer { std.sys.Signals.close(move signals) ?? () }
-    provide { ActiveChildren, http.SseHub.None, http.Ticker.None, http.PipeLane.None, Jobs(settings), Routes(settings) } {
+    provide { ActiveChildren, DatabaseSlots, http.SseHub.None, http.Ticker.None, http.PipeLane.None, Jobs(settings), Routes(settings) } {
         let pool = http.WorkerPool.new(http.WorkerConfig {
             workers: 8, max_response_bytes: FRAME_LIMIT, offload: http.OffloadOptions { max_in_flight: 72 },
         })?
         defer pool.release()
         let config = http.Config { max_body: BODY_LIMIT, max_head: HEAD_LIMIT, max_headers: 128, queue_at_cap: true }
-        let (server, handle) = http.BoundServer.bind(http.ServerConfig { port, config, max_conns: 128 })?
-        defer handle.release()
         scope {
+            let supervisor = fork { supervise(settings) }
+            defer supervisor.join_ok()
+            defer Supervision.stop()
+            if !settings.sockets.is_empty() && !wait_ready(255) { fail std.sys.io(.TimedOut, settings.sockets) }
+            let (server, handle) = http.BoundServer.bind(http.ServerConfig { port, config, max_conns: 128 })?
+            defer handle.release()
             let task = fork { pool.run() }
             defer task.join_ok()
             defer pool.close()
@@ -152,13 +173,15 @@ priv fn serve(settings: ServerSettings, port: u16)
 }
 
 priv fn server_command(args: Vec<str>) -> u8
-    needs { std.tasks.Tasks, std.sys.Process, std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Signals, std.sys.Fs, std.os.Libc, std.sys.Stdio, std.sys.Env, std.sys.FsSys } {
+    needs { std.tasks.Tasks, std.sys.Process, std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Signals, std.sys.Fs, std.os.Libc, std.sys.Stdio, std.sys.Env, std.sys.FsSys, std.sys.Random } {
     if args.len() < 2 || args[1].is_empty() { return report("bhb: expected application directory", 2) }
     let app = absolute_path(args[1]) ?? return report("bhb: cannot resolve application directory", 2)
     let data = std.path.join(app, "data")
+    let processes = false
     let port: u64 = 8080
     let i: u64 = 2
     while i < args.len() {
+        if args[i] == "--database-processes" { processes = true; i += 1; continue }
         if i + 1 == args.len() || args[i + 1].is_empty() { return report("bhb: missing option value", 2) }
         if args[i] == "--port" {
             port = std.num.parse_u64(args[i + 1]) ?? NONE
@@ -177,8 +200,13 @@ priv fn server_command(args: Vec<str>) -> u8
     let path = raw.to_str() ?? return report("bhb: invalid executable path", 2)
     let exe = if path.contains("/") { path.clone() } else { std.sys.which(path, .BinaryOnly) ?? path.clone() }
     let binary = absolute_path(exe) ?? return report("bhb: cannot resolve executable", 2)
-    let settings = ServerSettings { binary, app, data }
+    let sockets = if processes {
+        socket_directory(root, id) catch { _ => return report("bhb: cannot create private socket directory outside application and data", 2) }
+    } else { "" }
+    let settings = ServerSettings { binary, app, data, sockets }
+    defer remove_sockets(settings.sockets)
     serve(settings, port.to_u16()) catch {
+        std.sys.IoError { kind: .TimedOut, .. } if processes => return report("bhb: database processes did not start", 2),
         std.sys.IoError { kind, .. } => return report("bhb: cannot serve 127.0.0.1:$port ($kind), check whether the port is in use", 2),
         _ => return report("bhb: server configuration failed", 2),
     }

@@ -12,6 +12,10 @@ pub fn main() -> u8 {
         if args.len() == 1 && args[0] == "--bhb-worker-v1" && (std.sys.Env.var("BHB_WORKER") ?? "") == "1" {
             return child() catch { BadFrame {} | std.sys.IoError { .. } => 2 }
         }
+        if args.len() == 3 && args[0] == "--bhb-database-v1" && (std.sys.Env.var("BHB_DATABASE") ?? "") == "1" {
+            database_process(args[1], args[2]) catch { std.os.Errno { .. } | std.sys.IoError { .. } => return 2 }
+            return 0
+        }
         command(args)
     }
 }

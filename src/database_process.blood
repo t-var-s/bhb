@@ -1,0 +1,70 @@
+namespace bhb
+
+priv fn dispatch_database(call: DatabaseCall, mut budget: DatabaseBudget) -> DatabaseReply needs { Database } fails { Error } {
+    database_deadline(budget.deadline, 1)?
+    if call.op == SQL_OPEN || call.op == SQL_FRESH_OPEN {
+        return DatabaseReply { number: Database.open(call.text, budget, 1)?.to_i64() }
+    }
+    if call.op == SQL_LAST_ID {
+        return DatabaseReply { number: Database.last_insert_id(call.conn, budget, 1)? }
+    }
+    if call.op == SQL_EXECUTE {
+        return DatabaseReply { rows: Database.execute(call.conn, call.text, call.write, call.params, mut budget, 1)? }
+    }
+    if call.op == SQL_CHECK {
+        Database.check(call.conn, call.text, call.write, call.count, mut budget, 1)?
+    } else {
+        let action: Transaction = if call.op == SQL_BEGIN { .Begin } else if call.op == SQL_COMMIT { .Commit } else { .Rollback }
+        Database.transaction(call.conn, action, mut budget, 1)?
+    }
+    DatabaseReply {}
+}
+
+priv fn handle_database(fd: std.os.Fd) needs { std.os.Libc, Database, Sessions } fails { BadFrame } {
+    let deadline = std.perf.now_ns() + 30_000_000_000
+    let connections = 0u64
+    Sessions.start() ?? fail BadFrame {}
+    errdefer Sessions.finish()
+    loop {
+        let raw = receive_frame(fd, deadline)?
+        let budget = DatabaseBudget { bytes: 0, steps: 0, deadline: 0 }
+        let call = decode_call(raw, mut budget)?
+        if call.op == SQL_END {
+            Sessions.finish()
+            let reply = encode_reply(SQL_END, budget, .Ok(DatabaseReply {}))
+            send_frame(fd, reply, deadline) ?? ()
+            return
+        }
+        let opening = call.op == SQL_OPEN || call.op == SQL_FRESH_OPEN
+        if !opening && call.conn >= connections { fail BadFrame {} }
+        if call.op == SQL_FRESH_OPEN { Sessions.fresh() }
+        let result = try dispatch_database(call, mut budget)
+        if opening && result is .Ok(_) { connections += 1 }
+        let reply = encode_reply(call.op, budget, result)
+        send_frame(fd, reply, deadline)?
+    }
+}
+
+priv fn database_process(socket: str, root: str) needs { std.sys.Stdio, std.sys.Fs, std.sys.Clock, std.sys.Random, std.os.Libc, Directory }
+    fails { std.os.Errno, std.sys.IoError } {
+    let seed = std.crypto.SipKey.random()?
+    let listener = std.os.unix_listen_with_mode(socket, 1, 0o600)?
+    defer std.os.close_quiet(move listener)
+    std.os.fcntl_nonblocking(listener.borrow().raw_fd(), true)?
+    provide { LocalDatabase(root, seed) } {
+        std.sys.Stdio.write_out_no_sigpipe("1")?
+        loop {
+            let poll = std.os.poll_batch_fd(listener.borrow(), std.os.POLLIN)
+            poll.items[1] = std.os.PollFd { fd: 0, events: std.os.POLLIN, revents: 0 }
+            let _ = std.os.Libc.poll(mut poll, std.ffi.CNfds.from_u64(2), -1)?
+            if poll.items[1].revents != 0 { return }
+            let fd = std.os.unix_accept(listener) catch {
+                std.os.Errno { code } if code == std.os.EAGAIN => continue,
+                e => fail e,
+            }
+            defer std.os.close_quiet(move fd)
+            std.os.fcntl_nonblocking(fd.borrow().raw_fd(), true)?
+            handle_database(fd) ?? ()
+        }
+    }
+}

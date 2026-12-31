@@ -68,7 +68,7 @@ test "protocol rejects truncation, surplus bytes, invalid sizes and header injec
         let st = execute("", tree)?
         let frame = encode_response(st)
         frame.push_bytes(st.output)
-        let reply = decode_response(frame)?
+        let (reply, _) = decode_response(frame)?
         assert reply.status == 418 && std.bytes.cmp(reply.body.as_bytes(), b"\x00\xff") is .Equal
         for i in 0..frame.len() { assert (try decode_response(frame.view_range(0, i))) is .Err(_) }
         frame.push_byte(0)

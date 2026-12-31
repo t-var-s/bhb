@@ -4,7 +4,7 @@ priv extern service Directory {
     fn enter(fd: i32) -> i32 fails { std.os.Errno } = "fchdir";
 }
 
-priv linear struct DatabaseFile { db: bsqlite.Database, dir: std.os.DirFd }
+priv linear struct DatabaseFile { db: bsqlite.Database, dir: std.os.DirFd, cached: Option<CachedFile> = .None }
 
 priv fn enter(dir: std.os.DirFd, line: u64) needs { Directory } fails { Error } {
     let _ = Directory.enter(dir.raw_fd()) catch { std.os.Errno { .. } => fail bad_database_path(line) }
@@ -108,10 +108,23 @@ priv fn engine_error(line: u64, e: bsqlite.Error) -> Error {
     sql_error(line, bsqlite.error_text(e), if e is .Constraint { .Constraint } else { .Usage })
 }
 
-priv struct Connection { name: str, writer: u64 = NONE }
+priv struct Connection { name: str, writer: u64 = NONE, last_id: i64 = 0 }
+
+priv struct CachedFile {
+    name: str, location: Location, writer: bool,
+    wal: Option<std.sys.FileId> = .None, shm: Option<std.sys.FileId> = .None,
+}
+
+priv service Sessions {
+    fn start() fails { Error };
+    fn fresh();
+    fn finish();
+}
 
 priv linear struct DatabaseSession {
     files: Vec<DatabaseFile> = Vec.new_linear<DatabaseFile>(),
+    idle: Vec<DatabaseFile> = Vec.new_linear<DatabaseFile>(),
+    persistent: bool = false,
     connections: Vec<Connection> = [],
     reader: Option<Reader> = .None,
     seed: std.crypto.SipKey,
@@ -122,7 +135,8 @@ priv fn close_session(move session: std.sync.Mutex<DatabaseSession>) needs { std
 }
 
 priv fn close_databases(move session: DatabaseSession) needs { std.sys.Fs, std.os.Libc, Directory } {
-    let DatabaseSession { files, .. } = move session
+    let DatabaseSession { files, idle, .. } = move session
+    Vec.drain_with(move idle) { move file => close_file(move file) }
     Vec.drain_with(move files) { move file => close_file(move file) }
 }
 
@@ -130,11 +144,30 @@ priv fn new_session(seed: std.crypto.SipKey) -> std.sync.Mutex<DatabaseSession> 
     std.sync.Mutex.new<DatabaseSession>(DatabaseSession { seed })
 }
 
-priv layer LocalDatabase(root: str, seed: std.crypto.SipKey): Database needs { std.sys.Fs, std.sys.Clock, std.os.Libc, Directory } {
+priv layer LocalDatabase(root: str, seed: std.crypto.SipKey): Database, Sessions needs { std.sys.Fs, std.sys.Clock, std.os.Libc, Directory } {
     let session: std.sync.Mutex<DatabaseSession> = new_session(seed)
     defer close_session(move session)
 
-    fn open(name: str, line: u64) -> u64 fails { Error } {
+    fn start() fails { Error } {
+        session.with { mut s => try recheck_files(mut s, root) }?
+    }
+
+    fn fresh() {
+        session.with { mut s => s.persistent = false }
+    }
+
+    fn finish() {
+        session.with { mut s =>
+            while !s.files.is_empty_linear() {
+                let file = s.files.pop_linear() ?? break
+                keep_file(mut s, move file)
+            }
+            s.connections.clear()
+            s.reader = .None
+        }
+    }
+
+    fn open(name: str, budget: DatabaseBudget, line: u64) -> u64 fails { Error } {
         let _ = database_identity(root, name, line)?
         session.with { mut s =>
             let conn = s.connections.len()
@@ -153,7 +186,15 @@ priv layer LocalDatabase(root: str, seed: std.crypto.SipKey): Database needs { s
     fn execute(conn: u64, sql: str, write: bool, params: Vec<SqlParameter>, mut budget: DatabaseBudget, line: u64) -> SqlRows fails { Error } {
         session.with { mut s => try {
             let slot = query_file(mut s, root, conn, write, mut budget, line)?
-            run_query(mut s.files[slot].db, sql, write, params.len(), params, false, seed, mut budget, line)?
+            let previous = s.files[slot].db.last_insert_rowid()
+            let result = try run_query(mut s.files[slot].db, sql, write, params.len(), params, false, seed, mut budget, line)
+            if write && s.persistent {
+                let id = s.files[slot].db.last_insert_rowid()
+                if id != previous || result is .Ok(rows) && rows.changes > 0 && inserts_rows(sql, seed) {
+                    s.connections[conn].last_id = id
+                }
+            }
+            match move result { .Ok(rows) => rows, .Err(e) => fail e }
         } }?
     }
 
@@ -167,10 +208,10 @@ priv layer LocalDatabase(root: str, seed: std.crypto.SipKey): Database needs { s
         } }?
     }
 
-    fn last_insert_id(conn: u64) -> i64 {
+    fn last_insert_id(conn: u64, budget: DatabaseBudget, line: u64) -> i64 {
         session.with { mut s =>
             let writer = s.connections[conn].writer
-            if writer == NONE { 0i64 } else { s.files[writer].db.last_insert_rowid() }
+            if s.persistent { s.connections[conn].last_id } else if writer == NONE { 0i64 } else { s.files[writer].db.last_insert_rowid() }
         }
     }
 }
@@ -179,17 +220,22 @@ priv fn release_reader(mut s: DatabaseSession) needs { std.sys.Fs, std.os.Libc, 
     if s.reader.is_none() { return }
     s.reader = .None
     let file = s.files.pop_linear() ?? return
-    close_file(move file)
+    keep_file(mut s, move file)
 }
 
 priv fn open_file(mut s: DatabaseSession, root: str, conn: u64, write: bool, line: u64)
     -> u64 needs { std.sys.Fs, std.sys.Clock, std.os.Libc, Directory } fails { Error } {
     let slot = s.files.len_linear()
+    if s.persistent && take_cached(mut s, conn, write, line)? { return slot }
     let dir = open_parent(database_folders(root), s.connections[conn].name, .Database, line)?
     let db = open_database(dir, root, s.connections[conn].name, s.seed, write, line) catch {
         e => { std.os.DirFd.close_quiet(move dir); fail e }
     }
-    s.files.push_linear(DatabaseFile { dir, db })
+    let cached: Option<CachedFile> = .None
+    if s.persistent && (try folder_identity(dir, s.connections[conn].name, line)) is .Ok(location) {
+        cached = .Some(CachedFile { name: s.connections[conn].name.clone(), location, writer: write })
+    }
+    s.files.push_linear(DatabaseFile { dir, db, cached })
     slot
 }
 

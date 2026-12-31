@@ -9,6 +9,7 @@ priv struct Query {
     names: std.SecureMap<str, u64>,
     count: u64 = 0,
     write: bool = false,
+    insert: bool = false,
     params: Value = .Missing,
     rows: Value = .Missing,
     cursor: u64 = 0,
@@ -75,7 +76,7 @@ priv fn database_call(mut st: State, root: str,
         let dsn = path_text(database_folders(root), st.strings[id], 4103, line)?
         if !dsn.starts_with("sqlite:") { fail unsupported(line, "this DSN, use sqlite:NAME", false) }
         let name = dsn[7..].clone()
-        let index = Database.open(name, line)?
+        let index = Database.open(name, database_budget(st), line)?
         let cost = name.len() + 192
         charge(mut st, cost, line)?
         st.database_bytes += cost
@@ -120,7 +121,7 @@ priv fn database_call(mut st: State, root: str,
         return .Statement(index)
     }
     if method is .LastId {
-        let n = Database.last_insert_id(conn)?
+        let n = Database.last_insert_id(conn, database_budget(st), line)?
         return input_text(mut st, "$n")?
     }
     let action: Transaction = match method { .Begin => .Begin, .Commit => .Commit, _ => .Rollback }

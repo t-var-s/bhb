@@ -36,7 +36,7 @@ priv fn command(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys
     let force_collection = args.len() == 3 && args[2] == "--collect-every-loop"
     let custom = args.len() == 4 && args[2] == "--data" && !args[3].is_empty()
     if iterations == 0 || !bench && (args.len() != 2 && !custom && !force_collection || args[0] != "run") {
-        return report("bhb: usage: bhb run FILE [--data DIR] | bhb bench FILE --iterations N | bhb serve DIRECTORY [--port N] [--data DIR]", 2)
+        return report("bhb: usage: bhb run FILE [--data DIR] | bhb bench FILE --iterations N | bhb serve DIRECTORY [--port N] [--data DIR] [--database-processes]", 2)
     }
     let seed = std.crypto.SipKey.random() catch { std.os.Errno { .. } => return report("bhb: no random seed", 2) }
     let path = args[1]

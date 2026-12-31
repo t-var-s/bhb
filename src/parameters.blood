@@ -52,6 +52,7 @@ priv fn scan_sql(mut q: Query, line: u64) fails { Error } {
                 if word == "pragma" || word == "attach" || word == "detach" {
                     fail unsupported(line, "connection settings or attached databases", false)
                 }
+                q.insert = word == "insert" || word == "replace"
                 q.write = word != "select" && word != "values"
                 first = false
             }

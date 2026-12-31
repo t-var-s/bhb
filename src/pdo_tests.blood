@@ -129,7 +129,7 @@ test "releasing the reader leaves writer indices and transactions intact" {
 }
 
 priv layer TestDatabase: Database {
-    fn open(name: str, line: u64) -> u64 {
+    fn open(name: str, budget: DatabaseBudget, line: u64) -> u64 {
         assert name == "test.db" && line == 1
         7
     }
@@ -146,7 +146,7 @@ priv layer TestDatabase: Database {
     fn transaction(conn: u64, action: Transaction, mut budget: DatabaseBudget, line: u64) {
         assert conn == 7 && action is .Begin | .Rollback && line == 1 && budget.deadline != 0
     }
-    fn last_insert_id(conn: u64) -> i64 {
+    fn last_insert_id(conn: u64, budget: DatabaseBudget, line: u64) -> i64 {
         assert conn == 7
         11
     }

@@ -1,0 +1,75 @@
+namespace bhb
+
+test "database calls preserve budgets, placeholders and binary lengths" {
+    let budget = DatabaseBudget { bytes: 45000, steps: 2000, deadline: 0x123456789abcdef0 }
+    let params: Vec<SqlParameter> = [.Null, .Text("a\x00é")]
+    let call = encode_call(SQL_EXECUTE, 4, "SELECT ?, ?", false, 2, params, budget)
+    let b = DatabaseBudget { bytes: 0, steps: 0, deadline: 0 }
+    let decoded = decode_call(call, mut b)?
+    assert b.deadline == budget.deadline && b.bytes == budget.bytes && b.steps == budget.steps
+    assert decoded.op == SQL_EXECUTE && decoded.conn == 4 && !decoded.write
+    assert decoded.text == "SELECT ?, ?" && decoded.params.len() == 2
+    assert decoded.params[0] is .Null && decoded.params[1] is .Text(s) && s == "a\x00é"
+    for i in 0..call.len() { assert (try decode_call(call.view_range(0, i), mut b)) is .Err(_) }
+    call.push_byte(0)
+    assert (try decode_call(call, mut b)) is .Err(_)
+    call.truncate(call.len() - 1)
+    for offset in [0u64, 4, 8, 12, 24, 32, 47, 51, 55] {
+        let bad = call.clone()
+        bad.put_u32_be(offset, std.u32.MAX)
+        assert (try decode_call(bad, mut b)) is .Err(_)
+    }
+    for op in [SQL_END, SQL_OPEN, SQL_FRESH_OPEN, SQL_CHECK, SQL_BEGIN, SQL_COMMIT, SQL_ROLLBACK, SQL_LAST_ID] {
+        let raw = encode_call(op, 0, "test", true, 0, [], budget)
+        assert decode_call(raw, mut b)?.op == op
+    }
+}
+
+test "database results retain typed cells and reject damaged or mismatched frames" {
+    let budget = DatabaseBudget { bytes: 3000000, steps: 10000, deadline: 12345 }
+    let rows = SqlRows { columns: [[65], [66]], cells: [.Null, .Integer(-4), .Float(-0.25), .Bytes([0, 255])], changes: 8 }
+    let reply = encode_reply(SQL_EXECUTE, budget, .Ok(DatabaseReply { rows }))
+    let result_rows = decode_reply(reply, SQL_EXECUTE, mut budget, 7)?
+    let decoded = result_rows?
+    assert decoded.rows.columns.len() == 2 && decoded.rows.changes == 8
+    assert decoded.rows.cells.len() == 4 && decoded.rows.cells[0] is .Null
+    assert decoded.rows.cells[1] is .Integer(-4)
+    assert decoded.rows.cells[2] is .Float(f) && f == -0.25
+    assert decoded.rows.cells[3] is .Bytes(b) && b == [0u8, 255]
+    for i in 0..reply.len() { assert (try decode_reply(reply.view_range(0, i), SQL_EXECUTE, mut budget, 1)) is .Err(_) }
+    assert (try decode_reply(reply, SQL_OPEN, mut budget, 1)) is .Err(_)
+    for offset in [0u64, 4, 8, 16, 24, 28, 40, 44, 54, 58] {
+        let bad = reply.clone()
+        bad.put_u32_be(offset, std.u32.MAX)
+        assert (try decode_reply(bad, SQL_EXECUTE, mut budget, 1)) is .Err(_)
+    }
+    reply.push_byte(0)
+    assert (try decode_reply(reply, SQL_EXECUTE, mut budget, 1)) is .Err(_)
+    let after = DatabaseBudget { bytes: 1000000, writer_bytes: 1048576, steps: 9999, ..budget }
+    let err = encode_reply(SQL_CHECK, after, .Err(sql_error(1, "unique", .Constraint)))
+    let result = decode_reply(err, SQL_CHECK, mut budget, 29)?
+    assert result is .Err(e) && e.line == 29 && e.database is .Some(.Constraint) && e.message == "unique"
+    assert budget.bytes == after.bytes && budget.writer_bytes == after.writer_bytes && budget.steps == after.steps
+}
+
+test "the worker frame bounds the optional private socket path" {
+    let frame = std.bytes.Bytes.new()
+    frame.push_u32_be(MAGIC)
+    for p in ["/app", "/data", "/tmp/bhb-1/0", "index.bhb", "GET"] { part(mut frame, p) }
+    word(mut frame, 0)
+    for p in ["/", "", ""] { part(mut frame, p) }
+    let (_, _, socket, req) = decode_request(frame)?
+    assert socket == "/tmp/bhb-1/0" && req.script == "index.bhb"
+    for i in 0..frame.len() { assert (try decode_request(frame.view_range(0, i))) is .Err(_) }
+    frame.push_byte(0)
+    assert (try decode_request(frame)) is .Err(_)
+    frame.truncate(frame.len() - 1)
+    frame.put_u32_be(21, std.u32.MAX)
+    assert (try decode_request(frame)) is .Err(_)
+}
+
+test "joined SQL can refer to connection counters" {
+    assert possible_sql_word(["select ch", "ang", "es()"], "changes")
+    assert possible_sql_word(["select last_insert_rowid", " ()"], "last_insert_rowid")
+    assert !possible_sql_word(["select count(*)", "update t set v=1"], "changes")
+}

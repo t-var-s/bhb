@@ -1,0 +1,105 @@
+namespace bhb
+
+priv fn socket_directory(root: std.os.DirFd, data: Option<std.sys.FileId>) -> str
+    needs { std.os.Libc, std.sys.Random } fails { Error, std.os.Errno } {
+    let parent = std.os.DirFd.open_dir("/tmp")?
+    defer std.os.DirFd.close_quiet(move parent)
+    check_app_root(parent, std.sys.stat_meta(root.borrow().fstat()?).file_id())?
+    check_app_root(parent, data)?
+    let nonce = std.sys.Random.bytes(8)?
+    let dir = "/tmp/bhb-${std.bytes.load_u64_be(nonce, 0)}"
+    std.os.mkdir_bytes(dir, 0o700)?
+    dir
+}
+
+priv fn remove_sockets(dir: str) needs { std.os.Libc } {
+    if dir.is_empty() { return }
+    for i in 0..8 { std.os.unlink_bytes_quiet("$dir/$i") }
+    std.os.rmdir_bytes(dir) ?? ()
+}
+
+priv shareable service Supervision {
+    fn ready() -> u64;
+    fn started(slot: u64);
+    fn restart(slot: u64);
+    fn stop();
+    fn stopping() -> bool;
+}
+
+priv layer DatabaseSlots: Supervision {
+    let mask: std.sync.Atomic<u64> = std.sync.Atomic.new<u64>(0)
+    let done: std.sync.Atomic<u64> = std.sync.Atomic.new<u64>(0)
+    fn ready() -> u64 { mask.load(.Acquire) }
+    fn started(slot: u64) { let _ = mask.fetch_or(1u64 << slot, .AcqRel) }
+    fn restart(slot: u64) { let _ = mask.fetch_and(~(1u64 << slot), .AcqRel) }
+    fn stop() { done.store(1, .Release) }
+    fn stopping() -> bool { done.load(.Acquire) != 0 }
+}
+
+priv fn wait_ready(mask: u64) -> bool needs { Supervision, std.sys.Clock } {
+    let until = std.perf.now_ns() + 2_000_000_000
+    while (Supervision.ready() & mask) != mask {
+        if std.perf.now_ns() >= until { return false }
+        std.sys.Clock.sleep(std.time.millis(1))
+    }
+    true
+}
+
+priv linear struct DatabaseChild { slot: u64, proc: std.sys.IoChild }
+
+priv fn start_database(settings: ServerSettings, slot: u64) -> DatabaseChild
+    needs { std.sys.Process, std.os.Libc } fails { std.sys.IoError } {
+    let socket = "${settings.sockets}/$slot"
+    std.os.unlink_bytes_quiet(socket)
+    let cmd = std.sys.command(settings.binary)
+    cmd.args = ["--bhb-database-v1", socket.clone(), settings.data.clone()]
+    cmd.env = .Some(["BHB_DATABASE=1"])
+    let opts = std.sys.SpawnOptions.piped()
+    opts.stderr = .Null
+    let proc = std.sys.spawn_io(cmd, opts)?
+    errdefer proc.abort()
+    let ready = std.bytes.Bytes.new()
+    if proc.read_stdout_within(mut ready, 500_000_000)? != 1 || ready.byte(0) != '1' {
+        fail std.sys.io(.TimedOut, socket)
+    }
+    DatabaseChild { slot, proc }
+}
+
+priv fn stop_database(move child: DatabaseChild) needs { std.sys.Process } {
+    let DatabaseChild { proc, .. } = move child
+    proc.close_stdin()
+    if (proc.wait_within(2_000_000_000) ?? .None).is_some() { let _ = proc.wait() ?? return }
+    else { proc.abort() }
+}
+
+priv fn supervise(settings: ServerSettings) needs { std.sys.Process, std.sys.Clock, std.os.Libc, Supervision } {
+    if settings.sockets.is_empty() { return }
+    let children = Vec.new_linear<DatabaseChild>()
+    defer Vec.drain_with(move children) { move child => stop_database(move child) }
+    while !Supervision.stopping() {
+        let present = 0u64
+        let i = children.len_linear()
+        while i > 0 {
+            i -= 1
+            let slot = children[i].slot
+            if (Supervision.ready() & (1u64 << slot)) != 0 && (try children[i].proc.try_wait()) is .Ok(.None) {
+                present = present | (1u64 << slot)
+                continue
+            }
+            Supervision.restart(slot)
+            let child = children.swap_remove(i) ?? break
+            let DatabaseChild { proc, .. } = move child
+            proc.abort()
+        }
+        if children.len_linear() < 8 {
+            for slot in 0..8 {
+                if Supervision.stopping() { return }
+                if (present & (1u64 << slot)) != 0 { continue }
+                let child = start_database(settings, slot) ?? continue
+                children.push_linear(move child)
+                Supervision.started(slot)
+            }
+        }
+        std.sys.Clock.sleep(std.time.millis(5))
+    }
+}

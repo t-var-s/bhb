@@ -136,10 +136,10 @@ Canonical names first, familiar PHP names after.
 
 - The only folder a script is given in the first version is the data directory. It is DIRECTORY/data, where DIRECTORY is the application directory, and a command-line option can place it elsewhere.
 - One check decides every file and database access, from a list of allowed folders that each permit reading or reading and writing. Paths that leave them, including through symbolic links, fail.
-- Relative paths in file functions and in PDO's sqlite: name resolve against the data directory. Relative include paths resolve against the folder of the including file. Both differ from PHP, which uses the current working directory.
+- Relative paths in file functions resolve against the data directory, and PDO's sqlite: names against its database folder. Relative include paths resolve against the folder of the including file. All differ from PHP, which uses the current working directory.
 - Whether a path is inside the data directory is judged on the real file it leads to, not on how it is spelled. On macOS /DATA/app.db and /data/app.db are the same file.
 - include and require refuse files inside the data directory, so a script cannot write code and then run it.
-- file_put_contents and file_delete refuse any SQLite database and the companion files beside one, including databases opened by other requests. As a consequence, a script cannot delete an old database.
+- SQLite databases live in a folder of their own inside the data directory, named sqlite. PDO opens databases only there, and file functions cannot reach it. As a consequence, a script cannot change, delete or plant a database, or the files SQLite keeps beside one.
 
 ### SQLite
 
@@ -149,6 +149,7 @@ Canonical names first, familiar PHP names after.
 - Text keeps that status when it passes through a user-defined function, as an argument or as a return value, so applications can write their own query helpers.
 - getCode returns "23000" for every constraint failure, as in PHP. The message names the kind of constraint, so a script can tell a duplicate value from other failures.
 - Foreign keys are enforced on every connection. SQLite and PHP leave them off unless asked.
+- BHB creates the database folder on first use when the data directory exists.
 - Databases BHB creates use SQLite's WAL journal mode, because concurrent writers were unreliable in Blood's SQLite without it.
 - Known limit: SQL kept in separate files, such as a schema.sql, cannot be run by a script. It has to be written in a .bhb file.
 

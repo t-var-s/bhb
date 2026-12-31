@@ -37,14 +37,6 @@ It replaced two holes in the earlier protection, which sniffed for the SQLite he
 
 Outside data/sqlite, a SQLite header and names ending in -wal, -shm or -journal are now ordinary data. The header check, the name reservation and the companion checks were removed.
 
-### Proposed for specifications.md
-
-Drafted for the owner to apply.
-
-- Under Files and folders, replace "Relative paths in file functions and in PDO's sqlite: name resolve against the data directory." with "Relative paths in file functions resolve against the data directory, and PDO's sqlite: names against its database folder."
-- Under Files and folders, replace the bullet on file_put_contents and file_delete with "SQLite databases live in a folder of their own inside the data directory, named sqlite. PDO opens databases only there, and file functions cannot reach it. As a consequence, a script cannot change, delete or plant a database, or the files SQLite keeps beside one."
-- Under SQLite, add "BHB creates the database folder on first use when the data directory exists."
-
 ### Next: reused request processes or trusted writers
 
 The owner is open to giving up one process per request. Trusted writers and kept connections only help the web server: bhb run opens a database once per script either way.

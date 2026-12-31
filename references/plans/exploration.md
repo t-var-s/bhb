@@ -148,11 +148,18 @@ If the invoice can render from memory, try compiling that interpreter to WebAsse
 
 A useful result would be a live template preview that works offline. Record any host imports it needs and whether the same interpreter source can serve both targets.
 
-## Maintain Bloodbook and follow up on SQLite
+## Keep checking the server and SQLite
 
-Keep the existing database processes, reader behavior and request isolation. Repeat the [Bloodbook comparisons](../benchmarks.md#3-bloodbook-over-http) on Blood upgrades. Further performance work can wait for evidence of a change or a specific workload that needs it. Safety fixes remain a priority throughout.
+Bloodbook tests what happens when short-lived scripts share a long-lived database service. Keep the existing database processes, reader behavior and request isolation. On Blood upgrades run the PDO cases locally and over HTTP, [test database recovery and request cleanup](../../tests/database_processes.py) and repeat the [Bloodbook comparisons](../benchmarks.md#3-bloodbook-over-http). Any embedded host that reuses connections will need to show that failed calls leave no open transactions or handles for the next caller.
+
+Track changes in Blood's SQLite implementation, bsqlite, through the [upstream issue workflow](../implementations.md#reporting-issues-upstream). Measure query time separately from the cost of starting a request, passing values and running BHB.
+
+- **Search and aggregation.** Repeat the [standalone queries](../benchmarks.md#5-bsqlite-without-bhb) for [index ordering during search](https://github.com/anomalyco/blood/issues/6598#issuecomment-8237592749) and [scans of columns with defaults](https://github.com/anomalyco/blood/issues/13279). The latter affects a sum over revision, which the directory does not run. Measure the actual timeline queries before deciding where to aggregate.
+- **Writer checks.** Opening a writer per request was expensive. The [server today](../implementations.md#database-processes) checks the file fully before keeping a trusted writer. Damage in place can go unnoticed between checks. If [repeated validation under the write lock](https://github.com/anomalyco/blood/issues/2393#issuecomment-8258910078) becomes cheaper, compare fully checked writers again and see whether we can remove that risk.
+- **Concurrent writes.** Repeat inserts and updates at one, two, four and eight clients. Separate [time holding the lock](../benchmarks.md#time-under-the-write-lock) from time asleep waiting for it. Recheck the [Linux RAM disk drop](../benchmarks.md#linux-with-database-processes) of about a quarter in inserts from two or four clients to eight. Its cause is still unknown. Consider having the server hand out write turns only if waits still dominate.
+
+### Other server work
 
 - One cross join reached about 221 MiB against BHB's 128 MiB limit. The server can restart a database process after the 24-second deadline, but production still needs a memory limit from the operating system or bsqlite.
-- [Repeated writer admission](https://github.com/anomalyco/blood/issues/2393#issuecomment-8258910078) is reported upstream. The [investigation](../../issues/bsqlite-refresh-admission.md) also covers lock waits. After the next Blood release, recheck the backoff and the drop of about a quarter in Linux inserts from two or four clients to eight. If the problem persists, consider having the server hand out write turns.
 - The [Mac CGI comparison](../benchmarks.md#4-behind-apache) answered the main question. Checking the launcher with Apache on Linux is optional and would require adapting the module paths in [bench/apache.py](../../bench/apache.py) and having php-fpm available.
 - Sessions, cookies and CSRF protection remain deferred. They need an owner decision and a source of random tokens before Bloodbook can be considered for shared use.

@@ -17,6 +17,7 @@ Use [implementations.md](references/implementations.md) for technical decisions 
 - Read the pinned language guide in vendor/blood/docs/guide and the skill in vendor/blood/skills/blood/SKILL.md before editing Blood code. The upstream project's agent instructions apply to Blood development.
 - The parser and preparation pass produce a reusable program. The evaluator creates fresh state for each invocation. Changes to values, calls or control flow should account for live handles across collection, including suspended callers and pending returns. See [Program and request state](references/implementations.md#program-and-request-state).
 - When changing a built-in, check src/builtins.blood, tests/polyfill.php, the corresponding cases and the [skill reference](skills/bhb/references/functions.md) together.
+- For suspected Blood bugs, [start the investigation in issues/](references/implementations.md#reporting-issues-upstream). Keep drafts and reproductions local. Posting an issue or comment to GitHub requires explicit authorization. Use the public link for follow-up in tracked documents.
 
 ## Verification
 

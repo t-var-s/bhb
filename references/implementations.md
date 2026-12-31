@@ -46,11 +46,17 @@ Checked on macOS arm64: the release archive runs from the project directory with
 
 Also checked on Ubuntu 26.04 x86-64 with Clang 21.1.8: bin/setup --source, the first package fetch and a release build worked unchanged. The build took 80 seconds on a fanless four-core machine. That machine's home folder is meant for configuration only, so runs there set BHB_CACHE_DIR to a folder on its data drive. The cache held 294 MiB after one release build.
 
+### Reporting issues upstream
+
+Start in the local issues/ directory. It is ignored by Git. Record the symptom in BHB, the version and platform, a minimal reproduction and the results. For a database issue, compare [Bloodbook over HTTP](benchmarks.md#3-bloodbook-over-http) with [bsqlite without BHB](benchmarks.md#5-bsqlite-without-bhb) to isolate the cause. Distinguish the version pinned by BHB from any other version tested separately.
+
+Check the upstream tracker for the same cause. Prepare a comment with the new evidence if a report already exists, or draft a new issue. After posting to GitHub, keep the link with the local investigation. In tracked documents link to the public discussion and record which BHB test or measurement to repeat on upgrade. Keep unpublished hypotheses distinct from reported problems.
+
 ### Patching Blood locally
 
 Blood refuses outside pull requests, so a bug BHB cannot work around might stay unfixed upstream for a while.
 
-- First, report it upstream as an issue (issues are accepted) and work around it in BHB's host adapters.
+- First, [report it upstream](#reporting-issues-upstream) and work around it in BHB's host adapters.
 - If a Blood package must be patched, commit the fix on a local branch in vendor/blood.git and point that one dependency at it with a Git source (url set to the clone's file:// path, rev set to the patched commit, path set to the package folder). Record every patch, with its upstream issue, in implementations.md. Rebase or drop each patch at every upgrade.
 - Never patch the compiler itself. Rebuilding it requires Anomaly's prebuilt seed compiler and the full self-hosting build, which is far outside BHB's scope.
 

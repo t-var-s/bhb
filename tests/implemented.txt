@@ -109,6 +109,15 @@ sqlite.database_folder_created
 sqlite.transaction_rollback
 sqlite.parameters_are_never_interpolated
 sqlite.row_count
+sqlite.statement_counters
+sqlite.upsert_counters
+sqlite.failed_and_rolled_back_counters
+sqlite.changes_refused
+sqlite.total_changes_refused
+sqlite.last_insert_rowid_refused
+sqlite.quoted_counter_call_refused
+sqlite.counter_names_as_data
+sqlite.temporary_tables_refused
 sqlite.query_joined_from_source_texts
 sqlite.request_input_in_sql_refused
 sqlite.input_array_key_in_sql_refused

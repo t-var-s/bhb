@@ -48,7 +48,7 @@ test "SQL parameters follow first appearance and ignore quoted and commented tex
         defer db.close()
         st.statements.push(move q)
         let budget = database_budget(st)
-        let result = run_query(mut db, st.statements[0].sql, false, 4, params, false, st.seed, mut budget, 1)?
+        let result = run_query(mut db, st.statements[0].sql, 4, params, false, st.seed, mut budget, 1)?
         store_rows(mut st, 0, move result, 1)?
         let row = fetch_rows(mut st, 0, false, 1)?
         let .Array(a) = row else { fail syntax(1, "expected a row") }
@@ -67,7 +67,7 @@ test "foreign key failures carry a database code without script exceptions" {
         defer db.close()
         let _ = db.exec("PRAGMA foreign_keys=ON; CREATE TABLE p(id INTEGER PRIMARY KEY); CREATE TABLE c(i REFERENCES p(id))")?
         let budget = database_budget(st)
-        let result = try run_query(mut db, "INSERT INTO c VALUES(5)", true, 0, [], false, st.seed, mut budget, 1)
+        let result = try run_query(mut db, "INSERT INTO c VALUES(5)", 0, [], false, st.seed, mut budget, 1)
         assert result is .Err(e) && e.database is .Some(.Constraint) && e.message == "FOREIGN KEY constraint failed"
     }
 }
@@ -170,7 +170,7 @@ test "SQLite stops before exceeding the evaluator's row budget and releases the 
         for sql in ["SELECT 1 AS '0', 2 AS '1'", "SELECT 1 AS a, 2 AS a, 'text' AS b UNION ALL SELECT 3, 4, 'more'", "SELECT 1 AS '0', 2 AS b, 3 AS c, 4 AS d, 5 AS e, NULL AS f"] {
             let budget = database_budget(st)
             let before = budget
-            let rows = run_query(mut db, sql, false, 0, [], false, st.seed, mut budget, 5)?
+            let rows = run_query(mut db, sql, 0, [], false, st.seed, mut budget, 5)?
             assert budget.bytes == before.bytes && budget.steps == before.steps - 1
             let id = st.statements.len()
             st.statements.push(Query { connection: 0, sql: sql.clone(), names: std.SecureMap.with_key(st.seed) })
@@ -179,15 +179,40 @@ test "SQLite stops before exceeding the evaluator's row budget and releases the 
             let after = database_budget(st)
             let exact = DatabaseBudget { bytes: before.bytes - after.bytes, steps: before.steps - after.steps, deadline: 0 }
             let small = DatabaseBudget { bytes: exact.bytes - 1, ..exact }
-            let memory = try run_query(mut db, sql, false, 0, [], false, st.seed, mut small, 5)
+            let memory = try run_query(mut db, sql, 0, [], false, st.seed, mut small, 5)
             assert memory is .Err(e) && e.category == "memory-limit"
             let short = DatabaseBudget { steps: exact.steps - 1, ..exact }
-            let steps = try run_query(mut db, sql, false, 0, [], false, st.seed, mut short, 5)
+            let steps = try run_query(mut db, sql, 0, [], false, st.seed, mut short, 5)
             assert steps is .Err(e) && e.category == "step-limit"
             let late = DatabaseBudget { deadline: std.perf.now_ns(), ..exact }
-            let time = try run_query(mut db, sql, false, 0, [], false, st.seed, mut late, 5)
+            let time = try run_query(mut db, sql, 0, [], false, st.seed, mut late, 5)
             assert time is .Err(e) && e.category == "time-limit"
-            let _ = run_query(mut db, sql, false, 0, [], false, st.seed, mut exact, 5)?
+            let _ = run_query(mut db, sql, 0, [], false, st.seed, mut exact, 5)?
+        }
+    }
+}
+
+test "reusing a writer starts with an unambiguous rowid and ignores earlier changes" {
+    provide { std.sys.Host, std.os.Libc, std.sys.FsSys, Directory } {
+        let db = bsqlite.Database.open_memory_rw_with_key(std.crypto.SipKey.random()?)?
+        defer db.close()
+        let _ = db.exec("CREATE TABLE t(id INTEGER PRIMARY KEY); INSERT INTO t VALUES (7)")?
+        assert reset_insert_id(mut db)
+        assert db.query("SELECT name FROM sqlite_schema")?.rows.len() == 1
+        let conn = Connection { name: "test" }
+        for (sql, count, id) in [
+            ("CREATE TABLE w(k INTEGER PRIMARY KEY) WITHOUT ROWID", 0i64, 0i64),
+            ("INSERT INTO w VALUES (7)", 1, 0),
+            ("INSERT INTO t VALUES (7) ON CONFLICT DO UPDATE SET id=8", 1, 0),
+            ("INSERT INTO t VALUES (7)", 1, 7),
+            ("INSERT OR FAIL INTO t VALUES (9),(7)", 1, 9),
+            ("DELETE FROM t WHERE 0", 0, 9),
+        ] {
+            let before = db.total_changes()
+            let result = try db.exec(sql)
+            assert result.is_err() == sql.starts_with("INSERT OR FAIL")
+            record_write(mut conn, db, before)
+            assert conn.changes == count && conn.last_id == id
         }
     }
 }

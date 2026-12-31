@@ -9,7 +9,6 @@ priv struct Query {
     names: std.SecureMap<str, u64>,
     count: u64 = 0,
     write: bool = false,
-    insert: bool = false,
     params: Value = .Missing,
     rows: Value = .Missing,
     cursor: u64 = 0,

@@ -2,7 +2,7 @@ namespace bhb
 
 priv fn dispatch_database(call: DatabaseCall, mut budget: DatabaseBudget) -> DatabaseReply needs { Database } fails { Error } {
     database_deadline(budget.deadline, 1)?
-    if call.op == SQL_OPEN || call.op == SQL_FRESH_OPEN {
+    if call.op == SQL_OPEN {
         return DatabaseReply { number: Database.open(call.text, budget, 1)?.to_i64() }
     }
     if call.op == SQL_LAST_ID {
@@ -35,9 +35,8 @@ priv fn handle_database(fd: std.os.Fd) needs { std.os.Libc, Database, Sessions }
             send_frame(fd, reply, deadline) ?? ()
             return
         }
-        let opening = call.op == SQL_OPEN || call.op == SQL_FRESH_OPEN
+        let opening = call.op == SQL_OPEN
         if !opening && call.conn >= connections { fail BadFrame {} }
-        if call.op == SQL_FRESH_OPEN { Sessions.fresh() }
         let result = try dispatch_database(call, mut budget)
         if opening && result is .Ok(_) { connections += 1 }
         let reply = encode_reply(call.op, budget, result)

@@ -108,7 +108,12 @@ priv fn engine_error(line: u64, e: bsqlite.Error) -> Error {
     sql_error(line, bsqlite.error_text(e), if e is .Constraint { .Constraint } else { .Usage })
 }
 
-priv struct Connection { name: str, writer: u64 = NONE, last_id: i64 = 0 }
+priv struct Connection { name: str, writer: u64 = NONE, changes: i64 = 0, last_id: i64 = 0 }
+
+priv fn record_write(mut conn: Connection, db: bsqlite.Database, before: i64) {
+    if db.total_changes() != before || db.changes() == 0 { conn.changes = db.changes() }
+    conn.last_id = db.last_insert_rowid()
+}
 
 priv struct CachedFile {
     name: str, location: Location, writer: bool,
@@ -117,7 +122,6 @@ priv struct CachedFile {
 
 priv service Sessions {
     fn start() fails { Error };
-    fn fresh();
     fn finish();
 }
 
@@ -152,10 +156,6 @@ priv layer LocalDatabase(root: str, seed: std.crypto.SipKey): Database, Sessions
         session.with { mut s => try recheck_files(mut s, root) }?
     }
 
-    fn fresh() {
-        session.with { mut s => s.persistent = false }
-    }
-
     fn finish() {
         session.with { mut s =>
             while !s.files.is_empty_linear() {
@@ -179,22 +179,19 @@ priv layer LocalDatabase(root: str, seed: std.crypto.SipKey): Database, Sessions
     fn check(conn: u64, sql: str, write: bool, count: u64, mut budget: DatabaseBudget, line: u64) fails { Error } {
         session.with { mut s => try {
             let slot = query_file(mut s, root, conn, write, mut budget, line)?
-            let _ = run_query(mut s.files[slot].db, sql, write, count, [], true, seed, mut budget, line)?
+            let _ = run_query(mut s.files[slot].db, sql, count, [], true, seed, mut budget, line)?
         } }?
     }
 
     fn execute(conn: u64, sql: str, write: bool, params: Vec<SqlParameter>, mut budget: DatabaseBudget, line: u64) -> SqlRows fails { Error } {
         session.with { mut s => try {
             let slot = query_file(mut s, root, conn, write, mut budget, line)?
-            let previous = s.files[slot].db.last_insert_rowid()
-            let result = try run_query(mut s.files[slot].db, sql, write, params.len(), params, false, seed, mut budget, line)
-            if write && s.persistent {
-                let id = s.files[slot].db.last_insert_rowid()
-                if id != previous || result is .Ok(rows) && rows.changes > 0 && inserts_rows(sql, seed) {
-                    s.connections[conn].last_id = id
-                }
-            }
-            match move result { .Ok(rows) => rows, .Err(e) => fail e }
+            let before = s.files[slot].db.total_changes()
+            let result = try run_query(mut s.files[slot].db, sql, params.len(), params, false, seed, mut budget, line)
+            if write { record_write(mut s.connections[conn], s.files[slot].db, before) }
+            let rows = match move result { .Ok(value) => move value, .Err(e) => fail e }
+            if rows.columns.is_empty() { rows.changes = s.connections[conn].changes }
+            move rows
         } }?
     }
 
@@ -209,10 +206,7 @@ priv layer LocalDatabase(root: str, seed: std.crypto.SipKey): Database, Sessions
     }
 
     fn last_insert_id(conn: u64, budget: DatabaseBudget, line: u64) -> i64 {
-        session.with { mut s =>
-            let writer = s.connections[conn].writer
-            if s.persistent { s.connections[conn].last_id } else if writer == NONE { 0i64 } else { s.files[writer].db.last_insert_rowid() }
-        }
+        session.with { mut s => s.connections[conn].last_id }
     }
 }
 
@@ -223,10 +217,37 @@ priv fn release_reader(mut s: DatabaseSession) needs { std.sys.Fs, std.os.Libc, 
     keep_file(mut s, move file)
 }
 
+priv fn check_schema(mut db: bsqlite.Database, seed: std.crypto.SipKey, line: u64) needs { std.sys.Fs } fails { Error } {
+    let definitions = db.query("SELECT sql FROM sqlite_schema WHERE sql LIKE '%changes%' OR sql LIKE '%last_insert_rowid%'") catch {
+        e => fail database_error(db, e, line),
+    }
+    for row in definitions.rows {
+        if row.vals[0] is .Text(bytes) {
+            let sql = std.text.from_utf8_slice(bytes) ?? fail sql_error(line, "SQL must be UTF-8")
+            let q = Query { connection: 0, sql, names: std.SecureMap.with_key(seed) }
+            scan_sql(mut q, line)?
+        }
+    }
+}
+
 priv fn open_file(mut s: DatabaseSession, root: str, conn: u64, write: bool, line: u64)
     -> u64 needs { std.sys.Fs, std.sys.Clock, std.os.Libc, Directory } fails { Error } {
     let slot = s.files.len_linear()
-    if s.persistent && take_cached(mut s, conn, write, line)? { return slot }
+    if !s.persistent || !take_cached(mut s, conn, write, line)? {
+        open_new_file(mut s, root, conn, write, line)?
+    }
+    check_schema(mut s.files[slot].db, s.seed, line) catch {
+        e => {
+            let file = s.files.pop_linear() ?? fail e
+            close_file(move file)
+            fail e
+        },
+    }
+    slot
+}
+
+priv fn open_new_file(mut s: DatabaseSession, root: str, conn: u64, write: bool, line: u64)
+    needs { std.sys.Fs, std.sys.Clock, std.os.Libc, Directory } fails { Error } {
     let dir = open_parent(database_folders(root), s.connections[conn].name, .Database, line)?
     let db = open_database(dir, root, s.connections[conn].name, s.seed, write, line) catch {
         e => { std.os.DirFd.close_quiet(move dir); fail e }
@@ -236,7 +257,6 @@ priv fn open_file(mut s: DatabaseSession, root: str, conn: u64, write: bool, lin
         cached = .Some(CachedFile { name: s.connections[conn].name.clone(), location, writer: write })
     }
     s.files.push_linear(DatabaseFile { dir, db, cached })
-    slot
 }
 
 priv fn ensure_writer(mut s: DatabaseSession, root: str, conn: u64, mut budget: DatabaseBudget, line: u64)

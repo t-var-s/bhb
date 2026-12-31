@@ -9,7 +9,6 @@ priv const SQL_BEGIN: u64 = 4
 priv const SQL_COMMIT: u64 = 5
 priv const SQL_ROLLBACK: u64 = 6
 priv const SQL_LAST_ID: u64 = 7
-priv const SQL_FRESH_OPEN: u64 = 8
 
 priv struct DatabaseCall {
     op: u64, conn: u64 = 0, text: str = "", write: bool = false,
@@ -41,7 +40,7 @@ priv fn read_database_header(raw: [u8], mut at: u64, mut budget: DatabaseBudget)
     budget.steps = read_word(raw, mut at)?
     budget.deadline = read_long(raw, mut at)?
     budget.writer_bytes = read_word(raw, mut at)?
-    if op > SQL_FRESH_OPEN || budget.bytes > MEMORY_LIMIT || budget.steps > STEP_LIMIT || budget.writer_bytes > MEMORY_LIMIT {
+    if op > SQL_LAST_ID || budget.bytes > MEMORY_LIMIT || budget.steps > STEP_LIMIT || budget.writer_bytes > MEMORY_LIMIT {
         fail BadFrame {}
     }
     op
@@ -49,7 +48,7 @@ priv fn read_database_header(raw: [u8], mut at: u64, mut budget: DatabaseBudget)
 
 priv fn encode_call(op: u64, conn: u64, text: str, write: bool, count: u64, params: Vec<SqlParameter>, budget: DatabaseBudget) -> std.bytes.Bytes {
     let out = database_header(op, budget)
-    if op == SQL_OPEN || op == SQL_FRESH_OPEN { part(mut out, text) }
+    if op == SQL_OPEN { part(mut out, text) }
     else if op != SQL_END { word(mut out, conn) }
     if op == SQL_CHECK || op == SQL_EXECUTE {
         part(mut out, text)
@@ -69,7 +68,7 @@ priv fn decode_call(raw: [u8], mut budget: DatabaseBudget) -> DatabaseCall fails
     let at = 0u64
     let op = read_database_header(raw, mut at, mut budget)?
     let call = DatabaseCall { op }
-    if op == SQL_OPEN || op == SQL_FRESH_OPEN { call.text = read_text_part(raw, mut at, 4096)? }
+    if op == SQL_OPEN { call.text = read_text_part(raw, mut at, 4096)? }
     else if op != SQL_END { call.conn = read_word(raw, mut at)? }
     if op == SQL_CHECK || op == SQL_EXECUTE {
         call.text = read_text_part(raw, mut at, MEMORY_LIMIT)?
@@ -101,7 +100,7 @@ priv fn encode_reply(op: u64, budget: DatabaseBudget, result: Result<DatabaseRep
     }
     word(mut out, 0)
     if result is .Ok(reply) {
-        if op == SQL_OPEN || op == SQL_FRESH_OPEN || op == SQL_LAST_ID { out.push_u64_be(reply.number.to_u64()) }
+        if op == SQL_OPEN || op == SQL_LAST_ID { out.push_u64_be(reply.number.to_u64()) }
         if op == SQL_EXECUTE {
             out.push_u64_be(reply.rows.changes.to_u64())
             word(mut out, reply.rows.columns.len())
@@ -137,7 +136,7 @@ priv fn decode_reply(raw: [u8], op: u64, mut budget: DatabaseBudget, line: u64) 
         return .Err(Error { line, category, message, database })
     }
     let reply = DatabaseReply {}
-    if op == SQL_OPEN || op == SQL_FRESH_OPEN || op == SQL_LAST_ID { reply.number = read_long(raw, mut at)?.to_i64() }
+    if op == SQL_OPEN || op == SQL_LAST_ID { reply.number = read_long(raw, mut at)?.to_i64() }
     if op == SQL_EXECUTE {
         reply.rows.changes = read_long(raw, mut at)?.to_i64()
         let n = read_word(raw, mut at)?

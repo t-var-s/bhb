@@ -1,6 +1,6 @@
 namespace bhb
 
-priv fn run_query(mut db: bsqlite.Database, sql: str, write: bool, count: u64, params: Vec<SqlParameter>,
+priv fn run_query(mut db: bsqlite.Database, sql: str, count: u64, params: Vec<SqlParameter>,
     preparing: bool, seed: std.crypto.SipKey, mut budget: DatabaseBudget, line: u64)
     -> SqlRows needs { std.sys.Fs, std.sys.Clock } fails { Error } {
     reserve_steps(mut budget, 1 + sql.len() / 128 + params.len(), line)?
@@ -28,7 +28,6 @@ priv fn run_query(mut db: bsqlite.Database, sql: str, write: bool, count: u64, p
     let rows = result?
     database_deadline(budget.deadline, line)?
     budget = before_rows
-    if write && !preparing { rows.changes = db.changes() }
     rows
 }
 

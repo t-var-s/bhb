@@ -2287,6 +2287,113 @@ tests:
     expect:
       output: "2"
 
+  - id: sqlite.statement_counters
+    status: decided
+    oracle: php
+    source: |-
+      <?php $db = new PDO('sqlite:app.db');
+      $st = $db->prepare('CREATE TABLE t (id INTEGER PRIMARY KEY, v INTEGER)');
+      echo $st->rowCount(), ':', $db->lastInsertId();
+      $st->execute(); echo '|', $st->rowCount(), ':', $db->lastInsertId();
+      $insert = $db->prepare('INSERT INTO t VALUES (4,1),(8,2)'); $insert->execute();
+      echo '|', $insert->rowCount(), ':', $db->lastInsertId();
+      foreach (['CREATE TABLE u (v)', 'SELECT v FROM t', 'SELECT v FROM t WHERE 0',
+                'UPDATE t SET v=3', 'UPDATE t SET v=4 WHERE 0', 'DELETE FROM t WHERE id=4',
+                'DELETE FROM t WHERE id=4', 'INSERT INTO t SELECT * FROM t WHERE 0'] as $sql) {
+          $st = $db->prepare($sql); $st->execute(); echo '|', $st->rowCount(), ':', $db->lastInsertId();
+      }
+      echo '|', $insert->rowCount();
+      $other = new PDO('sqlite:app.db'); $st = $other->prepare('CREATE TABLE z (v)'); $st->execute();
+      echo '|', $st->rowCount(), ':', $other->lastInsertId();
+    expect:
+      output: '0:0|0:0|2:8|2:8|0:8|2:8|2:8|0:8|1:8|0:8|0:8|2|0:0'
+
+  - id: sqlite.upsert_counters
+    status: decided
+    oracle: php
+    source: |-
+      <?php $db = new PDO('sqlite:app.db');
+      $db->prepare('CREATE TABLE t (id INTEGER PRIMARY KEY, v INTEGER UNIQUE)')->execute();
+      $db->prepare('CREATE TABLE log (id INTEGER PRIMARY KEY)')->execute();
+      $db->prepare('CREATE TRIGGER audit AFTER INSERT ON t BEGIN INSERT INTO log VALUES (new.id + 100); END')->execute();
+      foreach (['INSERT INTO t VALUES (7,1),(9,2)',
+                'INSERT INTO t VALUES (8,1) ON CONFLICT(v) DO NOTHING',
+                'INSERT INTO t VALUES (8,1) ON CONFLICT(v) DO UPDATE SET v=3',
+                'INSERT INTO t VALUES (10,4) ON CONFLICT(v) DO UPDATE SET v=5',
+                'INSERT OR REPLACE INTO t VALUES (11,3)'] as $sql) {
+          $st = $db->prepare($sql); $st->execute(); echo $st->rowCount(), ':', $db->lastInsertId(), '|';
+      }
+      $st = $db->prepare('SELECT count(*) AS n FROM log'); $st->execute(); echo $st->fetch(PDO::FETCH_ASSOC)['n'];
+    expect:
+      output: '2:9|0:9|1:9|1:10|1:11|4'
+
+  - id: sqlite.failed_and_rolled_back_counters
+    status: decided
+    oracle: php
+    source: |-
+      <?php $db = new PDO('sqlite:app.db');
+      $db->prepare('CREATE TABLE t (id INTEGER PRIMARY KEY)')->execute();
+      $st = $db->prepare('INSERT INTO t VALUES (4)'); $st->execute();
+      try { $st->execute(); } catch (PDOException $e) { echo $st->rowCount(), ':', $db->lastInsertId(); }
+      $st = $db->prepare('INSERT INTO t VALUES (6),(4)');
+      try { $st->execute(); } catch (PDOException $e) { echo '|', $st->rowCount(), ':', $db->lastInsertId(); }
+      $st = $db->prepare('CREATE TABLE u (v)'); $st->execute(); echo '|', $st->rowCount(), ':', $db->lastInsertId();
+      $db->beginTransaction(); $st = $db->prepare('INSERT INTO t VALUES (7),(8)'); $st->execute(); $db->rollBack();
+      echo '|', $st->rowCount(), ':', $db->lastInsertId();
+      $st = $db->prepare('CREATE TABLE w (v)'); $st->execute(); echo '|', $st->rowCount(), ':', $db->lastInsertId();
+    expect:
+      output: '1:4|0:6|0:6|2:8|2:8'
+
+  - id: sqlite.changes_refused
+    status: decided
+    source: |-
+      <?php $db = new PDO('sqlite:app.db'); $db->prepare('SELECT ch' . 'ANGes /* gap */ ()');
+    expect:
+      error: unsupported-feature
+
+  - id: sqlite.total_changes_refused
+    status: decided
+    source: |-
+      <?php $db = new PDO('sqlite:app.db'); $db->prepare('SELECT 1 WHERE TOTAL_CHANGES -- gap
+      () > 0');
+    expect:
+      error: unsupported-feature
+
+  - id: sqlite.last_insert_rowid_refused
+    status: decided
+    source: |-
+      <?php $db = new PDO('sqlite:app.db'); $db->prepare('SELECT last_insert_rowid()');
+    expect:
+      error: unsupported-feature
+
+  - id: sqlite.quoted_counter_call_refused
+    status: decided
+    source: |-
+      <?php $db = new PDO('sqlite:app.db'); $db->prepare('SELECT "total_changes"()');
+    expect:
+      error: unsupported-feature
+
+  - id: sqlite.counter_names_as_data
+    status: decided
+    oracle: php
+    source: |-
+      <?php $db = new PDO('sqlite:app.db');
+      $db->prepare('CREATE TABLE changes (changes INTEGER, total_changes INTEGER, last_insert_rowid INTEGER)')->execute();
+      $db->prepare('CREATE INDEX by_value ON changes (changes)')->execute();
+      $db->prepare('INSERT INTO changes (changes, total_changes, last_insert_rowid) VALUES (1,2,3)')->execute();
+      $st = $db->prepare("SELECT changes, [total_changes], last_insert_rowid, 'changes() total_changes() last_insert_rowid()' AS txt FROM changes /* changes() */");
+      $st->execute(); echo json_encode($st->fetch(PDO::FETCH_ASSOC));
+    expect:
+      output: '{"changes":1,"total_changes":2,"last_insert_rowid":3,"txt":"changes() total_changes() last_insert_rowid()"}'
+
+  - id: sqlite.temporary_tables_refused
+    status: decided
+    source: |-
+      <?php $db = new PDO('sqlite:app.db');
+      try { $db->prepare('CREATE TEMP TABLE t (id)')->execute(); } catch (PDOException $e) { echo $e->getMessage(); }
+    expect:
+      output: 'unsupported SQLite feature'
+
   - id: sqlite.query_joined_from_source_texts
     status: decided
     oracle: php

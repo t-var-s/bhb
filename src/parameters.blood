@@ -1,5 +1,44 @@
 namespace bhb
 
+priv fn sql_token_start(sql: str, from: u64) -> u64 {
+    let i = from
+    while i < sql.len() {
+        let c = sql.byte(i)
+        i += 1
+        if numeric_space(c) { continue }
+        if c == '-' && i < sql.len() && sql.byte(i) == '-' {
+            while i < sql.len() && sql.byte(i) != '\n' { i += 1 }
+            continue
+        } else if c == '/' && i < sql.len() && sql.byte(i) == '*' {
+            i += 1
+            while i + 1 < sql.len() && !(sql.byte(i) == '*' && sql.byte(i + 1) == '/') { i += 1 }
+            i += 2
+            continue
+        }
+        return i - 1
+    }
+    sql.len()
+}
+
+priv fn sql_table_prefix(word: str) -> bool {
+    std.text.eq_ignore_ascii_case(word, "table") || std.text.eq_ignore_ascii_case(word, "into") ||
+        std.text.eq_ignore_ascii_case(word, "references") || std.text.eq_ignore_ascii_case(word, "view") ||
+        std.text.eq_ignore_ascii_case(word, "exists") || std.text.eq_ignore_ascii_case(word, "on") ||
+        std.text.eq_ignore_ascii_case(word, "with") || std.text.eq_ignore_ascii_case(word, "recursive")
+}
+
+priv fn check_counter_call(sql: str, name: str, after: u64, table_name: bool, line: u64) fails { Error } {
+    if !std.text.eq_ignore_ascii_case(name, "changes") && !std.text.eq_ignore_ascii_case(name, "total_changes") &&
+        !std.text.eq_ignore_ascii_case(name, "last_insert_rowid") { return }
+    let open = sql_token_start(sql, after)
+    if open == sql.len() || sql.byte(open) != '(' { return }
+    if table_name {
+        let next = sql_token_start(sql, open + 1)
+        if next < sql.len() && sql.byte(next) != ')' { return }
+    }
+    fail unsupported(line, "SQLite connection counters, use PDO lastInsertId and statement rowCount instead", false)
+}
+
 priv fn scan_sql(mut q: Query, line: u64) fails { Error } {
     let sql = q.sql
     if sql.contains("\x00") { fail sql_error(line, "NUL in SQL") }
@@ -7,21 +46,24 @@ priv fn scan_sql(mut q: Query, line: u64) fails { Error } {
     let first = true
     let depth = 0u64
     let cte = false
-    while i < sql.len() {
+    let table_name = false
+    loop {
+        i = sql_token_start(sql, i)
+        if i == sql.len() { break }
         let c = sql.byte(i)
         i += 1
-        if c == '-' && i < sql.len() && sql.byte(i) == '-' {
-            while i < sql.len() && sql.byte(i) != '\n' { i += 1 }
-        } else if c == '/' && i < sql.len() && sql.byte(i) == '*' {
-            i += 1
-            while i + 1 < sql.len() && !(sql.byte(i) == '*' && sql.byte(i + 1) == '/') { i += 1 }
-            i += 2
-        } else if c == '\'' || c == '"' || c == '`' || c == '[' {
+        let may_name_table = table_name
+        table_name = c == '.' || cte && depth == 0 && c == ','
+        if c == '\'' || c == '"' || c == '`' || c == '[' {
+            let start = i
             let end = if c == '[' { ']' } else { c }
             while i < sql.len() {
                 i += 1
                 if sql.byte(i - 1) == end {
-                    if i == sql.len() || sql.byte(i) != end || end == ']' { break }
+                    if i == sql.len() || sql.byte(i) != end || end == ']' {
+                        if c != '\'' { check_counter_call(sql, sql[start..i - 1], i, may_name_table, line)? }
+                        break
+                    }
                     i += 1
                 }
             }
@@ -44,6 +86,9 @@ priv fn scan_sql(mut q: Query, line: u64) fails { Error } {
         } else if name_start(c) {
             let start = i - 1
             while i < sql.len() && (name_start(sql.byte(i)) || digit(sql.byte(i))) { i += 1 }
+            let token = sql[start..i]
+            check_counter_call(sql, token, i, may_name_table, line)?
+            table_name = sql_table_prefix(token)
             if first || cte && depth == 0 {
                 let word = std.text.ascii_lower_str(sql[start..i].clone())
                 if first && word == "with" { cte = true; first = false; continue }
@@ -52,7 +97,6 @@ priv fn scan_sql(mut q: Query, line: u64) fails { Error } {
                 if word == "pragma" || word == "attach" || word == "detach" {
                     fail unsupported(line, "connection settings or attached databases", false)
                 }
-                q.insert = word == "insert" || word == "replace"
                 q.write = word != "select" && word != "values"
                 first = false
             }

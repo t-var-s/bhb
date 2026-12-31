@@ -75,12 +75,12 @@ priv fn end_remote(move fd: std.os.Fd, ended: std.sync.Atomic<u64>, deadline: u6
     }
 }
 
-priv layer RemoteDatabase(move fd: std.os.Fd, ended: std.sync.Atomic<u64>, deadline: u64, open_op: u64): Database needs { std.os.Libc } {
+priv layer RemoteDatabase(move fd: std.os.Fd, ended: std.sync.Atomic<u64>, deadline: u64): Database needs { std.os.Libc } {
     defer end_remote(move fd, ended, deadline)
 
     fn open(name: str, budget: DatabaseBudget, line: u64) -> u64 fails { Error } {
         let left = budget
-        remote_call(fd, open_op, 0, name, false, 0, [], mut left, line)?.number.to_u64()
+        remote_call(fd, SQL_OPEN, 0, name, false, 0, [], mut left, line)?.number.to_u64()
     }
 
     fn check(conn: u64, sql: str, write: bool, count: u64, mut budget: DatabaseBudget, line: u64) fails { Error } {
@@ -113,8 +113,7 @@ priv fn remote_page(source: [u8], tree: Program, req: WebInput, socket: str)
 
 priv fn evaluate_remote(source: [u8], tree: Program, req: WebInput, move fd: std.os.Fd, ended: std.sync.Atomic<u64>, deadline: u64)
     -> State needs { std.sys.Clock, std.os.Libc } fails { Error } {
-    let op = if needs_fresh_connection(tree) { SQL_FRESH_OPEN } else { SQL_OPEN }
-    let result = provide { RemoteDatabase(move fd, ended, deadline, op) } {
+    let result = provide { RemoteDatabase(move fd, ended, deadline) } {
         try evaluate(source, tree, COLLECTION_INTERVAL, req)
     }
     if ended.load(.Acquire) == 0 {
@@ -122,43 +121,4 @@ priv fn evaluate_remote(source: [u8], tree: Program, req: WebInput, move fd: std
         fail unavailable(1)
     }
     result?
-}
-
-priv fn needs_fresh_connection(tree: Program) -> bool {
-    for node in tree.nodes {
-        if node.op is .Pdo { method: .RowCount, .. } { return true }
-    }
-    let parts: Vec<str> = []
-    for literal in tree.literals {
-        let text = std.text.ascii_lower_str(std.text.from_utf8_lossy(literal))
-        if text.is_empty() { continue }
-        parts.push(move text)
-    }
-    possible_sql_word(parts, "last_insert_rowid") || possible_sql_word(parts, "changes") || possible_sql_word(parts, "conflict")
-}
-
-priv fn possible_sql_word(parts: Vec<str>, word: str) -> bool {
-    let n = word.len()
-    let prefix = Vec.filled(n + 1, false)
-    let following = false
-    for part in parts {
-        if (try std.text.find(part, word)) is .Ok(at) {
-            if at + n < part.len() { return true }
-            prefix[n] = true
-        }
-        let next = part.trim()
-        if next.starts_with("(") || next.starts_with("/*") || next.starts_with("--") || next.starts_with("\"") ||
-            next.starts_with("]") || next.starts_with("`") { following = true }
-        for i in 1..n {
-            if part.ends_with(word[..i]) { prefix[i] = true }
-        }
-    }
-    for i in 1..n {
-        if !prefix[i] { continue }
-        for part in parts {
-            if part.starts_with(word[i..]) && part.len() > n - i { return true }
-            if word[i..].starts_with(part) { prefix[i + part.len()] = true }
-        }
-    }
-    prefix[n] && (word == "conflict" || following)
 }

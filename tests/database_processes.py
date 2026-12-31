@@ -59,10 +59,28 @@ def exercise(app):
         "hold": """$db->beginTransaction();$db->prepare('INSERT INTO t VALUES(20)')->execute();
                     file_put_contents('held','yes');while(!file_exists('release')){} $db->commit();""",
         "rollback": "$db->beginTransaction();$db->prepare('INSERT INTO t VALUES(9)')->execute();exit;",
-        "ids": "$db->beginTransaction();echo $db->lastInsertId();$db->rollBack();",
         "counters": """$db->beginTransaction();
-                        $q=$db->prepare('SELECT last_insert_rowid() as id, changes() as n, total_changes() as a');
-                        $q->execute();echo json_encode($q->fetch(PDO::FETCH_ASSOC));""",
+                       $q=$db->prepare('CREATE TABLE copy(id INTEGER PRIMARY KEY)');
+                       echo $q->rowCount(),':',$db->lastInsertId();
+                       $q->execute();echo '|',$q->rowCount(),':',$db->lastInsertId();
+                       foreach (['INSERT INTO t(rowid,v) VALUES(2,3) ON CONFLICT DO UPDATE SET v=3',
+                                 'INSERT INTO t(rowid,v) VALUES(2,4) ON CONFLICT DO NOTHING',
+                                 'INSERT INTO copy VALUES(1),(2)', 'CREATE TABLE after_insert(v)',
+                                 'DELETE FROM copy WHERE id=9'] as $sql) {
+                           $q=$db->prepare($sql);$q->execute();echo '|',$q->rowCount(),':',$db->lastInsertId();
+                       }
+                       $db->rollBack();echo '|',$db->lastInsertId();""",
+        "reuse": """$q=$db->prepare('UPDATE t SET v=0 WHERE 0');$q->execute();
+                    echo $q->rowCount(),':',$db->lastInsertId();
+                    $other=new PDO('sqlite:app.db');
+                    try { $other->prepare('UPDATE t SET v=0 WHERE 0'); }
+                    catch (PDOException $e) { echo '|open refused'; }""",
+        "savepoint": """$db->prepare('SAVEPOINT outer_save')->execute();
+                        $db->prepare('INSERT INTO t VALUES (90)')->execute();
+                        $db->prepare('SAVEPOINT inner_save')->execute();""",
+        "schema": """$q=$db->prepare('SELECT x FROM external_table');$q->execute();
+                     echo $q->fetch(PDO::FETCH_ASSOC)['x'];""",
+        "view": """$db->prepare('SELECT * FROM external_view')->execute();""",
         "two": """$db->beginTransaction();$db->prepare('INSERT INTO t VALUES (9)')->execute();
                   $other=new PDO('sqlite:app.db');$q=$other->prepare('SELECT sum(v) as n FROM t');$q->execute();
                   echo $q->fetch(PDO::FETCH_ASSOC)['n'],'|',$other->lastInsertId();""",
@@ -91,8 +109,31 @@ def exercise(app):
         assert stat.S_IMODE(folder.stat().st_mode) == 0o700
         assert all(stat.S_IMODE((folder / str(i)).stat().st_mode) == 0o600 for i in initial)
         fetch("write", b"ok")
-        fetch("ids", b"0")
-        fetch("counters", b'{"id":0,"n":0,"a":0}')
+        fresh = subprocess.check_output([args.bhb, "run", app / "counters.bhb"], timeout=5)
+        assert fresh == b"0:0|0:0|1:0|0:0|2:2|2:2|0:2|2", fresh
+        mode = stat.S_IMODE(file.stat().st_mode)
+        file.chmod(0o400)
+        try:
+            fetch("counters", fresh)
+            for _ in range(2):
+                fetch("reuse", b"0:0|open refused")
+        finally:
+            file.chmod(mode)
+        assert slots(proc)[0][0] == pid
+        print("pass fresh PDO counters and reuse of the open writer", flush=True)
+
+        fetch("savepoint", b"")
+        fetch("read", b"6")
+        with contextlib.closing(sqlite3.connect(file)) as db:
+            db.execute("CREATE TABLE external_table AS SELECT 42 AS x")
+        fetch("schema", b"42")
+        with contextlib.closing(sqlite3.connect(file)) as db:
+            db.execute("CREATE VIEW external_view AS SELECT total_changes()")
+        assert b"unsupported-feature" in fetch("view", None, 500)
+        with contextlib.closing(sqlite3.connect(file)) as db:
+            db.execute("DROP VIEW external_view")
+        print("pass savepoint cleanup and schema refresh", flush=True)
+
         fetch("two", b"6|0")
         assert b"undefined-variable" in fetch("error", None, 500)
         fetch("rollback", b"")

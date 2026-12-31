@@ -19,7 +19,10 @@ test "database calls preserve budgets, placeholders and binary lengths" {
         bad.put_u32_be(offset, std.u32.MAX)
         assert (try decode_call(bad, mut b)) is .Err(_)
     }
-    for op in [SQL_END, SQL_OPEN, SQL_FRESH_OPEN, SQL_CHECK, SQL_BEGIN, SQL_COMMIT, SQL_ROLLBACK, SQL_LAST_ID] {
+    let unknown = database_header(8, budget)
+    part(mut unknown, "test")
+    assert (try decode_call(unknown, mut b)) is .Err(_)
+    for op in [SQL_END, SQL_OPEN, SQL_CHECK, SQL_BEGIN, SQL_COMMIT, SQL_ROLLBACK, SQL_LAST_ID] {
         let raw = encode_call(op, 0, "test", true, 0, [], budget)
         assert decode_call(raw, mut b)?.op == op
     }
@@ -66,10 +69,4 @@ test "the worker frame bounds the optional private socket path" {
     frame.truncate(frame.len() - 1)
     frame.put_u32_be(21, std.u32.MAX)
     assert (try decode_request(frame)) is .Err(_)
-}
-
-test "joined SQL can refer to connection counters" {
-    assert possible_sql_word(["select ch", "ang", "es()"], "changes")
-    assert possible_sql_word(["select last_insert_rowid", " ()"], "last_insert_rowid")
-    assert !possible_sql_word(["select count(*)", "update t set v=1"], "changes")
 }

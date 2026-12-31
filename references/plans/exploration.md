@@ -16,7 +16,7 @@ The owner made database processes the default for bhb serve and removed the old 
 
 ### Next: database processes
 
-- The draft Blood issue in issues/bsqlite-refresh-admission.md awaits the owner's review. It covers repeated writer admission and the time writers spend asleep waiting for the lock.
+- Follow-up, not blocking: the owner reviews the draft Blood issue in issues/bsqlite-refresh-admission.md. It covers repeated writer admission and the time writers spend asleep waiting for the lock.
 - If Blood leaves the backoff unchanged, the fallback is for the server to hand out write turns.
 
 ### Safety gap

@@ -2,7 +2,7 @@
 
 # BHB
 
-BHB is a small PHP-inspired scripting language written in [Blood](https://github.com/anomalyco/blood). We're exploring how you or a coding agent could give a running Blood application new behavior by editing a file. The application would supply the inputs, control access to its services and use the result. The feature would keep working without the agent or a rebuild.
+BHB is a small PHP-inspired scripting language written in [Blood](https://github.com/anomalyco/blood). It makes the behavior of a Blood application editable while it runs. You or a coding agent can write a function in a BHB file, and the application supplies its inputs, controls access to its services and decides what to do with the result. No rebuild or restart required.
 
 **One file can answer a request.** Today you can [build BHB](#build), test a rule from the command line or try it in a browser with the local development server. Edit the file and reload the page to see the change. [Bloodbook](#try-bloodbook) shows how the same application can serve HTML and JSON backed by SQLite.
 

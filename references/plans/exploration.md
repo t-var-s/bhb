@@ -45,7 +45,7 @@ The write problem is a web-server problem. bhb run opens a database once per scr
 - Reused workers, as in php-fpm, keep each worker's connections and compiled files across requests. They also remove the 1.4 ms start, so reads gain too: the list page might fall from 3.3 to about 1.2 ms, against 0.6 to 0.9 ms for php -S. They give up isolation between requests: a request that exploits a hole in Blood's memory-safety checks could reach later requests' input and responses.
 - Database processes keep one process per request for the interpreter and move the connections into a few long-lived processes that only run SQL. This is how PHP has long worked with MySQL or PostgreSQL, and close to privilege separation in OpenSSH or Chromium: short-lived processes ask a small long-lived one for a narrow set of operations.
 
-Recommended: database processes. They keep the specification's one process per request, where request input is parsed, and remove the open, the close and most of the commit cost. Each database is opened with full writer admission once per database process, so nothing needs trusting. Estimated from separate experiments, a Bloodbook insert could fall from 17.9 to about 3.5 ms. Reads gain little, about 0.4 ms of opening and closing a reader, because the process start and the compile remain.
+Recommended: database processes. They keep the specification's one process per request, where request input is parsed, and remove the open, the close and most of the commit cost. Each new writer gets full admission. As iteration 3 found, bsqlite can repeat that check on a kept writer after another process commits. Estimated from separate experiments, a Bloodbook insert could fall from 17.9 to about 3.5 ms. Reads gain little, about 0.4 ms of opening and closing a reader, because the process start and the compile remain.
 
 Shape:
 
@@ -63,7 +63,7 @@ Iterations:
 
 1. Move database access behind a service with a local handler. No behaviour changes, and every suite passes.
 2. Completed --database-processes and its remote handler with both suites and the recovery checks passing. Compare BHB-DP in bench/crud.py before and after the first write, and weigh retained memory and the limits of live WAL replacement in the decision.
-3. Measure Bloodbook over HTTP on the Mac in both modes against php -S, and record the figures in benchmarks.md.
+3. Completed the Mac comparison in benchmarks.md under With database processes. The owner should weigh the sequential gain (51 to 359 inserts/s) against the smaller gain at eight clients (189 to 219), higher insert p95 (133 to 192 ms) and more idle memory after writes (5 to 72 MiB) before making this the default. Keep the immediate insert id reset because waiting left the lock delays from repeated writer admission in place, and removing it would risk a wrong lastInsertId when a deleted id is reused unless the writer closes after each insert.
 4. The owner decides. If the option wins it becomes the default and the old mode goes. Reused workers stay possible later if reads matter, and the two do not conflict.
 
 Development stays on the Mac for now.

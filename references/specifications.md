@@ -4,7 +4,7 @@ BHB is a small PHP-inspired scripting language written in [Blood](https://github
 
 A BHB file should be as simple to use as a function. The application supplies inputs, controls access to its services and decides what to do with the result. The script should be easy to inspect, test, replace and run again without the agent.
 
-Today BHB runs scripts from the command line and serves HTML and JSON through a local development server. There is no embedding API yet. We are [exploring which capabilities to keep](#exploration-and-scope) while Blood stabilizes.
+We are [exploring which capabilities to keep](#exploration-and-scope) while Blood stabilizes.
 
 ## Identity
 

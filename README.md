@@ -50,7 +50,7 @@ let outcome = bhb.invoke(script, "periods", [.Int(14), .Int(21)])?
 
 outcome.value holds the same array as a bhb.Data value, and outcome.output holds anything the script printed. Each call starts with fresh variables. bhb.refresh reloads the script after an edit and keeps the previous version if the new one fails to parse. [examples/timeline](examples/timeline/src/main.blood) is a complete program, and the [embedding skill](skills/bhb-embed/SKILL.md) covers setup, values, access and failures.
 
-[examples/search](examples/search/README.md) goes further. A Blood web application owns Bloodbook's SQLite database and asks a BHB function which contacts a request wants. It checks the answer, runs its own queries and picks up edits to the function while it keeps running.
+[examples/bloodbook](examples/bloodbook/README.md) goes further. A Blood web application owns Bloodbook's SQLite database and asks BHB functions which contacts a request wants and how a contact should change. It checks every answer, runs its own queries, applies proposed edits only at the revision they were made for, and picks up edits to the functions while it keeps running.
 
 To try a function without writing Blood, build the [example host](examples/host/README.md).
 

@@ -1,0 +1,33 @@
+<?php
+// Proposes a change to one contact. The host shows the proposal, checks it and applies it.
+function field_error($key, $label, $value) {
+    if (str_length($value) > 160) { return "$label must be at most 160 bytes."; }
+    if ($key === 'name' && $value === '') { return 'Enter a name.'; }
+    if ($key === 'email') {
+        $parts = str_split_by($value, '@');
+        if (array_count($parts) !== 2 || $parts[0] === '' || !str_contains($parts[1], '.') ||
+            str_starts_with($parts[1], '.') || str_ends_with($parts[1], '.') || str_contains($value, ' ')) {
+            return 'Enter an email like ana@example.org.';
+        }
+    }
+    return '';
+}
+
+function propose_edit($contact, $fields) {
+    $labels = ['name' => 'Name', 'company' => 'Company', 'email' => 'Email', 'phone' => 'Phone'];
+    $changes = [];
+    $errors = [];
+    foreach ($labels as $key => $label) {
+        $value = str_trim($fields[$key] ?? '');
+        $error = field_error($key, $label, $value);
+        if ($error !== '') {
+            $errors[$key] = $error;
+        } elseif ($value !== $contact[$key]) {
+            $changes[$key] = $value;
+        }
+    }
+    if ($errors) {
+        return ['errors' => $errors];
+    }
+    return ['id' => $contact['id'], 'revision' => $contact['revision'], 'changes' => $changes, 'notes' => []];
+}

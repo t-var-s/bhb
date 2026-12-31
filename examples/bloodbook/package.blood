@@ -1,6 +1,6 @@
 Package {
-    name: "bloodbook_search"
-    entry: "bloodbook_search.main"
+    name: "bloodbook_host"
+    entry: "bloodbook_host.main"
     src: "src"
     caps: [.Scheduler, .Env, .Clock, .Stdio, .Net, .Fs, .Random, .Process]
     ffi: Ffi {}

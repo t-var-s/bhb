@@ -7,7 +7,7 @@ priv fn unexpected(message: str) -> bhb.Diagnostic {
     bhb.Diagnostic { file: "timeline.bhb", line: 0, category: "unexpected-result", message: message.clone() }
 }
 
-// The script can be edited at any time, so check the shape of everything it returns before using it.
+// skills/bhb-embed/SKILL.md, Grant access and handle failures
 priv fn previous_period(script: bhb.Script, from: i64, to: i64, width: i64) -> Range needs { std.sys.Clock, std.os.Libc } fails { bhb.Diagnostic } {
     let outcome = bhb.invoke(script, "timeline", [.Int(from), .Int(to), .Int(width)])?
     let .Some(.List(bounds)) = bhb.value_at(outcome.value, "previous") else { fail unexpected("previous is not a list") }

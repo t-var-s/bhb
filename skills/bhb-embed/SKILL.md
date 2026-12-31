@@ -53,7 +53,7 @@ priv fn unexpected(message: str) -> bhb.Diagnostic {
     bhb.Diagnostic { file: "timeline.bhb", line: 0, category: "unexpected-result", message: message.clone() }
 }
 
-// The script can be edited at any time, so check the shape of everything it returns before using it.
+// skills/bhb-embed/SKILL.md, Grant access and handle failures
 priv fn previous_period(script: bhb.Script, from: i64, to: i64, width: i64) -> Range needs { std.sys.Clock, std.os.Libc } fails { bhb.Diagnostic } {
     let outcome = bhb.invoke(script, "timeline", [.Int(from), .Int(to), .Int(width)])?
     let .Some(.List(bounds)) = bhb.value_at(outcome.value, "previous") else { fail unexpected("previous is not a list") }
@@ -87,13 +87,13 @@ From the checkout root, bin/blood build --release timeline_host.main -o build/ti
 
 ## Keep data in the host
 
-The preferred pattern is a host that owns its data and services and asks the script for a decision. [examples/search](../../examples/search/README.md) serves Bloodbook's contact list from Blood. It passes the query fields to search_plan as a map, checks the returned term, sort key and page, and runs its own prepared SQLite queries. The rule needs no grants, and an edit takes effect on the next request. Start there before granting a script files or a database.
+The preferred pattern is a host that owns its data and services and asks the script for a decision. [examples/bloodbook](../../examples/bloodbook/README.md) serves Bloodbook's contact list from Blood. It passes the query fields to search_plan as a map, checks the returned term, sort key and page, and runs its own prepared SQLite queries. For edits, propose_edit returns a proposal with the contact's revision. The host shows it as a preview and later applies exactly that proposal in one transaction if the revision still matches. The rules need no grants, and an edit takes effect on the next request. Start there before granting a script file access.
 
 ## Call functions
 
 - bhb.load(path, options) parses the file and its literal includes once. Includes resolve against the including file and must stay inside the application folder, which is the file's folder unless Options.root names another one. With a root, path is relative to it, so a page in a subfolder can include ../parts. A parse error fails here.
 - bhb.invoke(script, name, args) runs the file's top level, then calls the function. Names are case-insensitive. An empty name runs only the top level, as for a template file. The outcome has value, output and exited. Output from echo and template text is collected separately from the return value, so a template can print and return null while a rule returns a bool.
-- A script that reaches new PDO is refused before it runs. Keep queries in the host, as examples/search does.
+- A script that reaches new PDO is refused before it runs. Keep queries in the host, as examples/bloodbook does.
 - Each call starts with fresh variables, an empty output buffer and the full budget, even after a failure. Written files keep their changes.
 - bhb.refresh(mut script) reloads when the entry or an included file changed and returns whether it did. If the new version fails to parse, the old one stays in place and refresh fails with the diagnostic.
 

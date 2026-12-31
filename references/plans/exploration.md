@@ -16,7 +16,7 @@ The owner made database processes the default for bhb serve and removed the old 
 
 ### Next: database processes
 
-- Follow-up, not blocking: the owner reviews the draft Blood issue in issues/bsqlite-refresh-admission.md. It covers repeated writer admission and the time writers spend asleep waiting for the lock.
+- Follow-up, not blocking: repeated writer admission is reported in https://github.com/anomalyco/blood/issues/2393#issuecomment-8258910078. issues/bsqlite-refresh-admission.md explains why it became that comment and why the time writers spend asleep waiting for the lock waits for the next Blood release.
 - If Blood leaves the backoff unchanged, the fallback is for the server to hand out write turns.
 
 ### Safety gap

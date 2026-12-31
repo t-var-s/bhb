@@ -10,7 +10,7 @@ With Blood 0.0.26:
 - Escaped template rendering: on the Mac, BHB renders the 1,000-row table in about 0.45 ms, 8 to 15% ahead of PHP with OPcache, with or without the JIT. On Linux it is level with PHP without the JIT and about 7% behind the tracing JIT.
 - Bloodbook against php -S: PHP is faster on every dynamic page on both machines. One request at a time it is about 5 times as fast on most pages, twice as fast on search and up to 14 times on the form. With eight workers at concurrency 8 it is 3 to 6 times as fast, and 1.5 times on search. BHB starts a fresh process for every request, which PHP does not. BHB uses less memory than PHP with eight workers.
 - Writes: BHB is much slower than PHP. On macOS much of the gap comes from flush settings. On Linux PHP still writes about 16 times as fast, and BHB's concurrent writes get slower beyond two at a time. Both come mostly from bsqlite's writer admission, which checks the whole file at every open (see bsqlite without BHB).
-- On the Mac the experimental --database-processes raised sequential Bloodbook inserts from 51 to 359 per second, against 1,047 for PHP-8. At eight clients it raised inserts from 189 to 219 per second but increased p95 from 133 to 192 ms and idle memory after inserts from 5 to 72 MiB. Even a kept writer can repeat admission under the write lock.
+- On the Mac at eight clients, Bloodbook served 191 inserts/s with BHB, 1,074 with --database-processes and 2,294 with PHP-8. Checking the file in full before keeping a lightly checked writer raised the experimental server from 219 inserts/s and cut p95 from 192 to 13 ms. Damage in place can go unnoticed until the next full check. The earlier experiment measured 72 MiB idle after inserts against 5 MiB for BHB.
 - Behind Apache: php-fpm answers Bloodbook pages far faster than bhb cgi, about 8 to 14 times at concurrency 8 and 3 times on search. bhb cgi is 5 to 14 times as fast as php-cgi on the pages that only read, partly because of a pause in Apache. BHB holds no memory between requests, against 102 MiB for a static php-fpm pool of eight.
 - bsqlite alone takes about 1.4 times as long as SQLite on the Bloodbook search, in v0.0.26 and v0.0.28 alike. A full scan over contacts takes twice as long only because revision has DEFAULT 0, which sends bsqlite down a slow path ([issue 13279](https://github.com/anomalyco/blood/issues/13279)). Without the DEFAULT, bsqlite scans faster than SQLite.
 - Command-line scripts: BHB wins while a script is short. Once running, PHP is 4 to 17 times as fast on the loops measured.
@@ -527,6 +527,103 @@ For startup, 30 pairs alternated launch order on the same prepared seed with war
 
 - BHB announced the port in 2.50 ± 0.18 (2.24–3.15) ms and completed the first list in 5.80 ± 0.51 (5.42–8.31) ms from launch.
 - BHB-DP announced the port in 15.30 ± 0.75 (14.43–16.32) ms and completed the first list in 18.87 ± 0.76 (18.01–20.11) ms from launch.
+
+### With lightly checked writers in database processes
+
+At eight clients BHB-DP went from 219 to 1,074 inserts/s and from 221 to 964 updates/s. Insert p95 fell from 191.6 to 13.3 ms and update p95 from 165.4 to 21.9 ms. At two clients inserts rose from 223 to 555 per second and updates from 229 to 611. Both rates peaked at four clients, up from 217 to 1,141 inserts/s and from 225 to 1,040 updates/s. Sequential rates changed little, from 359 to 357 inserts/s and from 361 to 352 updates/s. The list went from 418 to 409 requests/s at one client and from 1,706 to 1,717 at eight. PHP-8 was still about twice as fast on inserts and three times as fast on updates at eight. PHP-8F also averaged more writes at eight, with more variation between rounds.
+
+In the earlier BHB-DP runs, a kept writer could repeat full admission after another connection committed. Now each database process checks the whole file before opening a writer it will keep. It checks the directory and file identities across the two opens. The kept writer can refresh after another connection commits without repeating the walk. Damage in place can go undetected until the next full check. The insert id reset and disk flush settings stayed the same.
+
+On the same Apple M4 with macOS 27.3.1, the release build at 714e144 used Blood 0.0.26 on 2026-12-31. PHP 8.6.1 ran with CLI OPcache enabled and JIT disabled as above. Of the PHP servers only PHP-8F requested full checkpoint flushes. All five servers passed uv run bench/crud.py --verify. A temporary driver used the same serve, verify, trial, memory and integrity helpers and read p99 and the maximum from ApacheBench's CSV. Each of three rounds started fresh servers and separate WAL databases with 10,000 contacts and 20,000 notes, rotating the starting server. Verification ran first, including its writes. The list ran at 1 and 8 clients, then inserts at 1 and 8 and updates at 1 and 8, then inserts at 2 and 4 and updates at 2 and 4. Each trial used fresh loopback connections for 320 lists or 112 POSTs, checking the 303 responses without following them. Updates targeted contact 42. There were no request errors. All integrity, foreign key, count and revision checks passed.
+
+As above, rates are means ± sample standard deviations (minimum–maximum) across rounds. Latencies give the median of each round's p50/p95/p99 in milliseconds. Writes add the largest time seen over all rounds and the range of p95s. With 112 requests ApacheBench gave the same p99 and maximum in each round.
+
+- List
+  - BHB at 1 averaged 324.9 ± 6.4 (319.3–331.9) requests/s, 3.1/3.4/3.5 ms.
+  - BHB-DP at 1 averaged 408.8 ± 4.9 (403.7–413.6) requests/s, 2.4/2.6/2.6 ms.
+  - PHP-1 at 1 averaged 1681.9 ± 18.9 (1660.6–1696.7) requests/s, 0.58/0.66/0.73 ms.
+  - PHP-8 at 1 averaged 1106.1 ± 38.8 (1070.0–1147.0) requests/s, 0.94/1.07/1.21 ms.
+  - PHP-8F at 1 averaged 1103.0 ± 39.3 (1062.4–1140.9) requests/s, 0.95/1.06/1.13 ms.
+  - BHB at 8 averaged 1498.3 ± 27.1 (1470.5–1524.6) requests/s, 4.7/7.8/9.8 ms.
+  - BHB-DP at 8 averaged 1717.0 ± 3.8 (1713.7–1721.2) requests/s, 4.3/6.3/7.1 ms.
+  - PHP-1 at 8 averaged 1973.8 ± 17.9 (1960.7–1994.2) requests/s, 3.94/4.42/4.55 ms.
+  - PHP-8 at 8 averaged 4962.3 ± 286.9 (4647.6–5209.5) requests/s, 1.39/2.60/5.42 ms.
+  - PHP-8F at 8 averaged 5101.8 ± 5.5 (5095.9–5106.7) requests/s, 1.44/2.44/3.29 ms.
+
+- Insert
+  - BHB at 1 averaged 50.8 ± 0.4 (50.5–51.2) requests/s, 19.7/21.1/26.1/26.9 ms, p95 range 21.1–21.1 ms.
+  - BHB-DP at 1 averaged 356.9 ± 2.6 (354.2–359.3) requests/s, 2.7/3.3/5.1/7.7 ms, p95 range 3.1–3.5 ms.
+  - PHP-1 at 1 averaged 1435.6 ± 36.3 (1394.6–1463.9) requests/s, 0.67/0.82/1.15/1.75 ms, p95 range 0.80–0.83 ms.
+  - PHP-8 at 1 averaged 986.1 ± 71.9 (920.3–1062.9) requests/s, 1.06/1.21/1.47/1.74 ms, p95 range 1.19–1.28 ms.
+  - PHP-8F at 1 averaged 79.2 ± 2.0 (77.7–81.4) requests/s, 12.12/13.23/18.46/20.08 ms, p95 range 13.17–13.79 ms.
+  - BHB at 2 averaged 187.3 ± 3.3 (184.8–191.0) requests/s, 9.9/10.7/26.4/27.5 ms, p95 range 10.4–11.5 ms.
+  - BHB-DP at 2 averaged 554.9 ± 29.0 (522.4–578.3) requests/s, 3.0/4.4/22.9/44.9 ms, p95 range 4.1–4.7 ms.
+  - PHP-1 at 2 averaged 1703.2 ± 18.8 (1684.1–1721.7) requests/s, 1.14/1.33/1.47/1.53 ms, p95 range 1.26–1.36 ms.
+  - PHP-8 at 2 averaged 1828.6 ± 52.8 (1781.6–1885.7) requests/s, 0.87/2.11/4.72/5.69 ms, p95 range 2.10–2.13 ms.
+  - PHP-8F at 2 averaged 477.8 ± 47.5 (437.2–530.0) requests/s, 0.64/22.13/39.37/57.66 ms, p95 range 20.19–22.23 ms.
+  - BHB at 4 averaged 199.5 ± 3.4 (197.0–203.4) requests/s, 16.1/39.7/62.7/70.0 ms, p95 range 38.4–46.6 ms.
+  - BHB-DP at 4 averaged 1141.0 ± 20.7 (1126.8–1164.7) requests/s, 3.2/4.3/8.0/12.4 ms, p95 range 4.2–4.4 ms.
+  - PHP-1 at 4 averaged 1716.5 ± 27.8 (1685.6–1739.3) requests/s, 2.21/2.56/2.83/5.08 ms, p95 range 2.54–2.73 ms.
+  - PHP-8 at 4 averaged 3025.9 ± 339.2 (2719.0–3390.0) requests/s, 0.71/2.11/22.87/24.93 ms, p95 range 1.91–2.20 ms.
+  - PHP-8F at 4 averaged 1504.9 ± 496.1 (995.8–1986.9) requests/s, 0.68/7.41/32.44/81.33 ms, p95 range 4.87–11.17 ms.
+  - BHB at 8 averaged 191.2 ± 0.4 (190.9–191.7) requests/s, 23.7/104.6/177.6/222.5 ms, p95 range 101.6–122.2 ms.
+  - BHB-DP at 8 averaged 1074.2 ± 22.9 (1055.6–1099.8) requests/s, 5.0/13.3/53.8/60.8 ms, p95 range 13.2–14.9 ms.
+  - PHP-1 at 8 averaged 1650.3 ± 9.8 (1639.6–1658.8) requests/s, 4.76/5.29/5.50/5.59 ms, p95 range 5.04–5.29 ms.
+  - PHP-8 at 8 averaged 2293.9 ± 498.8 (1732.5–2686.2) requests/s, 0.81/5.32/40.67/63.30 ms, p95 range 4.90–10.70 ms.
+  - PHP-8F at 8 averaged 1307.1 ± 306.4 (1000.1–1612.9) requests/s, 0.71/13.05/70.43/100.43 ms, p95 range 11.67–15.29 ms.
+
+- Update
+  - BHB at 1 averaged 50.1 ± 0.2 (49.9–50.3) requests/s, 19.9/21.3/27.0/29.3 ms, p95 range 21.2–22.0 ms.
+  - BHB-DP at 1 averaged 351.7 ± 12.6 (337.1–359.6) requests/s, 2.8/3.0/4.6/8.0 ms, p95 range 3.0–3.4 ms.
+  - PHP-1 at 1 averaged 1451.1 ± 34.7 (1429.1–1491.1) requests/s, 0.65/0.76/1.31/3.30 ms, p95 range 0.76–0.81 ms.
+  - PHP-8 at 1 averaged 1070.2 ± 78.8 (1006.1–1158.1) requests/s, 1.00/1.13/1.49/1.52 ms, p95 range 1.11–1.15 ms.
+  - PHP-8F at 1 averaged 78.9 ± 0.2 (78.8–79.2) requests/s, 12.76/13.20/17.92/18.16 ms, p95 range 13.17–13.37 ms.
+  - BHB at 2 averaged 187.2 ± 1.3 (185.8–188.2) requests/s, 10.2/10.8/20.2/22.0 ms, p95 range 10.7–10.9 ms.
+  - BHB-DP at 2 averaged 611.4 ± 4.0 (606.9–614.0) requests/s, 3.2/3.6/4.5/4.6 ms, p95 range 3.5–3.6 ms.
+  - PHP-1 at 2 averaged 1593.8 ± 59.6 (1525.3–1633.5) requests/s, 1.18/1.38/1.69/3.31 ms, p95 range 1.38–1.61 ms.
+  - PHP-8 at 2 averaged 1815.0 ± 62.2 (1749.6–1873.4) requests/s, 0.88/2.15/4.50/4.83 ms, p95 range 2.12–2.29 ms.
+  - PHP-8F at 2 averaged 173.1 ± 21.0 (149.0–187.7) requests/s, 5.03/22.17/206.51/453.12 ms, p95 range 21.79–22.34 ms.
+  - BHB at 4 averaged 202.7 ± 3.7 (198.4–204.9) requests/s, 16.3/36.2/58.9/70.9 ms, p95 range 34.0–36.9 ms.
+  - BHB-DP at 4 averaged 1039.5 ± 3.9 (1035.5–1043.2) requests/s, 3.6/4.8/8.3/9.0 ms, p95 range 4.7–5.1 ms.
+  - PHP-1 at 4 averaged 1632.1 ± 29.8 (1601.9–1661.4) requests/s, 2.33/2.76/2.99/3.61 ms, p95 range 2.69–3.33 ms.
+  - PHP-8 at 4 averaged 3142.0 ± 368.9 (2716.1–3359.5) requests/s, 0.72/2.33/5.89/22.37 ms, p95 range 2.17–4.30 ms.
+  - PHP-8F at 4 averaged 1588.9 ± 335.7 (1312.9–1962.6) requests/s, 0.69/5.12/23.31/72.24 ms, p95 range 2.01–12.43 ms.
+  - BHB at 8 averaged 194.7 ± 3.6 (191.5–198.6) requests/s, 23.2/124.8/249.4/268.4 ms, p95 range 111.3–126.7 ms.
+  - BHB-DP at 8 averaged 964.4 ± 23.6 (944.7–990.6) requests/s, 5.4/21.9/46.7/99.9 ms, p95 range 13.5–23.1 ms.
+  - PHP-1 at 8 averaged 1610.2 ± 70.9 (1530.4–1665.8) requests/s, 4.72/5.43/5.49/12.51 ms, p95 range 5.18–9.57 ms.
+  - PHP-8 at 8 averaged 2909.7 ± 401.2 (2661.1–3372.5) requests/s, 0.82/5.01/40.24/40.71 ms, p95 range 4.60–11.14 ms.
+  - PHP-8F at 8 averaged 1315.4 ± 289.4 (1012.6–1589.2) requests/s, 0.74/11.49/70.17/96.48 ms, p95 range 11.45–14.24 ms.
+
+#### Time under the write lock
+
+Three more rounds alternated two disposable BHB-DP release builds, 4c851dc and 714e144, with the same probes in BHB and its pinned bsqlite. They used the fresh seeds, verification, lists and write sequence above. The rates above used no probes. Each count below covers 336 requests of one kind at one load. A request that slept took at least one bsqlite backoff sleep. An update that read through the writer first counts once. BHB also retried one busy open during inserts at eight clients in the old build and none in the new build.
+
+Lock time sums the intervals from acquiring the WAL transaction write lock through releasing it, including a second acquisition for a successful insert id reset, divided by 112 writes per round. Times are means ± sample standard deviations (minimum–maximum) across the three round averages. The first figure in each pair is for the old build.
+
+Across 2,688 writes per build, full checks under the lock fell from 1,876 to zero. The new build made 41 full checks outside the lock during timed writes, 39 on inserts at eight clients and two at four. Verification had already opened a writer in each round. At one client neither build needed a check under the lock or slept, and every reset succeeded. Updates never ran the reset.
+
+- Insert
+  - At 1, lock time was 0.477 ± 0.005 (0.472–0.481) and 0.475 ± 0.004 (0.471–0.480) ms per write.
+  - At 2, the old writers made 291 full checks under the lock and the new writers made 78 light checks. 287 and 78 requests slept. Three resets failed in the old build and none in the new. Lock time was 3.408 ± 0.158 (3.267–3.580) and 0.578 ± 0.011 (0.568–0.590) ms per write.
+  - At 4, there were 316 full and 62 light checks under the lock. 315 and 61 requests slept. Two resets failed in each build. Lock time was 3.546 ± 0.078 (3.458–3.606) and 0.347 ± 0.044 (0.318–0.398) ms per write.
+  - At 8, there were 321 full and 182 light checks under the lock. 319 and 177 requests slept. Failed resets rose from 3 to 18. Lock time was 3.636 ± 0.029 (3.610–3.668) and 0.489 ± 0.006 (0.482–0.495) ms per write.
+
+- Update
+  - At 1, lock time was 0.432 ± 0.007 (0.424–0.438) and 0.445 ± 0.016 (0.434–0.464) ms per write.
+  - At 2, there were 309 full and 104 light checks under the lock. 306 and 103 requests slept. Lock time was 3.510 ± 0.012 (3.498–3.523) and 0.416 ± 0.008 (0.408–0.424) ms per write.
+  - At 4, there were 318 full and 46 light checks under the lock. 317 and 44 requests slept. Lock time was 3.630 ± 0.047 (3.576–3.658) and 0.295 ± 0.017 (0.282–0.314) ms per write.
+  - At 8, there were 321 full and 215 light checks under the lock. 320 and 213 requests slept. Lock time was 3.687 ± 0.105 (3.565–3.754) and 0.539 ± 0.047 (0.490–0.583) ms per write.
+
+At eight clients every recorded backoff sleep was for the WAL write lock. In the new build, the 177 inserts that waited slept 343 times and the 213 updates slept 413 times. Averaged over all requests, actual time asleep fell from 25.482 ± 0.256 (25.204–25.707) to 2.094 ± 0.180 (1.887–2.216) ms per insert and from 25.734 ± 1.014 (24.810–26.818) to 2.451 ± 0.073 (2.385–2.530) ms per update. A writer can still sleep through several turns. In the new build the longest cumulative sleep on one request was 87.1 ms for an insert and 75.9 ms for an update.
+
+The immediate reset got cheaper at low load only. Timing the successful reset calls, excluding close and reopen, gave the following means in microseconds.
+
+- At 1, 16.5 ± 0.2 (16.3–16.7) and 13.9 ± 0.4 (13.5–14.2).
+- At 2, 27.5 ± 1.6 (26.4–29.3) and 17.0 ± 0.2 (16.8–17.2).
+- At 4, 29.1 ± 0.3 (28.7–29.4) and 30.3 ± 6.4 (26.5–37.6).
+- At 8, 33.1 ± 1.7 (32.0–35.0) and 39.0 ± 1.1 (37.9–40.1).
+
+At eight clients the new build closed 18 writers in 336 inserts after failed resets. The old build closed only three in this run but 33 in 672 inserts in the earlier experiment. The failure count varies with timing. Clearing the id still protects lastInsertId when a deleted id is reused.
 
 ## 4. Behind Apache
 

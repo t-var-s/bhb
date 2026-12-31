@@ -59,7 +59,7 @@ What comes next is planned in [references/plans/exploration.md](references/plans
 
 ## Build
 
-You need macOS on Apple Silicon, or Linux on x86-64 or arm64, with Clang 16 or later (Xcode's command line tools are enough on macOS), curl and git. BHB is built and tested on macOS. Tests on Linux x86-64 lag behind.
+You need macOS on Apple Silicon, or Linux on x86-64 or arm64, with Clang 16 or later (Xcode's command line tools are enough on macOS), curl and git. BHB is developed on macOS, and every test suite also passes on Linux x86-64.
 
 ```sh
 bin/setup --source
@@ -119,7 +119,7 @@ To compare the speed of both versions, see [references/benchmarks.md](references
 
 ## Test
 
-The tests need [uv](https://docs.astral.sh/uv/), lsof and pgrep. Server cases start and stop BHB on a free loopback port. The first two commands check the same PDO cases through bhb run and bhb serve. The third checks the expectations against PHP itself and needs PHP 8.3 or later with php-cgi.
+The tests need [uv](https://docs.astral.sh/uv/), lsof and pgrep. Server cases start and stop BHB on a free loopback port. The first two commands check the same PDO cases through bhb run and bhb serve. The third checks the expectations against PHP itself and needs PHP 8.3 or later with php-cgi. A case whose output needs a newer PHP is skipped, with the reason.
 
 ```sh
 uv run tests/run.py
@@ -132,7 +132,7 @@ uv run tests/mutate.py --seconds 30
 uv run tests/file_access.py
 ```
 
-database_processes.py checks isolation, recovery and shutdown on the Mac. generate.py writes random programs with calls, loops and exceptions and compares BHB with PHP. mutate.py damages programs and checks that BHB never crashes. file_access.py swaps folders for links while scripts read and write, and checks that nothing outside the data folder is touched.
+database_processes.py checks isolation, recovery and shutdown of the database processes bhb serve keeps. generate.py writes random programs with calls, loops and exceptions and compares BHB with PHP. mutate.py damages programs and checks that BHB never crashes. file_access.py swaps folders for links while scripts read and write, and checks that nothing outside the data folder is touched.
 
 ## Where things are
 

@@ -31,7 +31,7 @@ FILE_RULE = re.compile(r"(data/\S+) (exists|does not exist)")
 UNIX_TIME = "the Unix time of the request, within 60 seconds"
 UTC_TIME = "UTC wall-clock time of the request, within 60 seconds"
 
-CASE_KEYS = "id status oracle note source files request requests setup expect"
+CASE_KEYS = "id status oracle oracle_php note source files request requests setup expect"
 REQUEST_KEYS = "method path headers body"
 SUPPORTED = """output error status headers files_after after outside_file_unchanged
     output_matches output_includes output_excludes"""
@@ -87,6 +87,8 @@ def load_cases():
             raise ValueError(f"{name}: unknown status {case['status']!r}")
         if "oracle" in case and case["oracle"] != "php":
             raise ValueError(f"{name}: unknown oracle {case['oracle']!r}")
+        if "oracle_php" in case and (case.get("oracle") != "php" or not re.fullmatch(r"\d+\.\d+", str(case["oracle_php"]))):
+            raise ValueError(f"{name}: oracle_php needs oracle: php and a version like \"8.6\"")
         check_keys(name, case.get("request", {}), REQUEST_KEYS + (" env args" if name.startswith("cgi.") else ""))
         for request in case.get("requests", []):
             check_keys(name, request, REQUEST_KEYS + " expect")
@@ -161,6 +163,16 @@ def php_version(binary):
     if result.returncode or not match or (int(match[2]), int(match[3])) < (8, 3):
         raise ValueError(f"{binary} 8.3 or later required, got {result.stdout!r} {result.stderr!r}")
     return match[1].decode()
+
+
+def major_minor(version):
+    return tuple(int(part) for part in re.findall(r"\d+", version)[:2])
+
+
+def older_oracle(case, php):
+    needed = str(case.get("oracle_php", ""))
+    if needed and major_minor(php) < major_minor(needed):
+        return f"needs PHP {needed} or later, found {php}"
 
 
 def cgi_request(request, app, php=True):
@@ -356,7 +368,8 @@ def run(args):
         raise ValueError("no matching cases")
 
     if args.target == "php":
-        print(f"PHP {php_version('php')}")
+        args.php = php_version("php")
+        print(f"PHP {args.php}")
         if any(needs_http(case) for case in cases.values()) and shutil.which("php-cgi"):
             print(f"php-cgi {php_version('php-cgi')}")
     else:
@@ -367,7 +380,7 @@ def run(args):
     counts = {"pass": 0, "fail": 0, "not implemented": 0, "skipped": 0}
     for name, case in cases.items():
         unlisted = args.target == "bhb" and args.all and name not in implemented
-        if reason := skip_reason(case, args.target):
+        if reason := skip_reason(case, args.target) or (args.target == "php" and older_oracle(case, args.php)):
             outcome = "skipped"
             print(f"{outcome} {name} ({reason})")
         elif problem := run_case(case, args):

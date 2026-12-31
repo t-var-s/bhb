@@ -4,7 +4,7 @@ Work in progress. This file orders the work that follows the first version. Scop
 
 ## Where things stand
 
-- The first version is complete: templates, arrays, control flow, functions, exceptions, includes, JSON, files in the data directory, dates, the basic helpers, the local web server and SQLite through PDO. Every case in tests.yaml that is not deferred passes.
+- The first version is complete: templates, arrays, control flow, functions, exceptions, includes, JSON, files in the data directory, dates, the basic helpers, the local web server and SQLite through PDO. Every case in tests.yaml that is not deferred passes, and every suite in the README passes on macOS and Linux.
 - Bloodbook uses functions for its queries and validation and shows a useful message for a duplicate note or a database error.
 - bhb cgi exists as an experiment and has been compared with php-cgi and php-fpm behind Apache on the Mac.
 - Databases live in data/sqlite, which only PDO can reach. bhb serve keeps connections open in its own database processes. bhb run and bhb cgi open databases themselves.
@@ -23,12 +23,11 @@ The owner made database processes the default for bhb serve and removed the old 
 
 One cross join reached about 221 MiB against BHB's limit of 128 MiB. The server can stop a runaway query by restarting its database process after the 24-second database deadline. Production still needs a memory limit from the operating system or bsqlite.
 
-## 2. The next occasion on Linux
+## 2. Optional on Linux
 
-Everything built since the SQLite milestone has only run on macOS.
+Every suite in the README passes on Linux, as recorded in implementations.md under Testing.
 
-- Build and run every suite listed in the README, including both fuzzers and tests/file_access.py, because the file functions depend on how each system opens files and refuses links.
-- Check that the launcher for bhb cgi works. bench/apache.py is written for the Apache that ships with macOS and would need its module paths changed. php-fpm has been requested from the admin there. The Mac already answers the main question, so this comparison is optional.
+- Check that the launcher for bhb cgi works behind Apache. bench/apache.py is written for the Apache that ships with macOS and would need its module paths changed. php-fpm has been requested from the admin there. The Mac already answers the main question, so this comparison is optional.
 
 ## 3. Worth deciding soon, built later
 

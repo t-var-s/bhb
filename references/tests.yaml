@@ -8,6 +8,7 @@ conventions:
   expect.output: the exact response body.
   expect.error: the request fails with this BHB error category, the process keeps running, and the next request is served normally.
   oracle: php means the same source must give the same output under the official php command, after the harness prepends tests/polyfill.php, sets date.timezone to UTC, and rewrites each <?bhb tag to <?php and each <?= expr ?> to <?= html_escape(expr) ?>. Cases without it test behavior where BHB is deliberately stricter than PHP or outside PHP.
+  oracle_php: the oldest PHP version, as major.minor, that gives the expected output for an oracle case. The harness skips the comparison under an older PHP and names both versions.
   status: decided means the case follows specifications.md as it stands. open means it follows a choice listed there under Open questions and changes if the owner decides otherwise. deferred means the feature is postponed until Blood is predictable; the harness skips these cases and they are kept for later.
   error_categories:
     note: the meaning of each expect.error value. Categories marked catchable are exceptions a script can catch, and end the request only when it does not. All others always end the request (specifications.md, Errors).
@@ -857,6 +858,8 @@ tests:
   - id: errors.unhandled_message
     status: decided
     oracle: php
+    oracle_php: "8.6"
+    note: PHP 8.5.4 names only the type of every value, such as of type int
     source: |-
       <?php foreach ([3, true, false, null, [], 'hi', '1234567890123456'] as $x) {
           try { match ($x) {}; } catch (UnhandledMatchError $e) { echo $e->getMessage(), '|'; }

@@ -109,7 +109,12 @@ def database_checks(app, data, outside):
     run(app, "$db = new PDO('sqlite:linked.db');", None, {BLOCKED})
     folder.unlink()
     (data / "SQLITE").write_bytes(b"x")
-    run(app, "$db = new PDO('sqlite:blocked.db');", None, {BLOCKED})
+    if case_insensitive_disk := folder.exists():
+        run(app, "$db = new PDO('sqlite:blocked.db');", None, {BLOCKED})
+    else:
+        run(app, "$db = new PDO('sqlite:blocked.db');")
+        assert folder.is_dir() and not any(folder.iterdir())
+        folder.rmdir()
     (data / "SQLITE").unlink()
     (data / "parked").rename(folder)
     assert not any(path.name.endswith(".db") for path in outside.iterdir())

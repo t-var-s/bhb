@@ -18,10 +18,10 @@ from server import request, running_server
 
 
 def slots(proc):
-    children = subprocess.run(["pgrep", "-fl", "-P", str(proc.pid), "bhb-database-v1"],
-                              capture_output=True, text=True, timeout=2)
+    processes = subprocess.run(["ps", "-A", "-ww", "-o", "pid=,ppid=,args="],
+                               capture_output=True, text=True, timeout=2)
     return {int(slot): (int(pid), Path(folder)) for pid, folder, slot in
-            re.findall(r"(?m)^(\d+) .*--bhb-database-v1 (\S+)/(\d+) ", children.stdout)}
+            re.findall(rf"(?m)^\s*(\d+)\s+{proc.pid}\s.*--bhb-database-v1 (\S+)/(\d+) ", processes.stdout)}
 
 
 def wait_for(check):

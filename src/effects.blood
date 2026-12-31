@@ -1,0 +1,144 @@
+namespace bhb
+
+@derive(Copy)
+priv enum Capability { ReadFiles, WriteFiles, Database, Clock, Request }
+
+priv struct ScriptUse { capability: Capability, line: u64, function: u64, operation: str, conditional: bool = false }
+
+// references/implementations.md, Effect inventory
+priv struct Inventory { owner: Vec<u64>, uses: Vec<ScriptUse>, calls: Vec<Vec<u64>>, includes: Vec<Vec<u64>> }
+
+priv fn global_use(tree: Program, slot: u64, line: u64, function: u64, mut out: Vec<ScriptUse>) {
+    if !tree.globals.contains(slot) { return }
+    out.push(ScriptUse { capability: .Request, line, function, operation: "$$${tree.names[slot]}" })
+}
+
+priv fn node_uses(tree: Program, i: u64, function: u64, mut out: Vec<ScriptUse>) {
+    let node = tree.nodes[i]
+    let line = node.line
+    match node.op {
+        .Call { function: builtin, args } => {
+            let capability: Option<Capability> = match builtin {
+                .ReadFile | .FileExists => .Some(.ReadFiles),
+                .WriteFile | .DeleteFile => .Some(.WriteFiles),
+                .Time => .Some(.Clock),
+                .Header | .Status | .Body => .Some(.Request),
+                _ => .None,
+            }
+            if capability is .Some(c) {
+                out.push(ScriptUse { capability: c, line, function, operation: canonical(builtin) })
+            } else if builtin is .Date {
+                let ids = tree.calls[args]
+                let timestamp = if ids.len() < 2 { Instruction.Literal(.Null) } else { tree.nodes[ids[1]].op }
+                if timestamp is .Literal(.Null) {
+                    out.push(ScriptUse { capability: .Clock, line, function, operation: "date" })
+                } else if !(timestamp is .Literal(_)) {
+                    out.push(ScriptUse { capability: .Clock, line, function, operation: "date", conditional: true })
+                }
+            }
+        },
+        .Pdo { method, .. } => {
+            if method is .Connect { out.push(ScriptUse { capability: .Database, line, function, operation: "new PDO" }) }
+        },
+        .Load { slot, .. } => global_use(tree, slot, line, function, mut out),
+        .Inspect(slot) => global_use(tree, slot, line, function, mut out),
+        .ReadKey { slot, .. } => global_use(tree, slot, line, function, mut out),
+        .PrintField { slot, .. } => global_use(tree, slot, line, function, mut out),
+        .Store { path, .. } => global_use(tree, tree.paths[path].slot, line, function, mut out),
+        _ => (),
+    }
+}
+
+priv fn inventory(tree: Program) -> Inventory {
+    let owner = Vec.filled(tree.nodes.len(), NONE)
+    for f in 0..tree.functions.len() {
+        let fun = tree.functions[f]
+        if fun.file == NONE || fun.skip == NONE { continue }
+        let end = std.num.min(tree.nodes[fun.skip].target, tree.nodes.len())
+        for i in (fun.skip + 1)..end { owner[i] = f }
+    }
+    let inv = Inventory {
+        owner: [], uses: [],
+        calls: Vec.filled(tree.functions.len() + tree.file_count, []),
+        includes: Vec.filled(tree.functions.len() + tree.file_count, []),
+    }
+    for i in 0..tree.nodes.len() {
+        let node = tree.nodes[i]
+        let scope = if owner[i] == NONE { tree.functions.len() + (node.line >> 32) } else { owner[i] }
+        if scope >= inv.calls.len() { continue }
+        node_uses(tree, i, owner[i], mut inv.uses)
+        if node.op is .Invoke { function, .. } { inv.calls[scope].push(function) }
+        if node.op is .Include { file, .. } { inv.includes[scope].push(file) }
+    }
+    inv.owner = move owner
+    inv
+}
+
+priv fn scope_of(tree: Program, inv: Inventory, u: ScriptUse) -> u64 {
+    if u.function != NONE { u.function } else { tree.functions.len() + (u.line >> 32) }
+}
+
+// Scopes are function ids, followed by one top-level scope per file.
+priv fn reachable(tree: Program, inv: Inventory, roots: Vec<u64>) -> Vec<bool> {
+    let seen = Vec.filled(inv.calls.len(), false)
+    let work: Vec<u64> = []
+    for r in roots {
+        if r < seen.len() && !seen[r] {
+            seen[r] = true
+            work.push(r)
+        }
+    }
+    while !work.is_empty() {
+        let scope = work.pop() ?? break
+        for f in inv.calls[scope] {
+            if !seen[f] {
+                seen[f] = true
+                work.push(f)
+            }
+        }
+        for file in inv.includes[scope] {
+            let s = tree.functions.len() + file
+            if s < seen.len() && !seen[s] {
+                seen[s] = true
+                work.push(s)
+            }
+        }
+    }
+    seen
+}
+
+priv fn uses_from(tree: Program, inv: Inventory, roots: Vec<u64>) -> Vec<ScriptUse> {
+    let seen = reachable(tree, inv, roots)
+    let out: Vec<ScriptUse> = []
+    for u in inv.uses {
+        if seen[scope_of(tree, inv, u)] { out.push(u.clone()) }
+    }
+    out
+}
+
+priv fn capability_name(c: Capability) -> str {
+    match c {
+        .ReadFiles => "read access to files",
+        .WriteFiles => "write access to files",
+        .Database => "database access",
+        .Clock => "the clock",
+        .Request => "an HTTP request",
+    }
+}
+
+priv fn granted(p: Permissions, c: Capability) -> bool {
+    match c {
+        .ReadFiles => p.read_files,
+        .WriteFiles => p.write_files,
+        .Database => p.database,
+        .Clock => !(p.clock is .Denied),
+        .Request => p.request,
+    }
+}
+
+priv fn check_uses(uses: Vec<ScriptUse>, p: Permissions) fails { Error } {
+    for u in uses {
+        if u.conditional || granted(p, u.capability) { continue }
+        fail denied(u.line, u.operation, capability_name(u.capability))
+    }
+}

@@ -138,6 +138,7 @@ priv fn load_includes(mut tree: Program, mut slots: std.SecureMap<str, u64>, mut
                 std.sys.IoError { .. } => fail missing_include(line, name)
             }
             files.insert(move key, file)
+            tree.sources.push(stat)
             names.push(move name)
             entries.push(tree.nodes.len())
             tree.bytes += bytes.len()

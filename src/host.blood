@@ -19,9 +19,11 @@ priv fn read_source(fd: std.os.Fd) -> std.bytes.Bytes needs { std.sys.Fs } fails
 
 priv fn compile_entry(fd: std.os.Fd, app: str, data: str, seed: std.crypto.SipKey, mut names: Vec<str>)
     -> (std.bytes.Bytes, Program) needs { std.sys.Fs, std.os.Libc } fails { Error, std.sys.IoError, std.os.Errno } {
+    let stat = std.sys.Fs.stat_fd(fd)?
     let source = read_source(fd)?
     let slots: std.SecureMap<str, u64> = std.SecureMap.with_key(seed)
     let tree = start_program(source, seed, mut slots)?
+    tree.sources.push(stat)
     if !tree.includes.is_empty() {
         load_includes(mut tree, mut slots, mut source, mut names, fd, app, data)?
     }

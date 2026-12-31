@@ -58,3 +58,25 @@ priv fn leave_function(mut st: State, move frame: Activation) -> u64 {
     st.used -= frame.bytes
     frame.site
 }
+
+// references/implementations.md, Embedding
+priv fn enter_host(mut st: State, tree: Program, site: u64, fun: Function, values: Vec<Value>) -> u64 fails { Error } {
+    let line = tree.nodes[fun.skip].line
+    if fun.file != 0 && !st.seen[fun.file] {
+        fail Error { line, category: "unknown-function", message: "function ${display_name(fun.name)} has not been included" }
+    }
+    let count = fun.locals.len()
+    let bytes = 128 + count * 48
+    charge(mut st, bytes, line)?
+    step(mut st, count, line)?
+    let saved: Vec<Saved> = Vec.with_capacity(count)
+    for slot in fun.locals {
+        saved.push(Saved { id: slot, value: st.vars[slot], builder: st.builders[slot] })
+        st.vars[slot] = .Missing
+        st.builders[slot] = false
+    }
+    for i in 0..values.len() { st.vars[fun.locals[i]] = values[i] }
+    st.frames.push(Activation { site, locals: count, saved: move saved, bytes })
+    st.frame_bytes += bytes
+    tree.nodes[fun.skip].next
+}

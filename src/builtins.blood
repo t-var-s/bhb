@@ -148,8 +148,11 @@ priv fn call(mut st: State, function: Builtin, args: Vec<u64>, line: u64, root: 
     let first = if args.is_empty() { Value.Missing } else { st.regs[args[0]] }
     let out = std.bytes.Bytes.new()
     match function {
-        .ReadFile | .WriteFile | .FileExists | .DeleteFile => return file_call(mut st, allowed_folders(root), function, args, line)?,
-        .Time => return .Numeric(.Integer(unix_time())),
+        .ReadFile | .WriteFile | .FileExists | .DeleteFile => {
+            check_builtin(st, function, line)?
+            return file_call(mut st, allowed_folders(root), function, args, line)?
+        },
+        .Time => return .Numeric(.Integer(script_time(st, line)?)),
         .Date => return date_call(mut st, args, line)?,
         .IsArray => return .Boolean(first is .Array(_)),
         .IsString => return .Boolean(first is .Text { .. }),
@@ -162,8 +165,14 @@ priv fn call(mut st: State, function: Builtin, args: Vec<u64>, line: u64, root: 
             for id in args { dump_value(mut st, st.regs[id], line)? }
             return .Null
         },
-        .Body => return st.body,
-        .Header | .Status => return response_call(mut st, function, args, line)?,
+        .Body => {
+            check_builtin(st, function, line)?
+            return st.body
+        },
+        .Header | .Status => {
+            check_builtin(st, function, line)?
+            return response_call(mut st, function, args, line)?
+        },
         .Count => {
             let .Array(id) = first else { fail type_error(line, "array_count expects an array") }
             return .Numeric(.Integer(st.arrays[id].count.to_i64()))

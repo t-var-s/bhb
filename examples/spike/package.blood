@@ -1,0 +1,10 @@
+Package {
+    name: "spike"
+    entry: "spike.main"
+    src: "src"
+    caps: [.Scheduler, .Env, .Clock, .Stdio, .Net, .Process, .Fs, .Random]
+    ffi: Ffi {}
+    deps: [
+        Dep { name: "bhb", source: .Path { path: "../.." }, caps: [.Scheduler, .Env, .Clock, .Stdio, .Net, .Process, .Fs, .Random], allow_ffi: true }
+    ]
+}

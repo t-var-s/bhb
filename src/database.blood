@@ -1,6 +1,6 @@
 namespace bhb
 
-priv extern service Directory {
+pub extern service Directory {
     fn enter(fd: i32) -> i32 fails { std.os.Errno } = "fchdir";
 }
 

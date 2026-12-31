@@ -29,6 +29,8 @@ priv struct State {
     deadline: u64 = 0,
     handlers: Vec<Handler> = [],
     exceptions: Vec<Exception> = [],
+    permissions: Permissions = Permissions {},
+    exited: bool = false,
 }
 
 priv fn undefined(tree: Program, slot: u64, line: u64) -> Error {
@@ -151,8 +153,15 @@ priv fn run_program(source: [u8], tree: Program, interval: u64, req: WebInput = 
     }
 }
 
-priv fn evaluate(source: [u8], tree: Program, interval: u64, req: WebInput)
+priv fn evaluate(source: [u8], tree: Program, interval: u64, req: WebInput, permissions: Permissions = Permissions {})
     -> State needs { std.sys.Clock, std.os.Libc, Database } fails { Error } {
+    let st = fresh_state(tree, interval, permissions)
+    if !tree.globals.is_empty() || !req.body.is_empty() { initialize_input(mut st, tree, req)? }
+    resume(mut st, source, tree, interval, tree.entry)?
+    st
+}
+
+priv fn fresh_state(tree: Program, interval: u64, permissions: Permissions) -> State {
     let st = State {
         deadline: if tree.has_database { std.perf.now_ns() + 24_000_000_000 } else { 0 },
         seen: Vec.filled(tree.file_count, false),
@@ -164,13 +173,19 @@ priv fn evaluate(source: [u8], tree: Program, interval: u64, req: WebInput)
         strings: tree.literals.clone(),
         constants: tree.literals.len(),
         used: tree.bytes, seed: tree.seed,
+        steps: STEP_LIMIT - std.num.min(permissions.steps, STEP_LIMIT),
+        permissions,
     }
-    if !tree.globals.is_empty() || !req.body.is_empty() { initialize_input(mut st, tree, req)? }
     if tree.file_count > 0 {
         st.seen[0] = true
         st.active[0] = true
     }
-    let start = tree.entry
+    st
+}
+
+priv fn resume(mut st: State, source: [u8], tree: Program, interval: u64, entry: u64)
+    needs { std.sys.Clock, std.os.Libc, Database } fails { Error } {
+    let start = entry
     loop {
         dispatch(mut st, source, tree, interval, start) catch {
             e => {
@@ -183,7 +198,6 @@ priv fn evaluate(source: [u8], tree: Program, interval: u64, req: WebInput)
         }
         break
     }
-    st
 }
 
 @inline(always)
@@ -197,7 +211,10 @@ priv fn dispatch(mut st: State, source: [u8], tree: Program, interval: u64, entr
         pc = node.next
         let v: Value = match node.op {
             .Skip => continue,
-            .Exit => break,
+            .Exit => {
+                st.exited = true
+                break
+            },
             .Invoke { function, args, start } => {
                 pc = enter_function(mut st, tree, node.dest, tree.functions[function], tree.calls[args], start)?
                 continue
@@ -364,6 +381,7 @@ priv fn dispatch(mut st: State, source: [u8], tree: Program, interval: u64, entr
             .Pdo { method, receiver, arg } => {
                 let obj = if receiver == NONE { Value.Null } else { st.regs[receiver] }
                 let param = if arg == NONE { Value.Missing } else { st.regs[arg] }
+                if !st.permissions.database { fail denied(line, "PDO", "database access") }
                 database_call(mut st, tree.data, method, obj, param, line) catch {
                     e => {
                         if e.database.is_some() { fail e }

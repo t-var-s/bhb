@@ -1,0 +1,249 @@
+namespace bhb
+
+priv fn fixture(dir: std.r#test.TempDir, name: str, text: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    let path = std.path.join(dir.path(), name)
+    std.sys.write_text(path, text)?
+    path
+}
+
+priv fn int_list(values: Vec<i64>) -> Data {
+    let items: Vec<Data> = []
+    for v in values { items.push(.Int(v)) }
+    .List(move items)
+}
+
+test "a host calls a function and receives its array directly" {
+    provide { std.sys.Host, std.os.Libc, std.sys.FsSys, Directory } {
+        let dir = std.r#test.TempDir.with_prefix("bhb-embed")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let path = fixture(dir, "timeline.bhb", r#"<?php
+function timeline($from, $to, $width) {
+    $span = $to - $from;
+    return [
+        'metric' => 'event_count',
+        'buckets' => min(800, $width),
+        'current' => [$from, $to],
+        'previous' => [$from - $span, $from],
+    ];
+}
+function periods($from, $to) { return timeline($from, $to, 1)['previous']; }
+"#)?
+        let script = load(path, Options {})?
+        let narrow = invoke(script, "timeline", [.Int(100), .Int(120), .Int(400)])?
+        assert value_at(narrow.value, "buckets") == .Some(.Int(400))
+        assert value_at(narrow.value, "current") == .Some(int_list([100, 120]))
+        assert value_at(narrow.value, "previous") == .Some(int_list([80, 100]))
+        assert narrow.output.is_empty() && !narrow.exited
+        let wide = invoke(script, "TimeLine", [.Int(100), .Int(120), .Int(1200)])?
+        assert value_at(wide.value, "buckets") == .Some(.Int(800))
+        assert value_at(wide.value, "previous") == .Some(int_list([80, 100]))
+        let before = invoke(script, "periods", [.Int(14), .Int(21)])?
+        assert before.value == int_list([7, 14])
+        assert json(narrow.value)? == r#"{"metric":"event_count","buckets":400,"current":[100,120],"previous":[80,100]}"#
+    }
+}
+
+test "each call starts fresh, keeps output apart from the value and recovers after a failure" {
+    provide { std.sys.Host, std.os.Libc, std.sys.FsSys, Directory } {
+        let dir = std.r#test.TempDir.with_prefix("bhb-embed")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let path = fixture(dir, "card.bhb", r#"<?php
+$calls = ($calls ?? 0) + 1;
+function card($article) {
+    if ($article['title'] === '') { throw new ValueError('missing title'); }
+    if ($article['title'] === 'stop') { exit; }
+    ?><h2><?= $article['title'] ?></h2><?php
+    return ['words' => count(explode(' ', $article['body'])), 'tags' => $article['tags']];
+}
+echo $calls;
+"#)?
+        let script = load(path, Options {})?
+        let article = Data.Map([
+            Entry { key: .Text(std.bytes.of_str("title")), value: text("A & B") },
+            Entry { key: .Text(std.bytes.of_str("body")), value: text("one two three") },
+            Entry { key: .Text(std.bytes.of_str("tags")), value: Data.Map([Entry { key: .Text(std.bytes.of_str("7")), value: .Bool(true) }, Entry { key: .Text(std.bytes.of_str("x")), value: .Float(1.5) }]) },
+        ])
+        let first = invoke(script, "card", [article.clone()])?
+        assert std.bytes.cmp(first.output, "1<h2>A &amp; B</h2>") is .Equal
+        assert value_at(first.value, "words") == .Some(.Int(3))
+        assert value_at(first.value, "tags") == .Some(Data.Map([Entry { key: .Int(7), value: .Bool(true) }, Entry { key: .Text(std.bytes.of_str("x")), value: .Float(1.5) }]))
+        let broken = Data.Map([Entry { key: .Text(std.bytes.of_str("title")), value: text("") }])
+        let failure = try invoke(script, "card", [broken])
+        assert failure is .Err(d) && d.category == "uncaught-exception" && d.file == "card.bhb" && d.line == 4
+        let replay = invoke(script, "card", [article.clone()])?
+        assert replay == first
+        let stop = invoke(script, "card", [Data.Map([Entry { key: .Text(std.bytes.of_str("title")), value: text("stop") }])])?
+        assert stop.exited && stop.value == .Null && std.bytes.cmp(stop.output, "1") is .Equal
+        let page = run(script)?
+        assert std.bytes.cmp(page.output, "1") is .Equal && page.value == .Null
+    }
+}
+
+test "unknown functions, wrong argument counts and unreturnable values are diagnosed" {
+    provide { std.sys.Host, std.os.Libc, std.sys.FsSys, Directory } {
+        let dir = std.r#test.TempDir.with_prefix("bhb-embed")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let path = fixture(dir, "rule.bhb", r#"<?php
+function feature($score, $min = 10) { return $score >= $min; }
+function handle() { return new RuntimeException('x'); }
+"#)?
+        let script = load(path, Options {})?
+        assert invoke(script, "feature", [.Int(12)])?.value == .Bool(true)
+        assert invoke(script, "feature", [.Int(12), .Int(20)])?.value == .Bool(false)
+        let missing = try invoke(script, "nope", [])
+        assert missing is .Err(d) && d.category == "unknown-function"
+        let count = try invoke(script, "feature", [])
+        assert count is .Err(d) && d.category == "argument-count" && d.line == 2
+        let handle = try invoke(script, "handle", [])
+        assert handle is .Err(d) && d.category == "type-error"
+        let bad = fixture(dir, "bad.bhb", r#"<?php
+function f() { return 1 }
+"#)?
+        let parse = try load(bad, Options {})
+        assert parse is .Err(d) && d.category == "syntax-error" && d.file == "bad.bhb" && d.line == 2
+    }
+}
+
+test "the host refuses ungranted access before the script runs" {
+    provide { std.sys.Host, std.os.Libc, std.sys.FsSys, Directory } {
+        let dir = std.r#test.TempDir.with_prefix("bhb-embed")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let _ = fixture(dir, "helpers.bhb", r#"<?php
+function stamp() { return date('Y-m-d'); }
+function label($t) { return date('Y-m-d', $t); }
+"#)?
+        let path = fixture(dir, "mixed.bhb", r#"<?php
+require_once 'helpers.bhb';
+function pure($n) { echo 'ran'; return $n * 2; }
+function peek() { echo 'ran'; return file_get_contents('secret.txt'); }
+function contacts() { echo 'ran'; $db = new PDO('sqlite:app.db'); return 1; }
+function today() { echo 'ran'; return stamp(); }
+function day($t) { return label($t); }
+"#)?
+        let script = load(path, Options {})?
+        assert invoke(script, "pure", [.Int(4)])?.value == .Int(8)
+        let file = try invoke(script, "peek", [])
+        assert file is .Err(d) && d.category == "permission-denied" && d.line == 4
+        let database = try invoke(script, "contacts", [])
+        assert database is .Err(d) && d.category == "permission-denied" && d.line == 5
+        let clock = try invoke(script, "today", [])
+        assert clock is .Err(d) && d.category == "permission-denied" && d.file == "helpers.bhb" && d.line == 2
+        assert invoke(script, "day", [.Int(86400)])?.value == text("1970-01-02")
+        let late = try invoke(script, "day", [.Null])
+        assert late is .Err(d) && d.category == "permission-denied" && d.file == "helpers.bhb" && d.line == 3
+        let fixed = load(path, Options { grants: Grants { time: .Fixed(0) } })?
+        assert invoke(fixed, "today", [])?.value == text("1970-01-01")
+        assert invoke(fixed, "day", [.Null])?.value == text("1970-01-01")
+        let summary = describe(script)
+        assert summary.files == ["mixed.bhb", "helpers.bhb"]
+        for f in summary.functions {
+            if f.name == "pure" { assert f.uses.is_empty() && f.parameters == ["n"] }
+            if f.name == "today" { assert f.uses.len() == 1 && f.uses[0].effect is .Clock && f.uses[0].function == "stamp" && !f.uses[0].granted }
+            if f.name == "day" { assert f.uses.len() == 1 && f.uses[0].conditional }
+            if f.name == "contacts" { assert f.uses.len() == 1 && f.uses[0].effect is .Database && f.uses[0].operation == "new PDO" }
+        }
+        assert summary.top_level.is_empty()
+    }
+}
+
+test "the host limits steps and keeps the previous version when an edit is invalid" {
+    provide { std.sys.Host, std.os.Libc, std.sys.FsSys, Directory } {
+        let dir = std.r#test.TempDir.with_prefix("bhb-embed")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let part = fixture(dir, "part.bhb", "<?php function rate() { return 2; }\n")?
+        let path = fixture(dir, "price.bhb", r#"<?php
+include_once 'part.bhb';
+function price($n) { return $n * rate(); }
+function spin() { while (true) {} }
+"#)?
+        let script = load(path, Options { steps: 10000 })?
+        assert invoke(script, "price", [.Int(5)])?.value == .Int(10)
+        let spin = try invoke(script, "spin", [])
+        assert spin is .Err(d) && d.category == "step-limit"
+        assert !refresh(mut script)?
+        std.sys.write_text(part, "<?php function rate() { return 3; } // edited\n")?
+        assert refresh(mut script)?
+        assert invoke(script, "price", [.Int(5)])?.value == .Int(15)
+        std.sys.write_text(part, "<?php function rate() { return 4 }\n")?
+        let broken = try refresh(mut script)
+        assert broken is .Err(d) && d.file == "part.bhb" && d.category == "syntax-error"
+        assert invoke(script, "price", [.Int(5)])?.value == .Int(15)
+        std.sys.write_text(part, "<?php function rate() { return 4; }\n")?
+        assert refresh(mut script)?
+        assert invoke(script, "price", [.Int(5)])?.value == .Int(20)
+    }
+}
+
+test "host arguments and results survive collection at every loop" {
+    provide { std.sys.Host, std.os.Libc, std.sys.FsSys, Directory } {
+        let dir = std.r#test.TempDir.with_prefix("bhb-embed")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let path = fixture(dir, "churn.bhb", r#"<?php
+$warm = [];
+for ($i = 0; $i < 50; $i++) { $warm[] = str_repeat_free($i); }
+function str_repeat_free($i) { return "w$i"; }
+function churn($rows, $label) {
+    $out = [];
+    foreach ($rows as $k => $row) {
+        $tmp = [];
+        for ($j = 0; $j < 20; $j++) { $tmp[] = $label . $j; }
+        $row['seen'] = count($tmp);
+        $out[$k] = $row;
+    }
+    try { foreach ($rows as $row) { if ($row['id'] === 2) { throw new RuntimeException($label); } } }
+    catch (RuntimeException $e) { $out['caught'] = $e->getMessage(); }
+    return $out;
+}
+"#)?
+        let rows: Vec<Data> = []
+        for i in 0..5 {
+            rows.push(Data.Map([
+                Entry { key: .Text(std.bytes.of_str("id")), value: .Int(i.to_i64()) },
+                Entry { key: .Text(std.bytes.of_str("name")), value: text("row $i") },
+            ]))
+        }
+        let args: Vec<Data> = [Data.List(rows.clone()), text("x")]
+        let script = load(path, Options {})?
+        let normal = invoke(script, "churn", args.clone())?
+        script.interval = 0
+        let forced = invoke(script, "churn", args.clone())?
+        assert normal == forced
+        assert value_at(normal.value, "caught") == .Some(text("x"))
+        let .Some(first) = value_at(normal.value, "0") else { fail syntax(1, "missing row") }
+        assert value_at(first, "seen") == .Some(.Int(20)) && value_at(first, "name") == .Some(text("row 0"))
+    }
+}
+
+test "granted files and databases stay inside the data folder" {
+    provide { std.sys.Host, std.os.Libc, std.sys.FsSys, Directory } {
+        let dir = std.r#test.TempDir.with_prefix("bhb-embed")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        std.sys.Fs.make_dir_all(std.path.join(dir.path(), "data"))?
+        let _ = fixture(dir, "data/report.json", r#"{"total": 3}"#)?
+        let path = fixture(dir, "store.bhb", r#"<?php
+function total() { return json_parse(file_get_contents('report.json'))['total']; }
+function escape() { return file_get_contents('../store.bhb'); }
+function save($names) {
+    $db = new PDO('sqlite:app.db');
+    $db->prepare('CREATE TABLE IF NOT EXISTS people (name TEXT)')->execute();
+    $insert = $db->prepare('INSERT INTO people (name) VALUES (?)');
+    foreach ($names as $name) { $insert->execute([$name]); }
+    $all = $db->prepare('SELECT name FROM people ORDER BY name');
+    $all->execute();
+    return $all->fetchAll(PDO::FETCH_ASSOC);
+}
+"#)?
+        let reader = load(path, Options { grants: Grants { read_files: true } })?
+        assert invoke(reader, "total", [])?.value == .Int(3)
+        let outside = try invoke(reader, "escape", [])
+        assert outside is .Err(d) && d.category == "path-outside-data-directory"
+        let denied = try invoke(reader, "save", [Data.List([text("Ana")])])
+        assert denied is .Err(d) && d.category == "permission-denied"
+        let writer = load(path, Options { grants: Grants { database: true } })?
+        let saved = invoke(writer, "save", [Data.List([text("Rui"), text("Ana")])])?
+        let ana = Data.Map([Entry { key: .Text(std.bytes.of_str("name")), value: text("Ana") }])
+        let rui = Data.Map([Entry { key: .Text(std.bytes.of_str("name")), value: text("Rui") }])
+        assert saved.value == Data.List([ana, rui])
+        assert std.sys.Fs.exists(std.path.join(dir.path(), "data/sqlite/app.db"))?
+    }
+}

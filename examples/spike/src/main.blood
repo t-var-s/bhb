@@ -1,0 +1,15 @@
+namespace spike
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.os.Libc, std.sys.FsSys, bhb.Directory } {
+        let script = bhb.load("examples/spike/rules/timeline.bhb", bhb.Options {}) catch {
+            d => { std.sys.Stdio.eprintln(bhb.format_diagnostic(d)); return 1 }
+        }
+        let outcome = bhb.invoke(script, "timeline", [.Int(100), .Int(120), .Int(400)]) catch {
+            d => { std.sys.Stdio.eprintln(bhb.format_diagnostic(d)); return 1 }
+        }
+        let encoded = bhb.json(outcome.value) catch { d => { std.sys.Stdio.eprintln(bhb.format_diagnostic(d)); return 1 } }
+        std.sys.Stdio.write_out("$encoded\n") catch { std.sys.IoError { .. } => return 1 }
+    }
+    0
+}

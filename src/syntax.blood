@@ -99,6 +99,7 @@ priv struct Program {
     functions: Vec<Function> = [],
     function_ids: std.SecureMap<str, u64>,
     first_function: Vec<u64> = [],
+    sources: Vec<std.sys.Stat> = [],
     bytes: u64,
     seed: std.crypto.SipKey,
 }

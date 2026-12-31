@@ -1,0 +1,385 @@
+namespace bhb
+
+// Experimental embedding interface: references/implementations.md, Embedding
+
+/// A value passed to or returned from a script. Lists have keys 0, 1, 2 and so on in order.
+@derive(std.Eq, std.Show)
+pub enum Data { Null, Bool(bool), Int(i64), Float(f64), Text(Vec<u8>), List(Vec<Data>), Map(Vec<Entry>) }
+
+/// One key and value of an ordered map. Integer-like text keys become integers, as in PHP.
+@derive(std.Eq, std.Show)
+pub struct Entry { pub key: Key, pub value: Data }
+
+@derive(std.Eq, std.Show)
+pub enum Key { Int(i64), Text(Vec<u8>) }
+
+/// Where time() and date() read the current time.
+@derive(Copy, std.Eq, std.Show)
+pub enum TimeSource { Denied, System, Fixed(i64) }
+
+/// What a script may reach beyond its arguments. Everything is denied by default.
+@derive(Copy, std.Eq, std.Show)
+pub struct Grants {
+    pub read_files: bool = false,
+    pub write_files: bool = false,
+    pub database: bool = false,
+    pub time: TimeSource = .Denied,
+}
+
+pub struct Options {
+    /// The data folder for file functions and SQLite, relative to the script's folder unless absolute.
+    pub data: str = "data",
+    pub grants: Grants = Grants {},
+    /// Execution steps per call, at most 20 million.
+    pub steps: u64 = 20_000_000,
+}
+
+@derive(std.Eq, std.Show)
+pub struct Diagnostic { pub file: str, pub line: u64, pub category: str, pub message: str }
+
+/// The result of one call. The script's output is collected separately from its return value.
+@derive(std.Eq, std.Show)
+pub struct Outcome { pub value: Data, pub output: Vec<u8>, pub exited: bool }
+
+@derive(Copy, std.Eq, std.Show)
+pub enum Effect { ReadFiles, WriteFiles, Database, Clock, Request }
+
+/// An operation a script may perform. A conditional use depends on runtime values and is checked when it runs.
+@derive(std.Eq, std.Show)
+pub struct Use { pub effect: Effect, pub operation: str, pub file: str, pub line: u64, pub function: str, pub conditional: bool, pub granted: bool }
+
+@derive(std.Eq, std.Show)
+pub struct Signature { pub name: str, pub parameters: Vec<str>, pub required: u64, pub file: str, pub line: u64, pub uses: Vec<Use> }
+
+/// What the host can learn about a script before running it. Describing an operation grants nothing.
+@derive(std.Eq, std.Show)
+pub struct Description { pub files: Vec<str>, pub functions: Vec<Signature>, pub top_level: Vec<Use> }
+
+pub struct Script {
+    priv path: str,
+    priv options: Options,
+    priv permissions: Permissions,
+    priv source: std.bytes.Bytes,
+    priv tree: Program,
+    priv names: Vec<str>,
+    priv inventory: Inventory,
+    priv site: u64,
+    priv interval: u64 = COLLECTION_INTERVAL,
+}
+
+priv fn diagnostic(names: Vec<str>, e: Error) -> Diagnostic {
+    let row = e.line & 0xffffffff
+    let file = names.get_cloned(e.line >> 32) ?? (names.get_cloned(0) ?? "")
+    Diagnostic { file, line: row, category: e.category.clone(), message: e.message.clone() }
+}
+
+priv fn host_error(file: str, category: str, message: str) -> Diagnostic {
+    Diagnostic { file: file.clone(), line: 0, category: category.clone(), message: message.clone() }
+}
+
+priv fn permissions_for(options: Options) -> Permissions {
+    let g = options.grants
+    Permissions {
+        read_files: g.read_files || g.write_files,
+        write_files: g.write_files,
+        database: g.database,
+        clock: match g.time { .Denied => ClockSource.Denied, .System => ClockSource.System, .Fixed(s) => ClockSource.Fixed(s) },
+        request: false,
+        steps: std.num.min(options.steps, STEP_LIMIT),
+    }
+}
+
+/// Parses and prepares a script and everything it includes. Call it again, or use refresh, after an edit.
+pub fn load(path: str, options: Options) -> Script needs { std.sys.Fs, std.sys.FsSys, std.sys.Random, std.os.Libc } fails { Diagnostic } {
+    let display = std.path.file_name(path) ?? "input"
+    let names: Vec<str> = [display.clone()]
+    let seed = std.crypto.SipKey.random() catch { std.os.Errno { .. } => fail host_error(display, "internal-error", "no random seed") }
+    let parent = std.path.parent(path) ?? "."
+    let app = if parent.is_empty() { "." } else { parent }
+    let compiled = try {
+        let fd = std.sys.Fs.open(path, .ReadNonBlock)?
+        defer std.sys.Fs.close_quiet(move fd)
+        let data = absolute_path(if options.data.starts_with("/") { options.data.clone() } else { std.path.join(app, options.data) })?
+        compile_entry(fd, app, data, seed, mut names)?
+    } catch {
+        std.sys.IoError { .. } => fail host_error(display, "file-not-found", "cannot read $path"),
+        std.os.Errno { .. } => fail host_error(display, "file-not-found", "cannot access the application directory"),
+        Error { line, category, message, .. } => fail diagnostic(names, Error { line, category, message }),
+    }
+    let (source, tree) = move compiled
+    let site = tree.nodes.len()
+    tree.nodes.push(Node { line: 0, op: .Skip, depth: 0, next: NONE, target: NONE, dest: site })
+    tree.initial.push(.Missing)
+    let inventory = inventory(tree)
+    Script { path: path.clone(), permissions: permissions_for(options), options: Options { data: options.data.clone(), grants: options.grants, steps: options.steps }, source: move source, tree: move tree, names: move names, inventory: move inventory, site }
+}
+
+/// Reloads the script if the entry file or an included file changed. On failure the previous version stays in place.
+pub fn refresh(mut script: Script) -> bool needs { std.sys.Fs, std.sys.FsSys, std.sys.Random, std.os.Libc } fails { Diagnostic } {
+    if !changed(script) { return false }
+    let next = load(script.path, script.options)?
+    script = move next
+    true
+}
+
+priv fn changed(script: Script) -> bool needs { std.sys.Fs } {
+    let app = std.path.parent(script.path) ?? "."
+    for i in 0..script.tree.sources.len() {
+        let path = if i == 0 { script.path.clone() } else { std.path.join(if app.is_empty() { "." } else { app }, script.names[i]) }
+        let before = script.tree.sources[i]
+        let now = std.sys.Fs.stat(path) catch { std.sys.IoError { .. } => return true }
+        if now.len != before.len || now.modified != before.modified || now.inode != before.inode || now.dev != before.dev { return true }
+    }
+    false
+}
+
+priv fn public_effect(c: Capability) -> Effect {
+    match c { .ReadFiles => .ReadFiles, .WriteFiles => .WriteFiles, .Database => .Database, .Clock => .Clock, .Request => .Request }
+}
+
+priv fn public_uses(script: Script, uses: Vec<ScriptUse>) -> Vec<Use> {
+    let out: Vec<Use> = []
+    for u in uses {
+        out.push(Use {
+            effect: public_effect(u.capability),
+            operation: u.operation.clone(),
+            file: script.names.get_cloned(u.line >> 32) ?? "",
+            line: u.line & 0xffffffff,
+            function: if u.function == NONE { "" } else { script.tree.functions[u.function].name.clone() },
+            conditional: u.conditional,
+            granted: granted(script.permissions, u.capability),
+        })
+    }
+    out
+}
+
+/// Lists the functions a host can call and the operations each could reach, including through calls and includes.
+pub fn describe(script: Script) -> Description {
+    let tree = script.tree
+    let top = tree.functions.len()
+    let functions: Vec<Signature> = []
+    for f in 0..tree.functions.len() {
+        let fun = tree.functions[f]
+        if fun.file == NONE { continue }
+        let parameters: Vec<str> = []
+        for i in 0..fun.parameters { parameters.push(tree.names[fun.locals[i]].clone()) }
+        let line = tree.nodes[fun.skip].line
+        functions.push(Signature {
+            name: fun.name.clone(),
+            parameters: move parameters,
+            required: fun.required,
+            file: script.names.get_cloned(line >> 32) ?? "",
+            line: line & 0xffffffff,
+            uses: public_uses(script, uses_from(tree, script.inventory, [f])),
+        })
+    }
+    Description { files: script.names.clone(), functions: move functions, top_level: public_uses(script, uses_from(tree, script.inventory, [top])) }
+}
+
+/// Runs the file's top level, then calls the named function with the arguments. An empty name runs only the top level.
+pub fn invoke(script: Script, function: str, args: Vec<Data>) -> Outcome needs { std.sys.Fs, std.sys.Clock, std.os.Libc, Directory } fails { Diagnostic } {
+    let tree = script.tree
+    let roots: Vec<u64> = [tree.functions.len()]
+    let id = NONE
+    if !function.is_empty() {
+        let word = std.text.ascii_lower_str(function)
+        id = tree.function_ids.get_cloned(word) ?? NONE
+        if id == NONE || tree.functions[id].file == NONE {
+            fail host_error(script.names[0], "unknown-function", "unknown function ${display_name(function)}")
+        }
+        let fun = tree.functions[id]
+        check_call(fun, args.len(), tree.nodes[fun.skip].line) catch { e => fail diagnostic(script.names, e) }
+        roots.push(id)
+    }
+    let result = try {
+        check_uses(uses_from(tree, script.inventory, roots), script.permissions)?
+        if script.permissions.database {
+            provide { LocalDatabase(tree.data, tree.seed) } { run_call(script, id, args)? }
+        } else {
+            provide { DeniedDatabase } { run_call(script, id, args)? }
+        }
+    } catch {
+        Error { line, category, message, .. } => fail diagnostic(script.names, Error { line, category, message }),
+    }
+    result
+}
+
+/// Runs the file's top level only, as bhb run does, and collects its output.
+pub fn run(script: Script) -> Outcome needs { std.sys.Fs, std.sys.Clock, std.os.Libc, Directory } fails { Diagnostic } {
+    invoke(script, "", [])?
+}
+
+priv fn run_call(script: Script, function: u64, args: Vec<Data>) -> Outcome needs { std.sys.Clock, std.os.Libc, Database } fails { Error } {
+    let tree = script.tree
+    let st = fresh_state(tree, script.interval, script.permissions)
+    resume(mut st, script.source, tree, script.interval, tree.entry)?
+    let result = Value.Null
+    if function != NONE && !st.exited {
+        let values: Vec<Value> = []
+        for a in args { values.push(script_value(mut st, a, 0)?) }
+        let pc = enter_host(mut st, tree, script.site, tree.functions[function], values)?
+        resume(mut st, script.source, tree, script.interval, pc)?
+        result = st.regs[script.site]
+    }
+    let budget: u64 = 0
+    let value = host_data(st, result, 0, mut budget)?
+    Outcome { value: move value, output: std.bytes.Bytes.into_vec(move st.output), exited: st.exited }
+}
+
+priv const EXCHANGE_DEPTH: u64 = 512
+
+priv fn exchange_depth(depth: u64) fails { Error } {
+    if depth >= EXCHANGE_DEPTH {
+        fail Error { line: 0, category: "depth-limit", message: "values exchanged with the host nest at most $EXCHANGE_DEPTH levels" }
+    }
+}
+
+priv fn script_value(mut st: State, data: Data, depth: u64) -> Value fails { Error } {
+    exchange_depth(depth)?
+    match data {
+        .Null => .Null,
+        .Bool(b) => .Boolean(b),
+        .Int(i) => .Numeric(.Integer(i)),
+        .Float(x) => .Numeric(.Float(x)),
+        .Text(bytes) => script_text(mut st, bytes)?,
+        .List(items) => {
+            let id = new_array(mut st, 0)?
+            for item in items {
+                let v = script_value(mut st, item, depth + 1)?
+                let _ = put(mut st, id, .Missing, v, 0)?
+            }
+            .Array(id)
+        },
+        .Map(entries) => {
+            let id = new_array(mut st, 0)?
+            for entry in entries {
+                let key = match entry.key {
+                    .Int(i) => Value.Numeric(.Integer(i)),
+                    .Text(bytes) => normalize(st, script_text(mut st, bytes)?, 0)?,
+                }
+                let v = script_value(mut st, entry.value, depth + 1)?
+                let _ = put(mut st, id, key, v, 0)?
+            }
+            .Array(id)
+        },
+    }
+}
+
+priv fn script_text(mut st: State, bytes: Vec<u8>) -> Value fails { Error } {
+    let b = std.bytes.Bytes.with_capacity(bytes.len())
+    b.push_bytes(bytes)
+    string_value(mut st, move b, false, 0)?
+}
+
+priv fn host_data(st: State, value: Value, depth: u64, mut budget: u64) -> Data fails { Error } {
+    exchange_depth(depth)?
+    budget += 32
+    check_memory(budget, 0)?
+    match value {
+        .Missing | .Null => .Null,
+        .Boolean(b) => .Bool(b),
+        .Numeric(.Integer(i)) => .Int(i),
+        .Numeric(.Float(x)) => .Float(x),
+        .Text { id, .. } => {
+            budget += st.strings[id].len()
+            check_memory(budget, 0)?
+            .Text(st.strings[id].view_of().to_vec())
+        },
+        .Array(id) => {
+            let a = st.arrays[id]
+            if list_shape(a) {
+                let items: Vec<Data> = []
+                for v in a.values {
+                    if v is .Missing { continue }
+                    items.push(host_data(st, v, depth + 1, mut budget)?)
+                }
+                return .List(move items)
+            }
+            let entries: Vec<Entry> = []
+            for i in 0..a.values.len() {
+                if a.values[i] is .Missing { continue }
+                let key = match key_at(a, i) {
+                    .Text { id: k, .. } => Key.Text(st.strings[k].view_of().to_vec()),
+                    .Numeric(.Integer(n)) => Key.Int(n),
+                    _ => Key.Int(i.to_i64()),
+                }
+                entries.push(Entry { key, value: host_data(st, a.values[i], depth + 1, mut budget)? })
+            }
+            .Map(move entries)
+        },
+        .Connection(_) | .Statement(_) => fail type_error(0, "a PDO handle cannot be returned to the host"),
+        .Exception(_) => fail type_error(0, "an exception cannot be returned to the host"),
+    }
+}
+
+priv layer DeniedDatabase: Database {
+    fn open(name: str, budget: DatabaseBudget, line: u64) -> u64 fails { Error } { fail denied(line, "PDO", "database access") }
+    fn check(conn: u64, sql: str, write: bool, count: u64, mut budget: DatabaseBudget, line: u64) fails { Error } { fail denied(line, "PDO", "database access") }
+    fn execute(conn: u64, sql: str, write: bool, params: Vec<SqlParameter>, mut budget: DatabaseBudget, line: u64) -> SqlRows fails { Error } { fail denied(line, "PDO", "database access") }
+    fn transaction(conn: u64, action: Transaction, mut budget: DatabaseBudget, line: u64) fails { Error } { fail denied(line, "PDO", "database access") }
+    fn last_insert_id(conn: u64, budget: DatabaseBudget, line: u64) -> i64 fails { Error } { fail denied(line, "PDO", "database access") }
+}
+
+/// Encodes a value as JSON, as json_encode does without flags.
+pub fn json(data: Data) -> str fails { Diagnostic } {
+    let out = std.bytes.Bytes.new()
+    json_data(mut out, data, 0) catch { Error { line, category, message, .. } => fail Diagnostic { file: "", line: 0, category, message } }
+    out.to_str() catch { std.Malformed { .. } => fail host_error("", "json-syntax", "invalid UTF-8") }
+}
+
+priv fn json_data(mut out: std.bytes.Bytes, data: Data, depth: u64) fails { Error } {
+    if depth > 512 { fail Error { line: 0, category: "json-syntax", message: "Maximum stack depth exceeded" } }
+    match data {
+        .Null => out.push_str("null"),
+        .Bool(b) => out.push_str(if b { "true" } else { "false" }),
+        .Int(i) => out.push_i64(i),
+        .Float(x) => json_float(mut out, x, false, 0)?,
+        .Text(bytes) => { let used = out.len(); json_text(mut out, bytes, 0, used, 0)? },
+        .List(items) => {
+            out.push_byte('[')
+            for i in 0..items.len() {
+                if i > 0 { out.push_byte(',') }
+                json_data(mut out, items[i], depth + 1)?
+            }
+            out.push_byte(']')
+        },
+        .Map(entries) => {
+            out.push_byte('{')
+            for i in 0..entries.len() {
+                if i > 0 { out.push_byte(',') }
+                match entries[i].key {
+                    .Int(n) => {
+                        out.push_byte('"')
+                        out.push_i64(n)
+                        out.push_byte('"')
+                    },
+                    .Text(k) => { let used = out.len(); json_text(mut out, k, 0, used, 0)? },
+                }
+                out.push_byte(':')
+                json_data(mut out, entries[i].value, depth + 1)?
+            }
+            out.push_byte('}')
+        },
+    }
+}
+
+/// Text from a str, for building arguments.
+pub fn text(s: str) -> Data { .Text(std.bytes.of_str(s)) }
+
+/// The value stored under a text key of a map, or under an index of a list.
+pub fn value_at(data: Data, key: str) -> Option<Data> {
+    if data is .Map(entries) {
+        for entry in entries {
+            if entry.key is .Text(k) && std.bytes.cmp(k, key) is .Equal { return .Some(entry.value.clone()) }
+            if entry.key is .Int(n) && "$n" == key { return .Some(entry.value.clone()) }
+        }
+    }
+    if data is .List(items) {
+        let i = std.num.parse_u64(key) ?? return .None
+        if i < items.len() { return .Some(items[i].clone()) }
+    }
+    .None
+}
+
+/// The diagnostic in the CLI's format: FILE:LINE: CATEGORY: MESSAGE.
+pub fn format_diagnostic(d: Diagnostic) -> str { "${d.file}:${d.line}: ${d.category}: ${d.message}" }

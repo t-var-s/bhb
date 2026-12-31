@@ -84,7 +84,7 @@ priv fn format_date(format: [u8], timestamp: i64, used: u64, line: u64) -> std.b
 priv fn date_call(mut st: State, args: Vec<u64>, line: u64) -> Value needs { std.sys.Clock } fails { Error } {
     let format = string_arg(mut st, st.regs[args[0]], line)?
     check_date_format(st.strings[format], line)?
-    let timestamp = if args.len() == 1 || st.regs[args[1]] is .Null { unix_time() }
+    let timestamp = if args.len() == 1 || st.regs[args[1]] is .Null { script_time(st, line)? }
         else { integer_arg(st, st.regs[args[1]], line)? }
     let out = format_date(st.strings[format], timestamp, st.used + st.output.len(), line)?
     string_value(mut st, move out, false, line)?

@@ -1,0 +1,37 @@
+namespace bhb
+
+@derive(Copy)
+priv enum ClockSource { Denied, System, Fixed(i64) }
+
+// references/implementations.md, Embedding
+@derive(Copy)
+priv struct Permissions {
+    read_files: bool = true,
+    write_files: bool = true,
+    database: bool = true,
+    clock: ClockSource = .System,
+    request: bool = true,
+    steps: u64 = STEP_LIMIT,
+}
+
+priv fn denied(line: u64, operation: str, capability: str) -> Error {
+    Error { line, category: "permission-denied", message: "$operation needs $capability, which the host did not grant" }
+}
+
+priv fn script_time(st: State, line: u64) -> i64 needs { std.sys.Clock } fails { Error } {
+    match st.permissions.clock {
+        .System => unix_time(),
+        .Fixed(seconds) => seconds,
+        .Denied => fail denied(line, "reading the current time", "the clock"),
+    }
+}
+
+priv fn check_builtin(st: State, function: Builtin, line: u64) fails { Error } {
+    let p = st.permissions
+    match function {
+        .ReadFile | .FileExists => if !p.read_files { fail denied(line, canonical(function), "read access to files") },
+        .WriteFile | .DeleteFile => if !p.write_files { fail denied(line, canonical(function), "write access to files") },
+        .Header | .Status | .Body => if !p.request { fail denied(line, canonical(function), "an HTTP request") },
+        _ => (),
+    }
+}

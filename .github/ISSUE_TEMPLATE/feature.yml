@@ -1,0 +1,33 @@
+name: Feature request
+description: Something BHB cannot do yet
+labels: [enhancement]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        No new features are added until Blood becomes predictable, as described in [specifications.md](https://github.com/t-var-s/bhb/blob/main/references/specifications.md), under Keeping up with Blood. Requests are still welcome: they show what people need once that changes. Check the deferred and out-of-scope lists there, and [what comes next](https://github.com/t-var-s/bhb/blob/main/references/plans/exploration.md), before opening one.
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem
+      description: What are you trying to do, and what gets in the way today?
+    validations:
+      required: true
+  - type: textarea
+    id: example
+    attributes:
+      label: Example
+      description: A short .bhb file showing how you would like to write it, and what it should output. No patches or implementation plans.
+      render: php
+  - type: textarea
+    id: workaround
+    attributes:
+      label: Workarounds
+      description: What you do instead today, if anything.
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Checks
+      options:
+        - label: I searched open and closed issues for duplicates.
+          required: true

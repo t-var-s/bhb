@@ -150,6 +150,10 @@ database_processes.py checks isolation, recovery and shutdown of the database pr
 - bench/: cold start, escaped template rendering, the Bloodbook server comparison, bsqlite without BHB in bench/sqlite and bhb cgi behind Apache in bench/apache.py
 - bin/blood: the only way this project runs Blood; it checks the version pinned in toolchain.yaml and keeps Blood offline
 
+## Contributing
+
+BHB accepts issues but not pull requests. Please report bugs and differences from PHP with the issue templates, and read [.github/CONTRIBUTING.md](.github/CONTRIBUTING.md) first. Report vulnerabilities privately, as described in [.github/SECURITY.md](.github/SECURITY.md).
+
 ## License
 
 MIT, see LICENSE.

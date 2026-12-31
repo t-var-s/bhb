@@ -1,0 +1,55 @@
+name: Difference from PHP
+description: A name BHB shares with PHP gives a different result than in PHP
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        A name BHB shares with PHP should mean exactly what it means in PHP. Some differences are on purpose: BHB stops where PHP only warns or reports a deprecation, escapes <?= ?> for HTML, and gives a new name to anything that behaves differently. These are described in [specifications.md](https://github.com/t-var-s/bhb/blob/main/references/specifications.md), under Relationship to PHP.
+
+        Code PHP accepts but BHB refuses during parsing is unsupported, not a difference. Use a feature request for that.
+  - type: input
+    id: commit
+    attributes:
+      label: Commit
+      description: Output of git rev-parse --short HEAD.
+    validations:
+      required: true
+  - type: input
+    id: php-version
+    attributes:
+      label: PHP version
+      description: Output of php --version.
+    validations:
+      required: true
+  - type: textarea
+    id: program
+    attributes:
+      label: Program
+      description: The shortest file that gives different output. It should run without errors in both.
+      render: php
+    validations:
+      required: true
+  - type: textarea
+    id: bhb-output
+    attributes:
+      label: BHB output
+      description: From build/bhb run FILE.
+      render: text
+    validations:
+      required: true
+  - type: textarea
+    id: php-output
+    attributes:
+      label: PHP output
+      description: From php FILE.
+      render: text
+    validations:
+      required: true
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Checks
+      options:
+        - label: I searched open and closed issues for duplicates.
+          required: true

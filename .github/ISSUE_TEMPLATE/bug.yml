@@ -1,0 +1,64 @@
+name: Bug
+description: BHB crashes, refuses valid code, gives a wrong result or a misleading error
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        BHB accepts issues but not pull requests, and patches or suggested code in issues are not applied. Describe the problem and how to reproduce it. See [CONTRIBUTING.md](https://github.com/t-var-s/bhb/blob/main/.github/CONTRIBUTING.md).
+
+        Security problem? Report it privately, as described in [SECURITY.md](https://github.com/t-var-s/bhb/blob/main/.github/SECURITY.md).
+  - type: input
+    id: commit
+    attributes:
+      label: Commit
+      description: Output of git rev-parse --short HEAD. Please check the latest commit on main first.
+    validations:
+      required: true
+  - type: input
+    id: platform
+    attributes:
+      label: Platform
+      description: Operating system and architecture, for example macOS 26 arm64 or Ubuntu 24.04 x86-64. Add clang --version if the build fails.
+    validations:
+      required: true
+  - type: textarea
+    id: command
+    attributes:
+      label: Command
+      description: What you ran, with its options.
+      render: sh
+      placeholder: build/bhb run repro.bhb
+    validations:
+      required: true
+  - type: textarea
+    id: reproduction
+    attributes:
+      label: Smallest reproduction
+      description: The shortest .bhb file that shows the problem. For bhb serve, add the request you sent.
+      render: php
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected
+    validations:
+      required: true
+  - type: textarea
+    id: actual
+    attributes:
+      label: Actual
+      description: Full output, including the error category and line.
+      render: text
+    validations:
+      required: true
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Checks
+      options:
+        - label: I searched open and closed issues for duplicates.
+          required: true
+        - label: This is not a difference BHB makes on purpose, such as stopping where PHP only warns.
+          required: true

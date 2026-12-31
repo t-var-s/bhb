@@ -18,12 +18,10 @@ BHB is not PHP and does not yet run PHP files. It escapes HTML by default, stops
 
 - BHB starts in about 1 ms, 20 to 30 times as fast as PHP, so short scripts finish quickly.
 - It renders HTML about as fast as PHP with OPcache.
-- Once running, PHP is faster. It is quicker at long loops and calculations, and its web server answers two to four times as many requests, whether they read or write a database. Where each commit waits for the disk, as on the Linux test machine, both write at about the same rate. BHB starts a fresh process for every web request, which keeps requests isolated from each other.
+- Once running, PHP is faster. It is quicker at long loops and calculations, and its web server answers two to four times as many requests, whether they read or write a database. Where each commit waits for the disk, as on the Linux test machine, both write at about the same rate one at a time. BHB starts a fresh process for every web request, which keeps requests isolated from each other.
 - BHB's web server keeps database connections open between requests, so writes cost about as much as reads.
 
 Every result and its conditions are in [references/benchmarks.md](references/benchmarks.md).
-
-
 
 ## Limited access
 
@@ -51,10 +49,9 @@ This protects against mistakes. It is not yet a safe way to run code you do not 
 
 ## Status
 
-This is an early experiment, not ready for real applications. The first version is feature-complete. It can run a small CRUD application: [Bloodbook](#try-bloodbook), a contact directory with search, sorting, pages, notes and a JSON list, served by BHB's own web server and stored in SQLite. There are no sessions, logins or CSRF protection yet. Unsupported code is refused during parsing. 
+This is an early experiment, not ready for real applications. The first version is feature-complete. It can run a small CRUD application: [Bloodbook](#try-bloodbook), a contact directory with search, sorting, pages, notes and a JSON list, served by BHB's own web server and stored in SQLite. There are no sessions, logins or CSRF protection yet. Unsupported code is refused during parsing.
 
-Blood is very young and changes constantly, so BHB keeps a small scope and adds nothing beyond it until Blood becomes more predictable.
-What comes next is planned in [references/plans/exploration.md](references/plans/exploration.md).
+Blood is very young and changes constantly, so BHB keeps a small scope and adds nothing beyond it until Blood becomes more predictable. What comes next is planned in [references/plans/exploration.md](references/plans/exploration.md).
 
 
 ## Build
@@ -68,7 +65,7 @@ bin/blood build --release -o build/bhb
 build/bhb run bench/hello.bhb
 ```
 
-This downloads the pinned Blood compiler, checks its SHA-256 and builds BHB with it. Everything stays inside the project, except for a cache in ~/.cache/bhb. Set BHB_CACHE_DIR to move it to another folder outside the checkout. The details are in [references/implementations.md](references/implementations.md).
+This downloads the pinned Blood compiler, checks its SHA-256 and builds BHB with it. Everything stays inside the project, except for a cache in ~/.cache/bhb. Set BHB_CACHE_DIR to move it to another folder outside the checkout. The tests and benchmarks also use uv's cache and the system's temporary folder, which UV_CACHE_DIR and TMPDIR move. Where /tmp is a RAM disk, as on many Linux systems, benchmark databases there pay nothing for disk flushes. The details are in [references/implementations.md](references/implementations.md).
 
 ## Use BHB
 
@@ -144,7 +141,7 @@ database_processes.py checks isolation, recovery and shutdown of the database pr
 - references/blood.md: what we know about Blood, why BHB starts from a value-only subset of PHP, and the risks that come with the choice
 - src/: the interpreter, CLI and local HTTP server
 - tests/: the test runner, the list of cases that pass today, and BHB's canonical names defined in PHP for the oracle
-- bench/: cold start, escaped template rendering and the Bloodbook server comparison
+- bench/: cold start, escaped template rendering, the Bloodbook server comparison, bsqlite without BHB in bench/sqlite and bhb cgi behind Apache in bench/apache.py
 - bin/blood: the only way this project runs Blood; it checks the version pinned in toolchain.yaml and keeps Blood offline
 
 ## License

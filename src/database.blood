@@ -47,10 +47,6 @@ priv fn close_file(move writer: DatabaseFile) needs { std.sys.Fs, std.os.Libc, D
     std.os.DirFd.close_quiet(move dir)
 }
 
-priv fn close_files(move files: Vec<DatabaseFile>) needs { std.sys.Fs, std.os.Libc, Directory } {
-    Vec.drain_with(move files) { move w => close_file(move w) }
-}
-
 priv fn open_database(dir: std.os.DirFd, root: str, name: str, key: std.crypto.SipKey, write: bool, line: u64)
     -> bsqlite.Database needs { std.sys.Fs, std.sys.Clock, std.os.Libc, Directory } fails { Error } {
     enter(dir, line)?
@@ -63,11 +59,11 @@ priv fn open_database(dir: std.os.DirFd, root: str, name: str, key: std.crypto.S
             else { bsqlite.Database.open_with_key(path, key)? }
         } catch {
             bsqlite.Error.Busy => {
-                if std.sys.Clock.now() - start >= 5000000000 { fail sql_error(line, "database is locked", .Busy) }
+                if std.sys.Clock.now() - start >= 5000000000 { fail sql_error(line, "database is locked") }
                 std.sys.Clock.sleep(std.time.millis(2))
                 continue
             },
-            e => fail sql_error(line, bsqlite.error_text(e), e),
+            e => fail engine_error(line, e),
         }
         let check = try database_identity(root, name, line)
         if !(check is .Ok(after) && after.parent == before.parent && (before.file.is_none() || before.file == after.file)) {
@@ -80,7 +76,7 @@ priv fn open_database(dir: std.os.DirFd, root: str, name: str, key: std.crypto.S
         let _ = db.exec(setup) catch {
             e => {
                 db.close()
-                fail sql_error(line, bsqlite.error_text(e), e)
+                fail engine_error(line, e)
             },
         }
         if before.file.is_none() {
@@ -97,65 +93,137 @@ priv fn open_database(dir: std.os.DirFd, root: str, name: str, key: std.crypto.S
 @derive(Copy)
 priv struct Reader { connection: u64, location: Location }
 
-priv fn release_reader(mut st: State, mut files: Vec<DatabaseFile>)
-    needs { std.sys.Fs, std.os.Libc, Directory } {
-    if st.reader.is_none() { return }
-    st.reader = .None
-    let file = files.pop_linear() ?? return
+priv fn database_error(db: bsqlite.Database, e: bsqlite.Error, line: u64) -> Error {
+    if e is .Constraint && db.last_constraint_kind() is .Some(kind) {
+        let label = match kind {
+            .ForeignKey => "FOREIGN KEY", .NotNull => "NOT NULL", .Unique => "UNIQUE",
+            .PrimaryKey | .RowId => "PRIMARY KEY", .Check => "CHECK", .Trigger => "trigger", .DataType => "datatype",
+        }
+        return sql_error(line, "$label constraint failed", .Constraint)
+    }
+    engine_error(line, e)
+}
+
+priv fn engine_error(line: u64, e: bsqlite.Error) -> Error {
+    sql_error(line, bsqlite.error_text(e), if e is .Constraint { .Constraint } else { .Usage })
+}
+
+priv struct Connection { name: str, writer: u64 = NONE }
+
+priv linear struct DatabaseSession {
+    files: Vec<DatabaseFile> = Vec.new_linear<DatabaseFile>(),
+    connections: Vec<Connection> = [],
+    reader: Option<Reader> = .None,
+    seed: std.crypto.SipKey,
+}
+
+priv fn close_session(move session: std.sync.Mutex<DatabaseSession>) needs { std.sys.Fs, std.os.Libc, Directory } {
+    close_databases(session.into_inner())
+}
+
+priv fn close_databases(move session: DatabaseSession) needs { std.sys.Fs, std.os.Libc, Directory } {
+    let DatabaseSession { files, .. } = move session
+    Vec.drain_with(move files) { move file => close_file(move file) }
+}
+
+priv fn new_session(seed: std.crypto.SipKey) -> std.sync.Mutex<DatabaseSession> {
+    std.sync.Mutex.new<DatabaseSession>(DatabaseSession { seed })
+}
+
+priv layer LocalDatabase(root: str, seed: std.crypto.SipKey): Database needs { std.sys.Fs, std.sys.Clock, std.os.Libc, Directory } {
+    let session: std.sync.Mutex<DatabaseSession> = new_session(seed)
+    defer close_session(move session)
+
+    fn open(name: str, line: u64) -> u64 fails { Error } {
+        let _ = database_identity(root, name, line)?
+        session.with { mut s =>
+            let conn = s.connections.len()
+            s.connections.push(Connection { name: name.clone() })
+            conn
+        }
+    }
+
+    fn check(conn: u64, sql: str, write: bool, count: u64, mut budget: DatabaseBudget, line: u64) fails { Error } {
+        session.with { mut s => try {
+            let slot = query_file(mut s, root, conn, write, mut budget, line)?
+            let _ = run_query(mut s.files[slot].db, sql, write, count, [], true, seed, mut budget, line)?
+        } }?
+    }
+
+    fn execute(conn: u64, sql: str, write: bool, params: Vec<SqlParameter>, mut budget: DatabaseBudget, line: u64) -> SqlRows fails { Error } {
+        session.with { mut s => try {
+            let slot = query_file(mut s, root, conn, write, mut budget, line)?
+            run_query(mut s.files[slot].db, sql, write, params.len(), params, false, seed, mut budget, line)?
+        } }?
+    }
+
+    fn transaction(conn: u64, action: Transaction, mut budget: DatabaseBudget, line: u64) fails { Error } {
+        session.with { mut s => try {
+            if !(action is .Begin) && s.connections[conn].writer == NONE { fail sql_error(line, "no active transaction") }
+            let slot = ensure_writer(mut s, root, conn, mut budget, line)?
+            let sql = match action { .Begin => "BEGIN IMMEDIATE", .Commit => "COMMIT", .Rollback => "ROLLBACK" }
+            s.files[slot].db.set_clock_wall_ns(std.sys.Clock.wall().ns)
+            let _ = s.files[slot].db.exec(sql) catch { e => fail database_error(s.files[slot].db, e, line) }
+        } }?
+    }
+
+    fn last_insert_id(conn: u64) -> i64 {
+        session.with { mut s =>
+            let writer = s.connections[conn].writer
+            if writer == NONE { 0i64 } else { s.files[writer].db.last_insert_rowid() }
+        }
+    }
+}
+
+priv fn release_reader(mut s: DatabaseSession) needs { std.sys.Fs, std.os.Libc, Directory } {
+    if s.reader.is_none() { return }
+    s.reader = .None
+    let file = s.files.pop_linear() ?? return
     close_file(move file)
 }
 
-priv fn open_file(mut st: State, mut files: Vec<DatabaseFile>, root: str, conn: u64, write: bool, line: u64)
+priv fn open_file(mut s: DatabaseSession, root: str, conn: u64, write: bool, line: u64)
     -> u64 needs { std.sys.Fs, std.sys.Clock, std.os.Libc, Directory } fails { Error } {
-    let slot = files.len_linear()
-    let dir = open_parent(database_folders(root), st.connections[conn].name, .Database, line)?
-    let db = open_database(dir, root, st.connections[conn].name, st.seed, write, line) catch {
+    let slot = s.files.len_linear()
+    let dir = open_parent(database_folders(root), s.connections[conn].name, .Database, line)?
+    let db = open_database(dir, root, s.connections[conn].name, s.seed, write, line) catch {
         e => { std.os.DirFd.close_quiet(move dir); fail e }
     }
-    files.push_linear(DatabaseFile { dir, db })
+    s.files.push_linear(DatabaseFile { dir, db })
     slot
 }
 
-priv fn ensure_writer(mut st: State, mut files: Vec<DatabaseFile>, root: str, conn: u64, line: u64)
+priv fn ensure_writer(mut s: DatabaseSession, root: str, conn: u64, mut budget: DatabaseBudget, line: u64)
     -> u64 needs { std.sys.Fs, std.sys.Clock, std.os.Libc, Directory } fails { Error } {
-    release_reader(mut st, mut files)
-    if st.connections[conn].writer != NONE {
-        let slot = st.connections[conn].writer
-        enter(files[slot].dir, line)?
+    release_reader(mut s)
+    if s.connections[conn].writer != NONE {
+        let slot = s.connections[conn].writer
+        enter(s.files[slot].dir, line)?
         return slot
     }
     let cost = 1_048_576u64
-    room(st, cost, line)?
-    let slot = open_file(mut st, mut files, root, conn, true, line)?
-    st.used += cost
-    st.database_bytes += cost
-    st.connections[conn].writer = slot
+    check_memory(MEMORY_LIMIT - budget.bytes + cost, line)?
+    let slot = open_file(mut s, root, conn, true, line)?
+    budget.bytes -= cost
+    budget.writer_bytes += cost
+    s.connections[conn].writer = slot
     slot
 }
 
-// references/implementations.md, SQLite
-priv fn query_file(mut st: State, mut files: Vec<DatabaseFile>, root: str, id: u64, line: u64)
+priv fn query_file(mut s: DatabaseSession, root: str, conn: u64, write: bool, mut budget: DatabaseBudget, line: u64)
     -> u64 needs { std.sys.Fs, std.sys.Clock, std.os.Libc, Directory } fails { Error } {
-    let conn = st.statements[id].connection
-    if st.connections[conn].writer == NONE && !st.statements[id].write {
-        let location = database_identity(root, st.connections[conn].name, line)?
+    if s.connections[conn].writer == NONE && !write {
+        let location = database_identity(root, s.connections[conn].name, line)?
         if !location.file.is_none() {
-            if st.reader is .Some(r) && r.connection == conn &&
+            if s.reader is .Some(r) && r.connection == conn &&
                 r.location.parent == location.parent && r.location.file == location.file {
-                return files.len_linear() - 1
+                return s.files.len_linear() - 1
             }
-            release_reader(mut st, mut files)
-            let slot = open_file(mut st, mut files, root, conn, false, line)?
-            st.reader = .Some(Reader { connection: conn, location })
+            release_reader(mut s)
+            let slot = open_file(mut s, root, conn, false, line)?
+            s.reader = .Some(Reader { connection: conn, location })
             return slot
         }
     }
-    ensure_writer(mut st, mut files, root, conn, line)?
-}
-
-priv fn query_database(mut st: State, mut files: Vec<DatabaseFile>, root: str, id: u64,
-    params: Vec<bsqlite.OwnedVal>, preparing: bool, line: u64)
-    needs { std.sys.Fs, std.sys.Clock, std.os.Libc, Directory } fails { Error } {
-    let slot = query_file(mut st, mut files, root, id, line)?
-    run_query(mut st, mut files[slot].db, id, params, preparing, line)?
+    ensure_writer(mut s, root, conn, mut budget, line)?
 }

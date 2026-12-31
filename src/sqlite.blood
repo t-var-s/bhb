@@ -1,0 +1,78 @@
+namespace bhb
+
+priv fn run_query(mut db: bsqlite.Database, sql: str, write: bool, count: u64, params: Vec<SqlParameter>,
+    preparing: bool, seed: std.crypto.SipKey, mut budget: DatabaseBudget, line: u64)
+    -> SqlRows needs { std.sys.Fs, std.sys.Clock } fails { Error } {
+    reserve_steps(mut budget, 1 + sql.len() / 128 + params.len(), line)?
+    db.set_clock_wall_ns(std.sys.Clock.wall().ns)
+    let stmt = db.prepare(sql) catch { e => fail database_error(db, e, line) }
+    let before_rows = budget
+    let result = try {
+        if stmt.parameter_count().to_u64() != count { fail unsupported(line, "this placeholder syntax, use ? or :name", false) }
+        if preparing { SqlRows {} } else { read_rows(mut db, mut stmt, params, seed, mut budget, line)? }
+    }
+    let end = if result is .Err(_) { bsqlite.Statement.cancel(move stmt, mut db) } else { bsqlite.Statement.finish(move stmt, mut db) }
+    match move end {
+        .Closed => {},
+        .Failed(e) => fail database_error(db, e, line),
+        .WrongOwner(x) => {
+            let _: () = loop(cur: bsqlite.Statement = move x) {
+                match move bsqlite.Statement.release_closed(move cur) {
+                    .None => break,
+                    .Some(next) => continue(move next),
+                }
+            }
+            fail sql_error(line, "statement owner changed")
+        },
+    }
+    let rows = result?
+    database_deadline(budget.deadline, line)?
+    budget = before_rows
+    if write && !preparing { rows.changes = db.changes() }
+    rows
+}
+
+priv fn reserve_string(mut budget: DatabaseBudget, len: u64, line: u64) fails { Error } {
+    reserve_bytes(mut budget, len + 48, line)?
+    reserve_steps(mut budget, len / 128, line)?
+}
+
+priv fn read_rows(mut db: bsqlite.Database, mut stmt: bsqlite.Statement, params: Vec<SqlParameter>,
+    seed: std.crypto.SipKey, mut budget: DatabaseBudget, line: u64) -> SqlRows needs { std.sys.Fs } fails { Error } {
+    for i in 0..params.len() {
+        let value: bsqlite.OwnedVal = match params[i] { .Null => .Null, .Text(text) => bsqlite.OwnedVal.text(text) }
+        stmt.bind((i + 1).to_u32(), value) catch { e => fail database_error(db, e, line) }
+    }
+    reserve_bytes(mut budget, 512, line)?
+    let rows = SqlRows {}
+    let count = 0u64
+    let row_bytes = 0u64
+    while (stmt.step(mut db) catch { e => fail database_error(db, e, line) }) is .Row {
+        if count % 256 == 0 { database_deadline(budget.deadline, line)? }
+        let n = stmt.column_count().to_u64()
+        reserve_steps(mut budget, n + 1, line)?
+        if count == 0 {
+            for i in 0..n {
+                let name = stmt.column_name(i.to_u32()) catch { e => fail database_error(db, e, line) }
+                reserve_string(mut budget, name.len(), 1)?
+                rows.columns.push(name.to_vec())
+            }
+            row_bytes = sql_row_bytes(rows.columns, seed)
+        }
+        reserve_bytes(mut budget, row_bytes, line)?
+        for i in 0..n {
+            let v = stmt.column(i.to_u32()) catch { e => fail database_error(db, e, line) }
+            rows.cells.push(match v {
+                .Null => .Null,
+                .Int(x) => .Integer(x),
+                .Real(x) => .Float(x),
+                .Text(b) | .Blob(b) => {
+                    reserve_string(mut budget, b.len(), line)?
+                    .Bytes(b.view_of().to_vec())
+                },
+            })
+        }
+        count += 1
+    }
+    rows
+}

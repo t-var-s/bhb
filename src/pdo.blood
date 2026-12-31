@@ -3,7 +3,6 @@ namespace bhb
 @derive(Copy)
 priv enum Method { Connect, Prepare, Begin, Commit, Rollback, LastId, Execute, Fetch, FetchAll, RowCount }
 
-priv struct Connection { name: str, writer: u64 = NONE }
 priv struct Query {
     connection: u64,
     sql: str,
@@ -39,19 +38,8 @@ priv fn pdo_node(mut tree: Program, method: Method, receiver: u64, arg: u64, lin
     add_node(mut tree, line, .Pdo { method, receiver, arg }, depth)?
 }
 
-priv fn sql_error(line: u64, move message: str, code: bsqlite.Error = .Usage) -> Error {
+priv fn sql_error(line: u64, move message: str, code: DatabaseError = .Usage) -> Error {
     Error { line, category: "database-error", message, database: .Some(code) }
-}
-
-priv fn database_error(db: bsqlite.Database, e: bsqlite.Error, line: u64) -> Error {
-    if e is .Constraint && db.last_constraint_kind() is .Some(kind) {
-        let label = match kind {
-            .ForeignKey => "FOREIGN KEY", .NotNull => "NOT NULL", .Unique => "UNIQUE",
-            .PrimaryKey | .RowId => "PRIMARY KEY", .Check => "CHECK", .Trigger => "trigger", .DataType => "datatype",
-        }
-        return sql_error(line, "$label constraint failed", e)
-    }
-    sql_error(line, bsqlite.error_text(e), e)
 }
 
 priv fn fetch_rows(mut st: State, id: u64, all: bool, line: u64) -> Value fails { Error } {
@@ -78,27 +66,19 @@ priv fn fetch_rows(mut st: State, id: u64, all: bool, line: u64) -> Value fails 
     .Boolean(false)
 }
 
-priv fn database_deadline(st: State, line: u64) fails { Error } {
-    if st.started != 0 && std.perf.now_ns() - st.started >= 24_000_000_000 {
-        fail Error { line, category: "time-limit", message: "database request exceeded 24 seconds" }
-    }
-}
-
-priv fn database_call(mut st: State, mut files: Vec<DatabaseFile>, root: str,
+priv fn database_call(mut st: State, root: str,
     method: Method, obj: Value, arg: Value, line: u64) -> Value
-    needs { std.sys.Fs, std.sys.Clock, std.os.Libc, Directory } fails { Error } {
-    database_deadline(st, line)?
+    needs { Database } fails { Error } {
+    database_deadline(st.deadline, line)?
     if method is .Connect {
         let .Text { id, .. } = arg else { fail type_error(line, "expected sqlite:NAME") }
         let dsn = path_text(database_folders(root), st.strings[id], 4103, line)?
         if !dsn.starts_with("sqlite:") { fail unsupported(line, "this DSN, use sqlite:NAME", false) }
         let name = dsn[7..].clone()
-        let _ = database_identity(root, name, line)?
-        let index = st.connections.len()
+        let index = Database.open(name, line)?
         let cost = name.len() + 192
         charge(mut st, cost, line)?
         st.database_bytes += cost
-        st.connections.push(Connection { name })
         return .Connection(index)
     }
     if method is .Fetch | .FetchAll | .RowCount | .Execute {
@@ -108,7 +88,11 @@ priv fn database_call(mut st: State, mut files: Vec<DatabaseFile>, root: str,
         let bound = if arg is .Missing { st.statements[id].params } else { share(mut st, arg) }
         let params = bindings(st, st.statements[id], bound, line)?
         st.statements[id].params = bound
-        query_database(mut st, mut files, root, id, params, false, line)?
+        let budget = database_budget(st)
+        let q = st.statements[id]
+        let result = try Database.execute(q.connection, q.sql, q.write, params, mut budget, line)
+        apply_budget(mut st, budget)
+        store_rows(mut st, id, result?, line)?
         return .Boolean(true)
     }
     let .Connection(conn) = obj else { fail type_error(line, "expected PDO") }
@@ -123,28 +107,26 @@ priv fn database_call(mut st: State, mut files: Vec<DatabaseFile>, root: str,
         scan_sql(mut q, line)?
         let extra = q.count * 128
         charge(mut st, cost + extra, line)?
+        let budget = database_budget(st)
+        let checked = try Database.check(conn, q.sql, q.write, q.count, mut budget, line)
+        apply_budget(mut st, budget)
+        if checked is .Err(e) {
+            st.used -= cost + extra
+            fail e
+        }
         st.database_bytes += cost + extra
         let index = st.statements.len()
         st.statements.push(move q)
-        query_database(mut st, mut files, root, index, [], true, line) catch {
-            e => {
-                st.statements.truncate(index)
-                st.used -= cost + extra
-                st.database_bytes -= cost + extra
-                fail e
-            },
-        }
         return .Statement(index)
     }
     if method is .LastId {
-        let writer = st.connections[conn].writer
-        let n = if writer == NONE { 0i64 } else { files[writer].db.last_insert_rowid() }
+        let n = Database.last_insert_id(conn)?
         return input_text(mut st, "$n")?
     }
-    if !(method is .Begin) && st.connections[conn].writer == NONE { fail sql_error(line, "no active transaction", .Transaction) }
-    let writer = ensure_writer(mut st, mut files, root, conn, line)?
-    let sql = match method { .Begin => "BEGIN IMMEDIATE", .Commit => "COMMIT", _ => "ROLLBACK" }
-    files[writer].db.set_clock_wall_ns(std.sys.Clock.wall().ns)
-    let _ = files[writer].db.exec(sql) catch { e => fail database_error(files[writer].db, e, line) }
+    let action: Transaction = match method { .Begin => .Begin, .Commit => .Commit, _ => .Rollback }
+    let budget = database_budget(st)
+    let result = try Database.transaction(conn, action, mut budget, line)
+    apply_budget(mut st, budget)
+    result?
     .Boolean(true)
 }

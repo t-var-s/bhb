@@ -46,13 +46,17 @@ priv fn normalize(st: State, v: Value, line: u64) -> Value fails { Error } {
         .Connection(_) | .Statement(_) | .Exception(_) | .Array(_) => fail type_error(line, "illegal array key"),
         .Text { id, .. } => {
             let b = st.strings[id].view_of()
-            if b.len() > 0 && b.len() <= 20 && (digit(b[0]) || b[0] == '-') && !(b.len() > 1 && (b[0] == '0' || b[0] == '-' && b[1] == '0')) {
-                let parsed: Option<i64> = try std.num.parse_i64_bytes(b)
-                if parsed is .Some(i) { return .Numeric(.Integer(i)) }
-            }
+            if integer_key(b) is .Some(i) { return .Numeric(.Integer(i)) }
             .Text { id, source: false }
         },
     }
+}
+
+priv fn integer_key(b: [u8]) -> Option<i64> {
+    if b.len() > 0 && b.len() <= 20 && (digit(b[0]) || b[0] == '-') && !(b.len() > 1 && (b[0] == '0' || b[0] == '-' && b[1] == '0')) {
+        return try std.num.parse_i64_bytes(b)
+    }
+    .None
 }
 
 priv fn key_at(a: Array, i: u64) -> Value {

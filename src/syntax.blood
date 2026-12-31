@@ -4,7 +4,10 @@ namespace bhb
 priv const MEMORY_LIMIT: u64 = 134_217_728
 priv const DEPTH_LIMIT: u64 = 4096
 
-priv struct Error { line: u64, category: str, message: str, database: Option<bsqlite.Error> = .None, fatal: bool = false, code: i64 = 0 }
+@derive(Copy)
+priv enum DatabaseError { Usage, Constraint }
+
+priv struct Error { line: u64, category: str, message: str, database: Option<DatabaseError> = .None, fatal: bool = false, code: i64 = 0 }
 
 priv fn syntax(line: u64, move message: str) -> Error {
     Error { line, category: "syntax-error", message }

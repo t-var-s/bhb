@@ -60,9 +60,9 @@ priv fn scan_sql(mut q: Query, line: u64) fails { Error } {
     }
 }
 
-priv fn bindings(st: State, q: Query, arg: Value, line: u64) -> Vec<bsqlite.OwnedVal> fails { Error } {
+priv fn bindings(st: State, q: Query, arg: Value, line: u64) -> Vec<SqlParameter> fails { Error } {
     room(st, q.count * 128, line)?
-    let values: Vec<bsqlite.OwnedVal> = []
+    let values: Vec<SqlParameter> = []
     let seen = Vec.filled(q.count, false)
     for _ in 0..q.count { values.push(.Null) }
     let mismatch = "parameter count or name does not match the SQL placeholders"
@@ -93,7 +93,7 @@ priv fn bindings(st: State, q: Query, arg: Value, line: u64) -> Vec<bsqlite.Owne
         let b = std.bytes.Bytes.new()
         append_text(mut b, st.strings, v, line)?
         let text = b.to_str() ?? fail sql_error(line, "SQL text parameters must be valid UTF-8")
-        values[slot] = bsqlite.OwnedVal.text(text)
+        values[slot] = .Text(move text)
     }
     values
 }

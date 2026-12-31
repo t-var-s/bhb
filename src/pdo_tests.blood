@@ -40,14 +40,16 @@ test "SQL parameters follow first appearance and ignore quoted and commented tex
         scan_sql(mut q, 1)?
         assert q.count == 4 && !q.write
         let params = bindings(st, q, st.vars[0], 1)?
-        assert params[0] is .Text(b) && std.bytes.cmp(b.view_of(), "42") is .Equal
-        assert params[1] is .Text(b) && std.bytes.cmp(b.view_of(), "1") is .Equal
+        assert params[0] is .Text(b) && b == "42"
+        assert params[1] is .Text(b) && b == "1"
         assert params[2] is .Text(b) && b.is_empty()
         assert params[3] is .Null
         let db = bsqlite.Database.open_memory_rw_with_key(st.seed)?
         defer db.close()
         st.statements.push(move q)
-        run_query(mut st, mut db, 0, params, false, 1)?
+        let budget = database_budget(st)
+        let result = run_query(mut db, st.statements[0].sql, false, 4, params, false, st.seed, mut budget, 1)?
+        store_rows(mut st, 0, move result, 1)?
         let row = fetch_rows(mut st, 0, false, 1)?
         let .Array(a) = row else { fail syntax(1, "expected a row") }
         assert st.arrays[a].count == 5
@@ -64,8 +66,8 @@ test "foreign key failures carry a database code without script exceptions" {
         let db = bsqlite.Database.open_memory_rw_with_key(st.seed)?
         defer db.close()
         let _ = db.exec("PRAGMA foreign_keys=ON; CREATE TABLE p(id INTEGER PRIMARY KEY); CREATE TABLE c(i REFERENCES p(id))")?
-        st.statements.push(Query { connection: 0, sql: "INSERT INTO c VALUES(5)", write: true, names: std.SecureMap.with_key(st.seed) })
-        let result = try run_query(mut st, mut db, 0, [], false, 1)
+        let budget = database_budget(st)
+        let result = try run_query(mut db, "INSERT INTO c VALUES(5)", true, 0, [], false, st.seed, mut budget, 1)
         assert result is .Err(e) && e.database is .Some(.Constraint) && e.message == "FOREIGN KEY constraint failed"
     }
 }
@@ -105,22 +107,87 @@ test "releasing the reader leaves writer indices and transactions intact" {
     provide { std.sys.Host, std.os.Libc, std.sys.FsSys, Directory } {
         let tree = compile_test("")?
         let st = execute("", tree)?
-        let files: Vec<DatabaseFile> = Vec.new_linear()
-        defer close_files(move files)
+        let session = DatabaseSession { seed: st.seed }
+        defer close_databases(move session)
+        let budget = database_budget(st)
         for _ in 0..2 {
             let dir = std.os.DirFd.open_dir(".")?
             let db = bsqlite.Database.open_memory_rw_with_key(st.seed) catch {
                 e => { std.os.DirFd.close_quiet(move dir); fail e }
             }
-            files.push_linear(DatabaseFile { dir, db })
+            session.files.push_linear(DatabaseFile { dir, db })
         }
-        let _ = files[0].db.exec("BEGIN IMMEDIATE")?
-        st.connections.push(Connection { name: "writer", writer: 0 })
+        let _ = session.files[0].db.exec("BEGIN IMMEDIATE")?
+        session.connections.push(Connection { name: "writer", writer: 0 })
         let location = Location { parent: std.sys.FileId { dev: 1, low: 2 }, file: .Some(std.sys.FileId { dev: 1, low: 3 }) }
-        st.reader = .Some(Reader { connection: 1, location })
-        assert ensure_writer(mut st, mut files, ".", 0, 1)? == 0
-        release_reader(mut st, mut files)
-        assert st.reader.is_none() && files.len_linear() == 1
-        assert files[0].db.is_in_transaction()
+        session.reader = .Some(Reader { connection: 1, location })
+        assert ensure_writer(mut session, ".", 0, mut budget, 1)? == 0
+        release_reader(mut session)
+        assert session.reader.is_none() && session.files.len_linear() == 1
+        assert session.files[0].db.is_in_transaction()
+    }
+}
+
+priv layer TestDatabase: Database {
+    fn open(name: str, line: u64) -> u64 {
+        assert name == "test.db" && line == 1
+        7
+    }
+    fn check(conn: u64, sql: str, write: bool, count: u64, mut budget: DatabaseBudget, line: u64) {
+        assert conn == 7 && sql == "SELECT ?" && !write && count == 1
+        assert budget.deadline != 0 && line == 1
+    }
+    fn execute(conn: u64, sql: str, write: bool, params: Vec<SqlParameter>, mut budget: DatabaseBudget, line: u64) -> SqlRows {
+        assert conn == 7 && sql == "SELECT ?" && !write && line == 1
+        assert params.len() == 1 && params[0] is .Text(s) && s == "42"
+        assert budget.bytes < MEMORY_LIMIT && budget.steps < STEP_LIMIT
+        SqlRows { columns: [[48], [97], [97]], cells: [.Integer(2), .Null, .Bytes([120])], changes: 3 }
+    }
+    fn transaction(conn: u64, action: Transaction, mut budget: DatabaseBudget, line: u64) {
+        assert conn == 7 && action is .Begin | .Rollback && line == 1 && budget.deadline != 0
+    }
+    fn last_insert_id(conn: u64) -> i64 {
+        assert conn == 7
+        11
+    }
+}
+
+test "PDO uses plain data from the supplied database and normalizes its column names" {
+    provide { std.sys.Host, std.os.Libc, TestDatabase } {
+        let src = r#"<?php $db=new PDO('sqlite:test.db'); $db->beginTransaction(); $q=$db->prepare('SELECT ?'); $q->execute([42]); $r=$q->fetch(PDO::FETCH_ASSOC); echo $r[0],$r['a'],$q->rowCount(),$db->lastInsertId(); $db->rollBack();"#
+        let tree = compile_test(src)?
+        let st = evaluate(src, tree, COLLECTION_INTERVAL, WebInput {})?
+        assert std.bytes.cmp(st.output, "2x311") is .Equal
+    }
+}
+
+test "SQLite stops before exceeding the evaluator's row budget and releases the statement" {
+    provide { std.sys.Host, std.os.Libc, std.sys.FsSys, Directory } {
+        let tree = compile_test("")?
+        let st = execute("", tree)?
+        let db = bsqlite.Database.open_memory_rw_with_key(st.seed)?
+        defer db.close()
+        for sql in ["SELECT 1 AS '0', 2 AS '1'", "SELECT 1 AS a, 2 AS a, 'text' AS b UNION ALL SELECT 3, 4, 'more'", "SELECT 1 AS '0', 2 AS b, 3 AS c, 4 AS d, 5 AS e, NULL AS f"] {
+            let budget = database_budget(st)
+            let before = budget
+            let rows = run_query(mut db, sql, false, 0, [], false, st.seed, mut budget, 5)?
+            assert budget.bytes == before.bytes && budget.steps == before.steps - 1
+            let id = st.statements.len()
+            st.statements.push(Query { connection: 0, sql: sql.clone(), names: std.SecureMap.with_key(st.seed) })
+            apply_budget(mut st, budget)
+            store_rows(mut st, id, move rows, 5)?
+            let after = database_budget(st)
+            let exact = DatabaseBudget { bytes: before.bytes - after.bytes, steps: before.steps - after.steps, deadline: 0 }
+            let small = DatabaseBudget { bytes: exact.bytes - 1, ..exact }
+            let memory = try run_query(mut db, sql, false, 0, [], false, st.seed, mut small, 5)
+            assert memory is .Err(e) && e.category == "memory-limit"
+            let short = DatabaseBudget { steps: exact.steps - 1, ..exact }
+            let steps = try run_query(mut db, sql, false, 0, [], false, st.seed, mut short, 5)
+            assert steps is .Err(e) && e.category == "step-limit"
+            let late = DatabaseBudget { deadline: std.perf.now_ns(), ..exact }
+            let time = try run_query(mut db, sql, false, 0, [], false, st.seed, mut late, 5)
+            assert time is .Err(e) && e.category == "time-limit"
+            let _ = run_query(mut db, sql, false, 0, [], false, st.seed, mut exact, 5)?
+        }
     }
 }

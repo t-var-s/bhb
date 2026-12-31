@@ -193,6 +193,53 @@ bhb serve DIRECTORY [--port N] [--data DIR] binds 127.0.0.1 on port 8080 by defa
 - Language errors, refused features, failed includes and evaluator limits end evaluation without running catch or finally. The type-error category also covers three fatal refusals, namely string offsets, server-owned headers and header limits. Input validation precedes execution and final response validation follows it. Exit ends the response immediately. A caught failure preserves output and earlier side effects. Operations that borrow a buffer from a variable restore it before propagating a failure.
 - An uncaught built-in failure retains its original category, line and message even after a rethrow. An uncaught script exception reports uncaught-exception at the constructor with the class and message. Diagnostic text uses replacement characters for malformed UTF-8 and is bounded to 64 KiB. The stored message remains available in full to a catch.
 
+## Embedding
+
+An experimental interface lets a Blood application load a BHB file and call one of its functions. It answers questions in the [exploration plan](plans/exploration.md#2-call-a-bhb-function-from-blood) and can change or disappear. The public items live in [src/embed.blood](../src/embed.blood). The [example host](../examples/host/README.md) uses only those items, and the [embedding skill](../skills/bhb-embed/SKILL.md) documents them for agents.
+
+### Package and services
+
+- The interface is part of the bhb package. Blood checks package capabilities against the manifest, so a dependent package grants bhb every capability its CLI and server declare, including .Net, .Process and .Scheduler. Authority at run time still comes from the services the host provides and the needs of each function. Moving the CLI and server into their own package would narrow the grant, at the cost of making many interpreter items public.
+- Blood links only reachable code. A minimal host that calls invoke links the interpreter without SQLite. invoke_with_database also links bsqlite, which accounts for most of the size of the CLI. See [Embedding](benchmarks.md#embedding) in the benchmarks.
+- load and refresh need std.sys.Fs, std.sys.FsSys, std.sys.Random and std.os.Libc. invoke needs std.sys.Clock and std.os.Libc. invoke_with_database also needs std.sys.Fs and bhb.Directory, BHB's extern service for fchdir. Blood lets only main and tests provide an extern service, so Directory is public and the host provides it. Providing std.os.Libc requires ffi: Ffi {} in the host's manifest and allow_ffi on its bhb dependency.
+- The names share the bhb namespace with the interpreter. A separate namespace such as bhb.embed would need every interpreter item it uses written with its full name.
+
+### Calling convention
+
+- load reads the entry file and its literal includes, parses and prepares them once and appends one inert node to the program. The program's last register then receives the value of a host call.
+- invoke builds a fresh request state, runs the entry file's top level and then calls the named function. An empty name runs only the top level. Function names are case-insensitive. A missing function is unknown-function and a wrong number of arguments is argument-count at the declaration, both before anything runs.
+- The call pushes a frame whose return site is that inert node, binds the converted arguments to the parameter slots and resumes dispatch at the function body. The ordinary return path writes the result to the node's register and continues at NONE, which ends dispatch. Uncaught exceptions, limits and language errors reach the host as diagnostics. exit ends the call with a null value and sets exited. A top-level exit skips the function.
+- The frame saves no register prefix and has no enclosing foreach, so the collector treats it like any other frame. The Blood tests repeat a call with collection at every loop back-edge.
+- The outcome holds the returned value, the collected output and whether the script exited. The host decides whether output, the value or both matter. Templates print and return null, transformations return arrays and rules return booleans.
+- Diagnostics carry the file name relative to the script's folder, the line, the category from tests.yaml and the message. Line 0 means the problem has no source location, such as an unknown function.
+
+### Values
+
+- Data has Null, Bool, Int, Float, Text with bytes, List and Map with ordered entries. Keys are integers or byte strings. Text keys follow PHP key normalization on the way in, so "7" becomes 7.
+- A returned array becomes a List when its keys are 0, 1, 2 and so on in order, as json_encode decides between an array and an object. Otherwise it becomes a Map. Holes left by unset are skipped.
+- Arguments are copied into request storage and charged to the memory estimate. Results are copied out with a separate budget equal to the memory limit, because arrays that share storage inside the script become independent copies. Both directions refuse more than 512 levels of nesting. PDO handles and exceptions cannot cross the boundary and give type-error.
+- json encodes Data like json_encode without flags. parse_json uses the script decoder, so the host and json_parse agree on numbers and duplicate keys.
+
+### Host access
+
+- Grants default to nothing: no files, no database and no clock. Write access to files implies read access. time and date read the system clock, a fixed timestamp or nothing. Embedded scripts never receive an HTTP request, so $_GET, $_POST, $_SERVER, request_body, header and http_response_code are refused.
+- Before running, invoke collects the uses reachable from the entry file's top level and the called function and refuses the first one the grants do not cover with permission-denied at its source location. Nothing runs, so nothing is printed, read or changed. See Effect inventory below.
+- The same grants are checked again at each operation. File functions, the clock, request functions and PDO fail with permission-denied when they are not granted. Without a database grant the evaluator receives a database service that refuses every operation, so the SQLite layer is never constructed.
+- Options.steps lowers the step budget for each call by starting the counter that much below the fixed limit. The memory limit stays at 128 MiB. Each call starts with the full budget, including after a failure.
+- The data folder is resolved against the script's folder and made absolute at load. Files and databases follow the same allowed folders as the CLI.
+
+### Effect inventory
+
+- Each node of a prepared program belongs to a function body, found from the jump that skips the body, or to the top level of its file. File functions, time, date, request functions, the superglobals and new PDO record a use with the source line and the function containing it. Calls and literal includes add edges between scopes.
+- A use reached from any scope counts, even in an unreachable branch, so the check can refuse a script that would never perform the operation. A date call with a timestamp expression is conditional because only a null timestamp reads the clock. Conditional uses are reported and left to the runtime check.
+- describe lists each declared function with its parameters, required count, location and reachable uses, plus the uses of the entry file's top level. Each use says whether the current grants cover it. Describing grants nothing.
+- Other PDO methods need a connection, and only new PDO creates one, so the inventory records the connection. It does not distinguish reads from writes or report which SQL a script prepares.
+
+### Reloading
+
+- The program records the status of each source file before reading it. refresh compares size, modification time, inode and device for each file. If any changed or disappeared, it loads the entry again and replaces the script only on success. A failed reload leaves the previous version callable and returns the diagnostic. The next refresh tries again while the files still differ.
+- A host calls refresh when it chooses, typically before a call. A call already running keeps the program it borrowed.
+
 ## Safety mechanics
 
 - One process per request is the main line of defence. A trap, a stack overflow, runaway memory or an endless loop costs that request only. See Local web server.
@@ -316,7 +363,7 @@ Run Bloodbook with --verify for correctness. Reserve --measure and standalone bs
 
 ## Testing
 
-- uv run tests/run.py checks a built BHB against the cases listed in tests/implemented.txt, and --all also tries the rest. Server cases use plain bhb serve. PDO cases use bhb run with the local handler.
+- uv run tests/run.py checks a built BHB against the cases listed in tests/implemented.txt, and --all also tries the rest. Server cases use plain bhb serve. PDO cases use bhb run with the local handler. Embed cases run through build/bhb-host lines, which keeps one script loaded across a case's calls and edits. Build it with bin/blood build --release bhb_host.main -o build/bhb-host.
 - uv run tests/run.py --pdo-http selects only the PDO cases and sends them through bhb serve. ID filters narrow that selection further. Both runs check the same bodies or error categories. For the two GET cases, bhb run reads the query fields from a JSON fixture as untrusted data. The concurrent writer case starts two scripts or two HTTP requests and checks both committed rows.
 - uv run tests/database_processes.py checks isolation, recovery, replacement, concurrent writes, deadlines and shutdown. It finds the database processes by reading full command lines from ps, which works the same on macOS and Linux, while pgrep -l prints only the process name on Linux.
 - The isolation case checks different inputs, a failed call and a replay through the server. The [evaluator test](../src/evaluator_tests.blood) also runs that sequence against one prepared program in one process. A process per request could otherwise hide stale interpreter state.

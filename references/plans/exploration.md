@@ -14,9 +14,11 @@ Trace the [timeline rule](../../bench/periods.bhb) from [preparation](../../src/
 - For each example record which operations prepare the program, which the script could request, which it actually uses for the sample input and which the host grants today. Include one conditional operation that the sample skips.
 - Use the inventory to choose the smallest host experiment. The timeline rule should need only its arguments. The invoice should need its template and includes prepared in advance. The report and contact list show where external access enters the picture.
 
+**Result.** Preparation reads the entry file and its literal includes, seeds the hash keys and walks directories with a handle, so it needs files, randomness and Libc. A script can request files, SQLite, the clock and the HTTP request, through the built-ins listed in [the effect inventory](../implementations.md#effect-inventory). The evaluator still declares a clock, Libc and a database service for every program. An embedding host now satisfies the database service with a layer that refuses every operation unless it grants the database, and checks the clock, files and request at each operation. The timeline rule, the invoice and the extracted Bloodbook rule run with no grants. The report needs only read access to the data folder. The contact list as written needs the request and the database. The embed cases in [tests.yaml](../tests.yaml) save the inputs and expected results, including a date call that reads the clock only when its timestamp is null. We record which operations a script could reach and refuse the rest, but not yet which ones a sample input actually exercised. A recording host would answer that.
+
 ## 2. Call a BHB function from Blood
 
-Build a small experimental Blood caller. Use a copy of the timeline rule containing only the periods function. Leave the echo line in the CLI example. Check that inputs 14 and 21 give the host an array containing [14, 21] and [7, 14] without HTTP or a JSON round trip. Keep the calling convention internal until we know what the host needs.
+Build a small experimental Blood caller. Use a copy of the timeline rule containing only the periods function. Leave the echo line in the CLI example. Check that inputs 14 and 21 give the host an array containing [14, 21] and [7, 14] without HTTP or a JSON round trip. Keep the calling convention experimental until we know what the host needs.
 
 Next, let the user compare activity in the visible time range with the preceding period. The script decides which two periods to compare and how much detail to request. It can do this without seeing a single event.
 
@@ -43,6 +45,12 @@ A pure handler should give the same result or application error for the same inp
 - The [evaluator test](../../src/evaluator_tests.blood) already runs different inputs, a failure and a replay against one prepared program. Extend this to host-supplied values, diagnostics and resource limits. Editing an included file should affect the next invocation without changing one already in progress.
 - Keep the invoice as a small test of rendering with supplied data and includes. A template should be able to render it without opening files, consulting the clock or connecting to a database. Keep today's web and CLI behavior intact.
 
+**Result.** The [embedding interface](../implementations.md#embedding) loads a file once and calls an ordinary named function with fresh state for each call. No new syntax was needed. The host runs the file's top level first, so includes and declarations behave as in a page, and an empty name runs only the top level. Inputs 14 and 21 give the host [14, 21] and [7, 14] as a list without JSON, and the timeline function gives 400 or 800 buckets as expected. The outcome keeps the return value and the collected output apart, so a template prints and returns null, a transformation returns an array and a rule returns a boolean. A function that both prints and returns gives the host both. The invoice renders from supplied line items with its include prepared at load.
+
+[src/embed_tests.blood](../../src/embed_tests.blood) runs different inputs, a failure and a replay against one loaded script, also with collection at every loop. It covers diagnostics, a lower step limit, grants and an edit to an include that takes effect on the next call after refresh, while an invalid edit leaves the previous version callable. The [example host](../../examples/host/README.md) exposes the same calls on the command line and runs the 21 embed cases in tests.yaml. The CLI and server behave as before.
+
+Open choices for the owner: whether the top level should run before every call, which costs a full pass over includes, whether exit inside a called function should end the call quietly as it does now, and whether embedded scripts should ever see a request.
+
 ### Measure the cost of embedding
 
 The current [bench command](../../src/host.blood) times repeated evaluations in the CLI. Use the [invocation checks](../benchmarks.md#invocation-checks) as a baseline. Once the experimental caller works, choose measurements that could affect the design.
@@ -52,6 +60,8 @@ The current [bench command](../../src/host.blood) times repeated evaluations in 
 - Pass a scalar, a page of contacts and a large report across the boundary. Compare a native Blood function with BHB using the same inputs and result. Measure conversion time, bytes copied, allocations and peak memory in both directions. Time JSON encoding separately.
 - Alternate successful calls and failures over a long run. Sample memory after warmup and at fixed intervals. Check for retained values, handles and permissions. Replay the first input after a failure and verify the result, empty initial output and restored budgets.
 - Pair these measurements with the [agent trials](#6-let-an-agent-operate-the-application). Record first-attempt correctness, retries, tokens and requested and exercised permissions. A fast program that returns incorrect data or exceeds its authority fails the task.
+
+**Result.** The [first measurements](../benchmarks.md#embedding) compare a minimal Blood program with and without the interpreter. Without SQLite the interpreter adds about 600 KB, 0.1 ms of startup including loading the rule and 0.6 MiB of peak memory. SQLite adds about 4.3 MB, so the interface keeps it behind invoke_with_database and a host that never calls it does not link it. A prepared timeline call takes 0.54 µs. Value conversion dominates larger exchanges: 50 contacts cost 40 µs per round trip and 10,000 cost 9.5 ms, more than half of it building hashed indexes for rows with more than four keys. Still to measure: reload delay after an edit, long runs that alternate failures and successes, and the agent trials.
 
 ## 3. Separate computation from access to the host
 
@@ -69,6 +79,10 @@ Compare inferred effects with operations recorded by a test host. A report of po
 
 Try extending the existing [database service](../../src/database_service.blood) pattern to files and time. See whether one Blood service definition can supply callable operations, descriptions for agents and permission information. Look at Blood's [Lua interpreter](https://github.com/anomalyco/blood/tree/v0.0.26/pkg/lua) for a host interface. Compare a fixed clock with the real clock and a host that supplies neither.
 
+**Result.** A host grants nothing by default. Before each call it refuses any file, database, clock or request operation reachable from the top level and the called function, through helpers and literal includes, with permission-denied at the operation's line. Nothing runs first. The runtime checks the same grants again, which covers the one conditional case, date with a computed timestamp. A test host with two grant sets confirmed that a reader cannot open the database and a writer can, and that a path outside the data folder still fails. describe reports each function's reachable operations from the same inventory that enforces them. The clock can be the system clock, a fixed timestamp or nothing.
+
+The check is conservative. An operation in an unreachable branch still refuses the call, and computed paths, SQL assembled from source strings and the difference between reads and writes are not reported yet. The archive example returns a proposal as plain data. The host side of approval, rechecking revisions and rejection is not built, and neither are host-defined operations or the comparison with Blood's Lua interface. Those are the next experiments in this section.
+
 A Blood trap can end the host process. Keep process isolation for web requests. Use controlled fixtures for experiments with generated code. Purity and permission checks cannot close Blood's [known memory-safety gaps](../blood.md#risks-accepted-by-choosing-blood).
 
 ## 4. Test the rule in Bloodbook
@@ -80,6 +94,8 @@ In a disposable copy we extracted a function that takes the request fields and r
 We then edited just the function to default to company order for a nonempty search with no sort key. Ten checks passed without restarting the server. On each route, ?q=Ana matched the old ?q=Ana&sort=company response, while the unfiltered list and all three explicit orders stayed unchanged. Use Ana for this check. With Silva the first page of JSON was identical under both orders. Omit the sort key in the URL because the form sends an explicit choice.
 
 This shows that a rule can work without querying SQLite. The page still has PDO access, and nothing prevents an edited function from using it. Recreate the extracted function in a separate fixture from the current list logic. Save the inputs and expected results so the host experiment can be repeated.
+
+The embed case embed.edits_take_effect_on_the_next_call recreates the extracted function from the current list logic, with saved inputs and results, then applies the company-order edit, a syntax error and a recovery against one loaded script.
 
 - **With a host**, give that same function just the input fields. Blood would validate the result, enforce access and page limits, and choose a prepared query. Ask an agent to repeat the change to both views without rebuilding Blood. Verify that a version of the function that tries to open the database fails before it can read any records.
 - **For a write**, start with [contact editing](../../bench/crud/bhb/edit/index.bhb). The existing field_error function already validates supplied values. Try returning a proposed edit with the contact ID and expected revision. Have the host check permission and apply the change only if the revision still matches. Simulate a competing edit between preview and approval. The existing app increments the revision but does not check for stale edits.
@@ -114,7 +130,7 @@ One parser discrepancy surfaced while checking the skill. Both time and request_
 ### What guidance depends on embedding?
 
 - Keep interpreter development guidance in [AGENTS.md](../../AGENTS.md). Consider a separate development skill only if a recurring task needs more guidance than the repository already provides.
-- Once a Blood application can actually invoke a BHB file, add a separate embedding skill. Demonstrate a working call, input and result conversion, service grants, limits and failure handling. Verify the example against an application that uses the public interface.
+- Once a Blood application can actually invoke a BHB file, add a separate embedding skill. Demonstrate a working call, input and result conversion, service grants, limits and failure handling. Verify the example against an application that uses the public interface. **Done:** the [embedding skill](../../skills/bhb-embed/SKILL.md) quotes [examples/timeline](../../examples/timeline/src/main.blood) and its manifest verbatim and documents bhb-host for trials without Blood.
 - Have the example application describe its own operations from the same definitions it uses to expose them. Test with two callers whose permissions differ. Check the names, argument types, results, effects and grants against real calls. Keep these details out of the general writing skill.
 
 ### Can one program replace a sequence of tool calls?
@@ -124,6 +140,16 @@ Give the agent the same task and authorized operations in two forms. In one, it 
 Ask for an activity comparison, then save the working program as a reusable feature. Change the data and run it again without model calls. Compare with generated JavaScript using the same operations. Record correctness, model calls, tokens, elapsed time, retries, intermediate records shown to the model and the permissions actually used. Track mistakes caused by differences from PHP.
 
 For the archive example, compare approving each operation during execution with reviewing a complete proposal first. Check that a rejected operation never runs and that retrying after a failure cannot silently apply a change twice.
+
+## Next steps for the embedding interface
+
+The interface is enough for developers and agents to start experimenting. These findings shape what to try next.
+
+- **Package boundary.** A dependent package must grant bhb every capability the CLI and server declare, including network and process access. Splitting the CLI and server into their own package would let a host grant only what the interpreter needs. Try it before the interface grows.
+- **Host operations.** Let a host define narrow operations that a script can call, described and granted from one definition, and test two callers with different permissions. Start with a read-only contact search for Bloodbook and compare it with returning a query description.
+- **Proposals.** Build the host side of the archive and contact edit examples: preview, permission and revision checks, rejection, stale previews and retries that cannot apply twice.
+- **Conversion cost.** Measure a direct insertion path for host maps with distinct keys before optimizing further. Pass only the fields a rule reads meanwhile.
+- **Agent trials.** Give agents the embedding skill and bhb-host and record first-attempt correctness, retries and the permissions they request and exercise.
 
 ## When to stop
 

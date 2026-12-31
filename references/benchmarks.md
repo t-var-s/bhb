@@ -28,6 +28,33 @@ Apple M4, macOS 27.3.1 arm64, Blood 0.0.26 release build, PHP CLI 8.6.1. The BHB
 
 These figures cover the interpreter in its CLI executable. A future host will also pay for initialization, input and result conversion, service calls and reloads. The [exploration plan](plans/exploration.md#measure-the-cost-of-embedding) describes how to measure those costs separately.
 
+## Embedding
+
+What does a Blood application pay to call a BHB function instead of running the same logic natively? Two minimal programs print the timeline result from the [exploration plan](plans/exploration.md#2-call-a-bhb-function-from-blood). [embed_plain](../bench/embed/plain/src/main.blood) computes it in Blood. [embed_hosted](../bench/embed/hosted/src/main.blood) loads [timeline.bhb](../bench/embed/timeline.bhb) through the [embedding interface](implementations.md#embedding) and calls it. Both print identical JSON.
+
+~~~sh
+bin/blood build --release embed_plain.main -o build/embed-plain
+bin/blood build --release embed_hosted.main -o build/embed-hosted
+hyperfine -N --warmup 20 --runs 300 build/embed-plain build/embed-hosted
+build/embed-plain 10000000
+build/embed-hosted bench/embed/timeline.bhb timeline 200000
+build/embed-hosted bench/embed/timeline.bhb page 20000
+build/embed-hosted bench/embed/timeline.bhb report 100
+~~~
+
+With a mode and an iteration count, embed_hosted times loading, the first call, later calls and JSON encoding of the first result separately. page passes 50 contacts with five text fields to a function that returns them, and report passes 10,000. invoke borrows its arguments, so the loop reuses them without copying.
+
+### First measurements
+
+Apple M4, macOS 27.3.1 arm64, Blood 0.0.26 release builds, three runs each with consistent results.
+
+- **Size.** embed_plain is 219,432 bytes and embed_hosted 799,257 bytes. A version of the host that also linked SQLite through invoke_with_database was 5,121,209 bytes. The example host, which links SQLite, is 5,137,781 bytes and the CLI 5,753,056 bytes.
+- **Startup.** hyperfine measured 1.1 ms and 1.5 MiB peak memory for embed_plain, and 1.2 ms and 2.1 MiB for embed_hosted including loading, preparing and calling the rule. The version with SQLite linked took 1.3 ms and 2.6 MiB.
+- **Calls.** Loading and preparing timeline.bhb took about 0.07 ms and the first call about 0.008 ms. Later calls took 0.00054 ms each against about 0.000001 ms for the native function. Encoding the 78-byte result as JSON took 0.00014 ms.
+- **Values.** A page of 50 contacts took 0.040 ms per call and encoding the 5,512-byte result 0.0076 ms. The 10,000-contact report took 9.5 ms per call and its 1,165,636-byte JSON 1.5 ms.
+
+Conversion dominates larger exchanges at roughly 1 µs per five-field row, counting both directions. Only maps of up to four keys use a linear scan, so each five-key row also builds a hashed index. Dropping the phone field cut the report from 9.5 to 4.2 ms per call. Keep aggregation in SQLite or pass only the fields a rule reads until a real workload justifies a faster conversion. Edits and reloads, failures interleaved with successes and long runs are still unmeasured.
+
 ## Bloodbook and SQLite
 
 Use the [Bloodbook driver](../bench/crud.py) to check that the BHB and PHP contact directories agree on responses, validation, writes, failures and database integrity. It uses separate temporary databases with 10,000 contacts each, PHP CLI with PDO SQLite, and the local BHB executable. The default is verification only.

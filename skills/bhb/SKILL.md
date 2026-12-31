@@ -11,7 +11,7 @@ Target the current BHB executable. Start with a single .bhb file and ordinary PH
 
 - A CLI run has no script arguments or stdin. Use explicit sample inputs or a file in the data directory. On the web use $_GET, $_POST, $_SERVER or request_body(). Query and form fields may be arrays. Validate their shape before using them as strings.
 - Keep calculations in named functions with by-value arguments. Supply data and timestamps explicitly when the same inputs should reproduce the same result. Put file, clock and database access at the call site when practical.
-- Return values inside functions. A bare return ends a file. A top-level return with a value is rejected. There is no embedding API or automatic conversion of a return value into a response.
+- Return values inside functions. A bare return ends a file. A top-level return with a value is rejected. A return value never becomes a response by itself. A Blood host can call a named function and receive its value through the experimental interface in the [embedding skill](../bhb-embed/SKILL.md). The host runs the top level first, so keep sample echo lines out of files meant for embedding.
 - Use <?= ... ?> for HTML text and quoted attributes. It already escapes, so avoid double escaping. Validate URLs separately and keep interpolated values out of script and style blocks. echo is raw. For JSON responses set the content type and echo json_encode($result).
 
 For example, this file prints {"names":["Ada","Lin"]} with no trailing newline.

@@ -1,0 +1,4 @@
+interface:
+  display_name: "BHB embedding"
+  short_description: "Call BHB functions from a Blood application"
+  default_prompt: "Use $bhb-embed to call a function in a .bhb file from a Blood program, grant only what it needs and check the result."

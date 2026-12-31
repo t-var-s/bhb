@@ -6,7 +6,7 @@ BHB is a small PHP-inspired scripting language written in [Blood](https://github
 
 **One file can answer a request.** Today you can [build BHB](#build), test a rule from the command line or try it in a browser with the local development server. Edit the file and reload the page to see the change. [Bloodbook](#try-bloodbook) shows how the same application can serve HTML and JSON backed by SQLite.
 
-There is no embedding API yet.
+An experimental embedding interface lets a Blood application [call a function in the file](#call-it-from-blood) and use the result directly.
 
 ## One file, one request
 
@@ -39,19 +39,43 @@ build/bhb run timeline.bhb
 
 The function is pure. The same two numbers always give the same ranges. It can do its job without reading the clock or seeing anyone's events. The last line prints the result as JSON.
 
-We want your Blood app to [call the file like a function](references/specifications.md#execution-model) and receive the array directly. The app would check permissions and ask SQLite for counts. JavaScript would draw the chart. To compare against the same period four weeks ago, you could change just the BHB file.
+## Call it from Blood
+
+A Blood application can [call the file like a function](references/specifications.md#execution-model) and receive the array directly. The app would check permissions and ask SQLite for counts. JavaScript would draw the chart. To compare against the same period four weeks ago, you could change just the BHB file. This interface is experimental and may change.
+
+```blood
+let script = bhb.load("rules/timeline.bhb", bhb.Options {})?
+let outcome = bhb.invoke(script, "periods", [.Int(14), .Int(21)])?
+```
+
+outcome.value holds the same array as a bhb.Data value, and outcome.output holds anything the script printed. Each call starts with fresh variables. bhb.refresh reloads the script after an edit and keeps the previous version if the new one fails to parse. [examples/timeline](examples/timeline/src/main.blood) is a complete program, and the [embedding skill](skills/bhb-embed/SKILL.md) covers setup, values, access and failures.
+
+To try a function without writing Blood, build the [example host](examples/host/README.md).
+
+```sh
+bin/blood build --release bhb_host.main -o build/bhb-host
+build/bhb-host call timeline.bhb periods '[14, 21]'
+```
+
+```json
+{"value":{"current":[14,21],"previous":[7,14]},"output":"{\"current\":[14,21],\"previous\":[7,14]}","exited":false}
+```
+
+The host runs the file's top level before calling the function, so the echo line in timeline.bhb shows up as output. Drop it from a file meant only for embedding.
 
 ## How Blood fits in
 
-Blood lets a function declare the services it needs. For a working example, follow the [evaluator](src/evaluator.blood) to the [database service](src/database_service.blood). The command line supplies a [local implementation](src/database.blood). The web server supplies one that [talks to a separate database process](src/remote_database.blood). Both run the same BHB scripts.
+Blood lets a function declare the services it needs. For a working example, follow the [evaluator](src/evaluator.blood) to the [database service](src/database_service.blood). The command line supplies a [local implementation](src/database.blood). The web server supplies one that [talks to a separate database process](src/remote_database.blood). An embedding host gets a service that refuses every database operation unless it grants one.
 
-The timeline rule needs neither implementation. We'd like the host to be able to withhold database access entirely and tell you before execution if a script might try to use it. Blood checks the interpreter's dependencies. BHB would need to check the script's own calls, including those in other files.
+The timeline rule needs no database, files or clock, and a host grants none of them by default. Before a call, BHB looks through the function, its helpers and the included files for operations the host did not grant and refuses the call before anything runs. build/bhb-host describe lists what each function could reach. Each operation is checked again when it runs.
 
-The [exploration plan](references/plans/exploration.md) starts with the services a script needs, then tries calling a BHB function from Blood. We'll compare that with writing the same behavior directly in Blood or JavaScript. These experiments will help us [choose a small scope to maintain](references/specifications.md#exploration-and-scope) while Blood stabilizes.
+The [exploration plan](references/plans/exploration.md) records what these experiments taught us and what to compare next, including writing the same behavior directly in Blood or JavaScript. The results will help us [choose a small scope to maintain](references/specifications.md#exploration-and-scope) while Blood stabilizes.
 
 ## Working with a coding agent
 
 If you're asking an agent to write a .bhb file, point it to the [BHB writing skill](skills/bhb/SKILL.md) and give it sample input and the result you expect. The skill covers differences from PHP, [available functions](skills/bhb/references/functions.md) and how to check the result with BHB.
+
+If the agent is wiring a script into a Blood application, point it to the [embedding skill](skills/bhb-embed/SKILL.md) as well.
 
 For work on the interpreter itself, [AGENTS.md](AGENTS.md) explains how to use the project's Blood compiler and test the change.
 
@@ -166,14 +190,15 @@ A command-line run pays for startup and preparation each time. A host could prep
 build/bhb bench bench/periods.bhb --iterations 100000
 ~~~
 
-This times the rule and JSON encoding after preparation and one warmup. It leaves out process startup, file loading and writing to stdout. See the [measurements](references/benchmarks.md) for timings and memory use, and the [benchmark history](references/benchmark-history.md) for earlier web server experiments.
+This times the rule and JSON encoding after preparation and one warmup. It leaves out process startup, file loading and writing to stdout. See the [measurements](references/benchmarks.md) for timings and memory use, including [the cost of embedding](references/benchmarks.md#embedding), and the [benchmark history](references/benchmark-history.md) for earlier web server experiments.
 
 ## Test
 
-For routine interpreter changes, rebuild first and run the Blood and BHB tests. The Python tests use [uv](https://docs.astral.sh/uv/). Server checks use lsof and pgrep and start temporary servers on loopback.
+For routine interpreter changes, rebuild first and run the Blood and BHB tests. The Python tests use [uv](https://docs.astral.sh/uv/). Server checks use lsof and pgrep and start temporary servers on loopback. The embedding cases need the example host.
 
 ~~~sh
 bin/blood build --release -o build/bhb
+bin/blood build --release bhb_host.main -o build/bhb-host
 bin/blood test
 uv run tests/run.py
 ~~~
@@ -213,9 +238,11 @@ On Blood upgrades, also run uv run bench/invocation.py. Reserve [HTTP load and S
 - [references/plans/exploration.md](references/plans/exploration.md) describes the experiments and how to decide when to stop
 - [references/benchmarks.md](references/benchmarks.md) covers cold start, prepared calls, memory use and the archived comparisons
 - references/blood.md: what we know about Blood, why BHB starts from a value-only subset of PHP, and the risks that come with the choice
-- src/: the interpreter, CLI and local HTTP server
+- src/: the interpreter, CLI, local HTTP server and the experimental embedding interface in src/embed.blood
+- examples/: Blood programs that embed BHB, including the bhb-host tool
+- skills/: the BHB writing skill and the embedding skill
 - tests/: the test runner, the list of cases that pass today, and BHB's canonical names defined in PHP for the oracle
-- bench/ contains the invocation workloads, both Bloodbook applications and standalone bsqlite experiments
+- bench/ contains the invocation workloads, the embedding comparison, both Bloodbook applications and standalone bsqlite experiments
 - bin/blood: the only way this project runs Blood; it checks the version pinned in toolchain.yaml and keeps Blood offline
 
 ## Contributing

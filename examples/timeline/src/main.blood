@@ -1,0 +1,33 @@
+namespace timeline_host
+
+priv fn previous_period(script: bhb.Script, from: i64, to: i64, width: i64) -> Vec<i64> needs { std.sys.Clock, std.os.Libc } fails { bhb.Diagnostic } {
+    let outcome = bhb.invoke(script, "timeline", [.Int(from), .Int(to), .Int(width)])?
+    let .Some(.List(range)) = bhb.value_at(outcome.value, "previous") else {
+        fail bhb.Diagnostic { file: "timeline.bhb", line: 0, category: "unexpected-result", message: "previous is not a list" }
+    }
+    let bounds: Vec<i64> = []
+    for item in range {
+        let .Int(n) = item else { fail bhb.Diagnostic { file: "timeline.bhb", line: 0, category: "unexpected-result", message: "previous holds a non-integer" } }
+        bounds.push(n)
+    }
+    bounds
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.os.Libc, std.sys.FsSys } {
+        let path = std.sys.Env.arg(0) ?? "examples/timeline/rules/timeline.bhb"
+        let result = try {
+            let script = bhb.load(path, bhb.Options { steps: 100_000 })?
+            let bounds = previous_period(script, 100, 120, 400)?
+            let outcome = bhb.invoke(script, "timeline", [.Int(100), .Int(120), .Int(1200)])?
+            "previous period ${bounds[0]}..${bounds[1]}, ${bhb.json(outcome.value)?}\n"
+        } catch {
+            d => {
+                std.sys.Stdio.eprintln(bhb.format_diagnostic(d))
+                return 1
+            },
+        }
+        std.sys.Stdio.write_out(result) catch { std.sys.IoError { .. } => return 1 }
+    }
+    0
+}

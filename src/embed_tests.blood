@@ -204,9 +204,9 @@ function churn($rows, $label) {
         }
         let args: Vec<Data> = [Data.List(rows.clone()), text("x")]
         let script = load(path, Options {})?
-        let normal = invoke(script, "churn", args.clone())?
+        let normal = invoke(script, "churn", args)?
         script.interval = 0
-        let forced = invoke(script, "churn", args.clone())?
+        let forced = invoke(script, "churn", args)?
         assert normal == forced
         assert value_at(normal.value, "caught") == .Some(text("x"))
         let .Some(first) = value_at(normal.value, "0") else { fail syntax(1, "missing row") }

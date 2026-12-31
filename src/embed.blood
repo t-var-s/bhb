@@ -123,11 +123,13 @@ pub fn refresh(mut script: Script) -> bool needs { std.sys.Fs, std.sys.FsSys, st
 }
 
 priv fn changed(script: Script) -> bool needs { std.sys.Fs } {
-    let app = std.path.parent(script.path) ?? "."
+    let parent = std.path.parent(script.path) ?? "."
+    let app = if parent.is_empty() { "." } else { parent }
     for i in 0..script.tree.sources.len() {
-        let path = if i == 0 { script.path.clone() } else { std.path.join(if app.is_empty() { "." } else { app }, script.names[i]) }
+        let now = try {
+            if i == 0 { std.sys.Fs.stat(script.path)? } else { std.sys.Fs.stat(std.path.join(app, script.names[i]))? }
+        } catch { std.sys.IoError { .. } => return true }
         let before = script.tree.sources[i]
-        let now = std.sys.Fs.stat(path) catch { std.sys.IoError { .. } => return true }
         if now.len != before.len || now.modified != before.modified || now.inode != before.inode || now.dev != before.dev { return true }
     }
     false

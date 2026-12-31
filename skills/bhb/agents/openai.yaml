@@ -1,0 +1,4 @@
+interface:
+  display_name: "BHB"
+  short_description: "Write and test BHB scripts and templates"
+  default_prompt: "Use $bhb to write a .bhb file that turns sample records into a JSON report and verify its output."

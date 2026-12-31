@@ -1,4 +1,4 @@
 Workspace {
-    members: [".", "examples/spike"]
+    members: [".", "examples/host"]
     toolchain: "0.0.26"
 }

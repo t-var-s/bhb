@@ -1,6 +1,6 @@
 Package {
-    name: "spike"
-    entry: "spike.main"
+    name: "bhb_host"
+    entry: "bhb_host.main"
     src: "src"
     caps: [.Scheduler, .Env, .Clock, .Stdio, .Net, .Process, .Fs, .Random]
     ffi: Ffi {}

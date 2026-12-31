@@ -383,3 +383,19 @@ pub fn value_at(data: Data, key: str) -> Option<Data> {
 
 /// The diagnostic in the CLI's format: FILE:LINE: CATEGORY: MESSAGE.
 pub fn format_diagnostic(d: Diagnostic) -> str { "${d.file}:${d.line}: ${d.category}: ${d.message}" }
+
+/// Decodes JSON as json_parse does in a script: objects become maps and large integers become floats.
+pub fn parse_json(bytes: [u8]) -> Data needs { std.sys.Random } fails { Diagnostic } {
+    let seed = std.crypto.SipKey.random() catch { std.os.Errno { .. } => fail host_error("", "internal-error", "no random seed") }
+    let tree = Program { bytes: 0, seed, function_ids: std.SecureMap.with_key(seed), intern: std.SecureMap.with_key(seed) }
+    tree.literals.push(std.bytes.Bytes.new())
+    let st = fresh_state(tree, COLLECTION_INTERVAL, Permissions {})
+    let budget: u64 = 0
+    try {
+        check_memory(bytes.len(), 0)?
+        let value = decode_bytes(mut st, bytes, 0)?
+        host_data(st, value, 0, mut budget)?
+    } catch {
+        Error { category, message, .. } => fail Diagnostic { file: "", line: 0, category, message },
+    }
+}

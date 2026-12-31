@@ -1,0 +1,225 @@
+namespace bhb_host
+
+// A small host for trying the experimental embedding API: examples/host/README.md
+
+priv struct Usage { message: str }
+
+priv struct Command {
+    verb: str,
+    file: str = "",
+    function: str = "",
+    args: str = "[]",
+    options: bhb.Options = bhb.Options {},
+    iterations: u64 = 0,
+}
+
+priv const USAGE: str = "usage: bhb-host describe FILE | call FILE FUNCTION [ARGS] | lines FILE FUNCTION | bench FILE FUNCTION [ARGS] --iterations N, with options --grant read-files|write-files|database|clock|clock=SECONDS, --data DIR, --steps N"
+
+priv fn parse_command(args: Vec<str>) -> Command fails { Usage } {
+    if args.is_empty() { fail Usage { message: USAGE } }
+    let command = Command { verb: args[0].clone() }
+    let positional: Vec<str> = []
+    let i: u64 = 1
+    while i < args.len() {
+        let arg = args[i]
+        let value = if i + 1 < args.len() { args[i + 1].clone() } else { "" }
+        if arg == "--grant" {
+            command.options.grants = grant(command.options.grants, value)?
+            i += 2
+        } else if arg == "--data" && !value.is_empty() {
+            command.options.data = value
+            i += 2
+        } else if arg == "--steps" {
+            command.options.steps = std.num.parse_u64(value) ?? fail Usage { message: "bhb-host: --steps needs a positive number" }
+            i += 2
+        } else if arg == "--iterations" {
+            command.iterations = std.num.parse_u64(value) ?? fail Usage { message: "bhb-host: --iterations needs a positive number" }
+            i += 2
+        } else if arg.starts_with("--") {
+            fail Usage { message: "bhb-host: unknown option $arg" }
+        } else {
+            positional.push(arg.clone())
+            i += 1
+        }
+    }
+    let expected: u64 = if command.verb == "describe" { 1 } else { 2 }
+    let most = if command.verb == "call" || command.verb == "bench" { 3 } else { expected }
+    let known = command.verb == "describe" || command.verb == "call" || command.verb == "lines" || command.verb == "bench"
+    if !known || positional.len() < expected || positional.len() > most { fail Usage { message: USAGE } }
+    if command.verb == "bench" && command.iterations == 0 { fail Usage { message: USAGE } }
+    command.file = positional[0].clone()
+    if positional.len() > 1 { command.function = positional[1].clone() }
+    if positional.len() > 2 { command.args = positional[2].clone() }
+    command
+}
+
+priv fn grant(grants: bhb.Grants, name: str) -> bhb.Grants fails { Usage } {
+    let g = grants
+    if name == "read-files" { g.read_files = true }
+    else if name == "write-files" { g.write_files = true }
+    else if name == "database" { g.database = true }
+    else if name == "clock" { g.time = .System }
+    else if name.starts_with("clock=") {
+        let seconds = std.num.parse_i64(name[6..]) ?? fail Usage { message: "bhb-host: clock=SECONDS needs a whole number" }
+        g.time = .Fixed(seconds)
+    } else { fail Usage { message: "bhb-host: unknown grant $name" } }
+    g
+}
+
+priv fn key(name: str) -> bhb.Key { .Text(std.bytes.of_str(name)) }
+
+priv fn entry(name: str, value: bhb.Data) -> bhb.Entry { bhb.Entry { key: key(name), value: value.clone() } }
+
+priv fn texts(items: Vec<str>) -> bhb.Data {
+    let out: Vec<bhb.Data> = []
+    for item in items { out.push(bhb.text(item)) }
+    .List(move out)
+}
+
+priv fn effect_name(effect: bhb.Effect) -> str {
+    match effect { .ReadFiles => "read-files", .WriteFiles => "write-files", .Database => "database", .Clock => "clock", .Request => "request" }
+}
+
+priv fn uses_data(uses: Vec<bhb.Use>) -> bhb.Data {
+    let out: Vec<bhb.Data> = []
+    for u in uses {
+        out.push(.Map([
+            entry("effect", bhb.text(effect_name(u.effect))),
+            entry("operation", bhb.text(u.operation)),
+            entry("file", bhb.text(u.file)),
+            entry("line", .Int(u.line.to_i64())),
+            entry("function", bhb.text(u.function)),
+            entry("conditional", .Bool(u.conditional)),
+            entry("granted", .Bool(u.granted)),
+        ]))
+    }
+    .List(move out)
+}
+
+priv fn description_data(d: bhb.Description) -> bhb.Data {
+    let functions: Vec<bhb.Data> = []
+    for f in d.functions {
+        functions.push(.Map([
+            entry("name", bhb.text(f.name)),
+            entry("parameters", texts(f.parameters)),
+            entry("required", .Int(f.required.to_i64())),
+            entry("file", bhb.text(f.file)),
+            entry("line", .Int(f.line.to_i64())),
+            entry("uses", uses_data(f.uses)),
+        ]))
+    }
+    .Map([entry("files", texts(d.files)), entry("functions", .List(move functions)), entry("top_level", uses_data(d.top_level))])
+}
+
+priv fn outcome_data(o: bhb.Outcome) -> bhb.Data {
+    .Map([entry("value", o.value.clone()), entry("output", .Text(o.output.clone())), entry("exited", .Bool(o.exited))])
+}
+
+priv fn error_data(d: bhb.Diagnostic) -> bhb.Data {
+    .Map([entry("error", .Map([
+        entry("file", bhb.text(d.file)),
+        entry("line", .Int(d.line.to_i64())),
+        entry("category", bhb.text(d.category)),
+        entry("message", bhb.text(d.message)),
+    ]))])
+}
+
+priv fn arguments(text: str) -> Vec<bhb.Data> needs { std.sys.Random } fails { bhb.Diagnostic } {
+    let parsed = bhb.parse_json(text)?
+    let .List(items) = parsed else {
+        fail bhb.Diagnostic { file: "", line: 0, category: "usage", message: "arguments must be a JSON array" }
+    }
+    move items
+}
+
+priv fn print_json(data: bhb.Data) needs { std.sys.Stdio } fails { bhb.Diagnostic } {
+    let encoded = bhb.json(data)?
+    std.sys.Stdio.write_out_no_sigpipe("$encoded\n") catch {
+        std.sys.IoError { .. } => fail bhb.Diagnostic { file: "", line: 0, category: "usage", message: "cannot write standard output" }
+    }
+}
+
+priv fn serve_lines(command: Command) -> u8 needs { std.sys.Fs, std.sys.FsSys, std.sys.Random, std.sys.Clock, std.sys.Stdio, std.os.Libc, bhb.Directory } {
+    let script = bhb.load(command.file, command.options) catch { d => return report(d) }
+    let pending = std.bytes.Bytes.new()
+    let chunk = std.bytes.Bytes.new()
+    let done = false
+    while !done {
+        chunk.clear()
+        let n = std.sys.Stdio.read_in(mut chunk) catch { std.sys.IoError { .. } => return 2 }
+        if n == 0 {
+            done = true
+            if pending.is_empty() { break }
+            pending.push_byte('\n')
+        }
+        pending.push_bytes(chunk)
+        let view = pending.view_of()
+        let start: u64 = 0
+        for i in 0..view.len() {
+            if view[i] != '\n' { continue }
+            let line = view[start..i].to_vec()
+            start = i + 1
+            if line.is_empty() { continue }
+            let reply = try {
+                let _ = bhb.refresh(mut script)?
+                let args = arguments(std.text.from_utf8(line) catch { std.Malformed { .. } => "" })?
+                outcome_data(bhb.invoke(script, command.function, args)?)
+            } catch { d => error_data(d) }
+            print_json(reply) catch { d => return report(d) }
+        }
+        let rest = view[start..].to_vec()
+        pending.clear()
+        pending.push_bytes(rest)
+    }
+    0
+}
+
+priv fn bench(command: Command) -> u8 needs { std.sys.Fs, std.sys.FsSys, std.sys.Random, std.sys.Clock, std.sys.Stdio, std.os.Libc, bhb.Directory } {
+    let report_text = try {
+        let args = arguments(command.args)?
+        let started = std.perf.now_ns()
+        let script = bhb.load(command.file, command.options)?
+        let loaded = std.perf.now_ns()
+        let first = bhb.invoke(script, command.function, args.clone())?
+        let warmed = std.perf.now_ns()
+        let start = std.perf.now_ns()
+        for _ in 0..command.iterations { let _ = bhb.invoke(script, command.function, args.clone())? }
+        let per_call = (std.perf.now_ns() - start).to_f64() / command.iterations.to_f64() / 1000000.0
+        let encoded = bhb.json(first.value)?
+        "load ${std.text.fmt_f64_fixed((loaded - started).to_f64() / 1000000.0, 4)} ms, first call ${std.text.fmt_f64_fixed((warmed - loaded).to_f64() / 1000000.0, 4)} ms, ${std.text.fmt_f64_fixed(per_call, 4)} ms per call, ${command.iterations} iterations, ${encoded.len()} bytes of JSON\n"
+    } catch { d => return report(d) }
+    std.sys.Stdio.write_out_no_sigpipe(report_text) catch { std.sys.IoError { .. } => return 2 }
+    0
+}
+
+priv fn report(d: bhb.Diagnostic) -> u8 needs { std.sys.Stdio } {
+    std.sys.Stdio.write_err_bytes_no_sigpipe("${bhb.format_diagnostic(d)}\n") catch { std.sys.IoError { .. } => return 1 }
+    1
+}
+
+priv fn run_command(command: Command) -> u8 needs { std.sys.Fs, std.sys.FsSys, std.sys.Random, std.sys.Clock, std.sys.Stdio, std.os.Libc, bhb.Directory } {
+    if command.verb == "lines" { return serve_lines(command) }
+    if command.verb == "bench" { return bench(command) }
+    let result = try {
+        let script = bhb.load(command.file, command.options)?
+        if command.verb == "describe" {
+            print_json(description_data(bhb.describe(script)))?
+        } else {
+            let args = arguments(command.args)?
+            print_json(outcome_data(bhb.invoke(script, command.function, args)?))?
+        }
+    } catch { d => return report(d) }
+    0
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.os.Libc, std.sys.FsSys, bhb.Directory } {
+        let command = parse_command(std.os.args()) catch {
+            Usage { message } => {
+                std.sys.Stdio.write_err_bytes_no_sigpipe("$message\n") catch { std.sys.IoError { .. } => return 2 }
+                return 2
+            },
+        }
+        run_command(command)
+    }
+}

@@ -8,7 +8,7 @@ priv struct SqlRows { columns: Vec<Vec<u8>> = [], cells: Vec<SqlValue> = [], cha
 priv enum Transaction { Begin, Commit, Rollback }
 
 @derive(Copy)
-priv struct DatabaseBudget { bytes: u64, steps: u64, deadline: u64, writer_bytes: u64 = 0 }
+priv struct DatabaseBudget { bytes: u64, steps: u64, deadline: u64, writer_bytes: u64 = 0, clock: ClockSource = .System }
 
 priv service Database {
     fn open(name: str, budget: DatabaseBudget, line: u64) -> u64 fails { Error };
@@ -19,7 +19,7 @@ priv service Database {
 }
 
 priv fn database_budget(st: State) -> DatabaseBudget {
-    DatabaseBudget { bytes: MEMORY_LIMIT - st.used - st.output.len(), steps: STEP_LIMIT - st.steps, deadline: st.deadline }
+    DatabaseBudget { bytes: MEMORY_LIMIT - st.used - st.output.len(), steps: STEP_LIMIT - st.steps, deadline: st.deadline, clock: st.permissions.clock }
 }
 
 priv fn apply_budget(mut st: State, budget: DatabaseBudget) {

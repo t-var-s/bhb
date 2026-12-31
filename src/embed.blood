@@ -101,8 +101,9 @@ pub fn load(path: str, options: Options) -> Script needs { std.sys.Fs, std.sys.F
     let parent = std.path.parent(path) ?? "."
     let app = if rooted { options.root.clone() } else if parent.is_empty() { "." } else { parent }
     let compiled = try {
-        let data = absolute_path(if options.data.starts_with("/") { options.data.clone() } else { std.path.join(app, options.data) })?
-        let fd = if rooted { open_entry(app, display, data)? } else { std.sys.Fs.open(path, .ReadNonBlock)? }
+        app = absolute_path(app)?
+        let data = if options.data.starts_with("/") { options.data.clone() } else { std.path.join(app, options.data) }
+        let fd = if rooted { open_entry(app, display, data)? } else { std.sys.Fs.open(std.path.join(app, display), .ReadNonBlock)? }
         defer std.sys.Fs.close_quiet(move fd)
         compile_entry(fd, app, data, seed, mut names)?
     } catch {
@@ -116,8 +117,9 @@ pub fn load(path: str, options: Options) -> Script needs { std.sys.Fs, std.sys.F
     tree.initial.push(.Missing)
     let inventory = inventory(tree)
     Script {
-        path: path.clone(), app: move app, permissions: permissions_for(options),
-        options: Options { root: options.root.clone(), data: options.data.clone(), grants: options.grants, steps: options.steps },
+        path: if rooted { display.clone() } else { std.path.join(app, display) }, permissions: permissions_for(options),
+        options: Options { root: if rooted { app.clone() } else { "" }, data: options.data.clone(), grants: options.grants, steps: options.steps },
+        app: move app,
         source: move source, tree: move tree, names: move names, inventory: move inventory, site,
     }
 }
@@ -234,6 +236,10 @@ pub fn invoke(script: Script, function: str, args: Vec<Data>) -> Outcome needs {
 pub fn invoke_with_database(script: Script, function: str, args: Vec<Data>) -> Outcome needs { std.sys.Fs, std.sys.Clock, std.os.Libc, Directory } fails { Diagnostic } {
     let id = lookup_call(script, function, args, true)?
     let tree = script.tree
+    let working = std.os.DirFd.open_dir(".") catch {
+        std.os.Errno { .. } => fail host_error(script.names[0], "internal-error", "cannot open the working directory")
+    }
+    defer restore_directory(move working)
     try {
         if script.permissions.database {
             provide { LocalDatabase(tree.data, tree.seed) } { run_call(script, script.permissions, id, args)? }
@@ -243,6 +249,12 @@ pub fn invoke_with_database(script: Script, function: str, args: Vec<Data>) -> O
     } catch {
         Error { line, category, message, .. } => fail diagnostic(script.names, Error { line, category, message }),
     }
+}
+
+// SQLite changes directory into the database folder: references/implementations.md, Package and services
+priv fn restore_directory(move working: std.os.DirFd) needs { std.os.Libc, Directory } {
+    let _ = Directory.enter(working.raw_fd()) catch { std.os.Errno { .. } => -1 }
+    std.os.DirFd.close_quiet(move working)
 }
 
 priv fn run_call(script: Script, permissions: Permissions, function: u64, args: Vec<Data>) -> Outcome needs { std.sys.Clock, std.os.Libc, Database } fails { Error } {
@@ -335,7 +347,11 @@ priv fn host_data(st: State, value: Value, depth: u64, mut budget: u64) -> Data 
             for i in 0..a.values.len() {
                 if a.values[i] is .Missing { continue }
                 let key = match key_at(a, i) {
-                    .Text { id: k, .. } => Key.Text(st.strings[k].view_of().to_vec()),
+                    .Text { id: k, .. } => {
+                        budget += st.strings[k].len()
+                        check_memory(budget, 0)?
+                        Key.Text(st.strings[k].view_of().to_vec())
+                    },
                     .Numeric(.Integer(n)) => Key.Int(n),
                     _ => Key.Int(i.to_i64()),
                 }

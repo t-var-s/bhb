@@ -328,3 +328,4 @@ embed.describe_reports_reachable_operations
 embed.steps_are_limited_per_call
 embed.edits_take_effect_on_the_next_call
 embed.proposals_return_without_changing_anything
+embed.sqlite_sees_the_script_clock

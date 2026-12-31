@@ -97,7 +97,7 @@ From the checkout root, bin/blood build --release timeline_host.main -o build/ti
 
 ## Grant access and handle failures
 
-- Options { root, data, grants, steps } controls access. data is the data folder, relative to the application folder unless absolute. Grants { read_files, write_files, database, time } is all false and time: .Denied by default. time can be .System or .Fixed(seconds). steps can lower the budget of 20 million.
+- Options { root, data, grants, steps } controls access. data is the data folder, relative to the application folder unless absolute. Grants { read_files, write_files, database, time } is all false and time: .Denied by default. time can be .System or .Fixed(seconds). SQLite's date functions see the same time, and 1970 when time is denied. steps can lower the budget of 20 million.
 - Embedded scripts never see an HTTP request. $_GET, header and similar functions are refused.
 - The top level runs before every call, so a page whose top level reads $_GET or opens a database cannot have even its pure functions called. Move the functions to a file without request handling and include it from the page.
 - Before running, invoke refuses an operation reachable from the top level or the called function that the grants do not cover, even in an unreachable branch. It fails with permission-denied at the operation's source line, so nothing is printed, read or changed. Each operation is checked again when it runs. A date call with a timestamp variable reads the clock only when the timestamp is null and is checked then.

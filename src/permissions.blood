@@ -26,6 +26,15 @@ priv fn script_time(st: State, line: u64) -> i64 needs { std.sys.Clock } fails {
     }
 }
 
+// SQLite's date functions see the script's clock, and 1970 when the clock is denied.
+priv fn sql_wall_ns(clock: ClockSource) -> i64 needs { std.sys.Clock } {
+    match clock {
+        .System => std.sys.Clock.wall().ns,
+        .Fixed(seconds) => seconds.checked_mul(1_000_000_000) ?? (if seconds < 0 { std.i64.MIN } else { std.i64.MAX }),
+        .Denied => 0,
+    }
+}
+
 priv fn check_builtin(st: State, function: Builtin, line: u64) fails { Error } {
     let p = st.permissions
     match function {

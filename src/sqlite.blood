@@ -4,7 +4,7 @@ priv fn run_query(mut db: bsqlite.Database, sql: str, count: u64, params: Vec<Sq
     preparing: bool, seed: std.crypto.SipKey, mut budget: DatabaseBudget, line: u64)
     -> SqlRows needs { std.sys.Fs, std.sys.Clock } fails { Error } {
     reserve_steps(mut budget, 1 + sql.len() / 128 + params.len(), line)?
-    db.set_clock_wall_ns(std.sys.Clock.wall().ns)
+    db.set_clock_wall_ns(sql_wall_ns(budget.clock))
     let stmt = db.prepare(sql) catch { e => fail database_error(db, e, line) }
     let before_rows = budget
     let result = try {

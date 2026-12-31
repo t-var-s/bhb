@@ -280,3 +280,27 @@ function valid($v) { return short($v); }
         assert data is .Err(d) && d.category == "include-from-data-directory"
     }
 }
+
+test "database calls keep the host's working directory and the script's clock" {
+    provide { std.sys.Host, std.os.Libc, std.sys.FsSys, Directory } {
+        let dir = std.r#test.TempDir.with_prefix("bhb-embed")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        std.sys.Fs.make_dir_all(std.path.join(dir.path(), "data"))?
+        let path = fixture(dir, "clock.bhb", r#"<?php
+function now() {
+    $db = new PDO('sqlite:app.db');
+    $q = $db->prepare("SELECT strftime('%s', 'now') AS t");
+    $q->execute();
+    return $q->fetchAll(PDO::FETCH_ASSOC)[0]['t'];
+}
+"#)?
+        let before = std.sys.cwd()?
+        let fixed = load(path, Options { grants: Grants { database: true, time: .Fixed(86400) } })?
+        assert invoke_with_database(fixed, "now", [])?.value == text("86400")
+        assert std.sys.cwd()? == before
+        assert !refresh(mut fixed)?
+        let denied = load(path, Options { grants: Grants { database: true } })?
+        assert invoke_with_database(denied, "now", [])?.value == text("0")
+        assert std.sys.cwd()? == before
+    }
+}

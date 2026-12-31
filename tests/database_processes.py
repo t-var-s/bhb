@@ -1,0 +1,195 @@
+"""Exercise database process recovery and isolation against the release server."""
+
+import concurrent.futures
+import contextlib
+import os
+import re
+import signal
+import sqlite3
+import stat
+import subprocess
+import tempfile
+import threading
+import time
+from pathlib import Path
+from types import SimpleNamespace
+
+from server import request, running_server
+
+
+def slots(proc):
+    children = subprocess.run(["pgrep", "-fl", "-P", str(proc.pid), "bhb-database-v1"],
+                              capture_output=True, text=True, timeout=2)
+    return {int(slot): (int(pid), Path(folder)) for pid, folder, slot in
+            re.findall(r"(?m)^(\d+) .*--bhb-database-v1 (\S+)/(\d+) ", children.stdout)}
+
+
+def wait_for(check):
+    end = time.monotonic() + 3
+    while time.monotonic() < end:
+        if result := check():
+            return result
+        time.sleep(.01)
+    raise AssertionError(f"timed out waiting for {check}")
+
+
+def seed(file, value):
+    with contextlib.closing(sqlite3.connect(file)) as db:
+        db.execute("CREATE TABLE t(v INTEGER)")
+        db.execute("INSERT INTO t VALUES (?)", (value,))
+        db.execute("CREATE TABLE nums(n INTEGER)")
+        db.executemany("INSERT INTO nums VALUES (?)", ((i,) for i in range(3000)))
+        db.commit()
+
+
+def integrity(file):
+    with contextlib.closing(sqlite3.connect(file)) as db:
+        assert db.execute("PRAGMA integrity_check").fetchall() == [("ok",)]
+
+
+def exercise(app):
+    args = SimpleNamespace(bhb=Path(__file__).resolve().parents[1] / "build/bhb",
+                           database_processes=True, timeout=35)
+    file = app / "data/sqlite/app.db"
+    file.parent.mkdir(parents=True)
+    seed(file, 5)
+    pages = {
+        "read": "$q=$db->prepare('SELECT sum(v) AS n FROM t');$q->execute();echo $q->fetch(PDO::FETCH_ASSOC)['n'];",
+        "write": "$db->prepare('INSERT INTO t VALUES(1)')->execute();echo 'ok';",
+        "hold": """$db->beginTransaction();$db->prepare('INSERT INTO t VALUES(20)')->execute();
+                    file_put_contents('held','yes');while(!file_exists('release')){} $db->commit();""",
+        "rollback": "$db->beginTransaction();$db->prepare('INSERT INTO t VALUES(9)')->execute();exit;",
+        "ids": "$db->beginTransaction();echo $db->lastInsertId();$db->rollBack();",
+        "counters": """$db->beginTransaction();
+                        $q=$db->prepare('SELECT last_insert_rowid() as id, changes() as n, total_changes() as a');
+                        $q->execute();echo json_encode($q->fetch(PDO::FETCH_ASSOC));""",
+        "two": """$db->beginTransaction();$db->prepare('INSERT INTO t VALUES (9)')->execute();
+                  $other=new PDO('sqlite:app.db');$q=$other->prepare('SELECT sum(v) as n FROM t');$q->execute();
+                  echo $q->fetch(PDO::FETCH_ASSOC)['n'],'|',$other->lastInsertId();""",
+        "error": "$db->beginTransaction();$db->prepare('INSERT INTO t VALUES (9)')->execute();echo $missing;",
+        "create": """$db=new PDO('sqlite:removed.db');$db->prepare('CREATE TABLE t(v)')->execute();
+                     $db->prepare('INSERT INTO t VALUES (1)')->execute();echo 'new';""",
+        "checkpoint": """$db=new PDO('sqlite:shutdown.db');$db->prepare('CREATE TABLE t(v)')->execute();
+                         $db->prepare('INSERT INTO t VALUES (7)')->execute();echo 'stored';""",
+        "long": "$db->prepare('SELECT sum(a.n+b.n+c.n) FROM nums a CROSS JOIN nums b CROSS JOIN nums c')->execute();",
+    }
+    for name, body in pages.items():
+        (app / f"{name}.bhb").write_text("<?php $db=new PDO('sqlite:app.db');" + body)
+    with running_server(app, args) as (proc, port):
+        def fetch(page, output=None, code=200):
+            status, body, _ = request(port, args.timeout, path=f"/{page}.bhb")
+            assert status == code and (output is None or body == output), (page, status, body[:300])
+            return body
+
+        def restarted(pid):
+            wait_for(lambda: (current := slots(proc)).get(0) and current[0][0] != pid and
+                     (folder / "0").is_socket() and len(current) == 8)
+
+        initial = slots(proc)
+        assert sorted(initial) == list(range(8)), initial
+        pid, folder = initial[0]
+        assert stat.S_IMODE(folder.stat().st_mode) == 0o700
+        assert all(stat.S_IMODE((folder / str(i)).stat().st_mode) == 0o600 for i in initial)
+        fetch("write", b"ok")
+        fetch("ids", b"0")
+        fetch("counters", b'{"id":0,"n":0,"a":0}')
+        fetch("two", b"6|0")
+        assert b"undefined-variable" in fetch("error", None, 500)
+        fetch("rollback", b"")
+        fetch("read", b"6")
+        assert slots(proc)[0][0] == pid
+        print("pass session cleanup and private sockets", flush=True)
+
+        os.kill(pid, signal.SIGKILL)
+        restarted(pid)
+        fetch("read", b"6")
+        integrity(file)
+        print("pass idle SIGKILL and committed WAL recovery", flush=True)
+
+        pid = slots(proc)[0][0]
+        with concurrent.futures.ThreadPoolExecutor(1) as pool:
+            held = pool.submit(fetch, "hold", None, 500)
+            wait_for((app / "data/held").exists)
+            os.kill(pid, signal.SIGKILL)
+            (app / "data/release").touch()
+            assert b"database-error" in held.result()
+        restarted(pid)
+        fetch("read", b"6")
+        integrity(file)
+        print("pass SIGKILL in transaction", flush=True)
+
+        assert len(list(folder.iterdir())) == 8
+        pid = slots(proc)[0][0]
+        with concurrent.futures.ThreadPoolExecutor(1) as pool:
+            (app / "hold.bhb").write_text((app / "hold.bhb").read_text().replace("held", "again").replace("release", "resume"))
+            held = pool.submit(fetch, "hold", None, 500)
+            wait_for((app / "data/again").exists)
+            worker = subprocess.check_output(["pgrep", "-P", str(proc.pid), "-f", "bhb-worker-v1"], timeout=2)
+            os.kill(int(worker), signal.SIGKILL)
+            assert b"worker-error" in held.result()
+        restarted(pid)
+        fetch("read", b"6")
+        integrity(file)
+        print("pass killed request process and rollback", flush=True)
+
+        fetch("write", b"ok")
+        other = file.with_name("new.db")
+        seed(other, 50)
+        other.replace(file)
+        fetch("read", b"50")
+        integrity(file)
+        assert len(list(file.parent.glob(".bhb-replaced-*/app.db-wal"))) == 1
+        print("pass replacement and preservation of old WAL", flush=True)
+
+        fetch("create", b"new")
+        removed = file.with_name("removed.db")
+        removed.rename(file.with_name("retired.db"))
+        fetch("create", b"new")
+        integrity(removed)
+        print("pass recreation after removal", flush=True)
+
+        barrier = threading.Barrier(8, timeout=5)
+
+        def insert(_):
+            barrier.wait()
+            fetch("write", b"ok")
+
+        with concurrent.futures.ThreadPoolExecutor(8) as pool:
+            list(pool.map(insert, range(8)))
+        fetch("read", b"58")
+        integrity(file)
+        with contextlib.closing(sqlite3.connect(file)) as db:
+            assert db.execute("SELECT count(*) FROM t WHERE v=1").fetchone() == (8,)
+        print("pass eight simultaneous inserts", flush=True)
+
+        start = time.monotonic()
+        body = fetch("long", None, 500)
+        elapsed = time.monotonic() - start
+        assert elapsed < 31 and (b"time-limit" in body or b"query exceeds resource limit" in body), (elapsed, body[:300])
+        fetch("read", b"58")
+        print(f"pass runaway query in {elapsed:.2f}s", flush=True)
+
+        pid = slots(proc)[0][0]
+        os.kill(pid, signal.SIGSTOP)
+        start = time.monotonic()
+        body = fetch("read", None, 500)
+        elapsed = time.monotonic() - start
+        assert 23 < elapsed < 30 and b"time-limit" in body, (elapsed, body[:300])
+        restarted(pid)
+        fetch("read", b"58")
+        print(f"pass stalled database deadline and restart in {elapsed:.2f}s", flush=True)
+
+        fetch("checkpoint", b"stored")
+        assert file.with_name("shutdown.db-wal").exists()
+
+    assert not folder.exists()
+    with contextlib.closing(sqlite3.connect(file.with_name("shutdown.db").as_uri() + "?immutable=1", uri=True)) as db:
+        assert db.execute("SELECT v FROM t").fetchall() == [(7,)]
+    assert subprocess.run(["pgrep", "-f", f"bhb-database-v1 {folder}/"], timeout=2).returncode == 1
+    integrity(file)
+    print("pass SIGTERM shutdown and integrity")
+
+
+if __name__ == "__main__":
+    with tempfile.TemporaryDirectory(prefix="bhb-database-") as directory:
+        exercise(Path(directory).resolve() / "app")

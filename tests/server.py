@@ -21,7 +21,8 @@ def server_case(case):
 
 @contextlib.contextmanager
 def running_server(app, args):
-    proc = subprocess.Popen([args.bhb, "serve", app, "--port", "0"], cwd=app.parent,
+    options = ["--database-processes"] if args.database_processes else []
+    proc = subprocess.Popen([args.bhb, "serve", app, "--port", "0", *options], cwd=app.parent,
                             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                             stderr=subprocess.PIPE, start_new_session=True)
     try:
@@ -82,7 +83,7 @@ def concurrent_requests(app, request_page, proc, kill, timeout):
         slow = pool.submit(request_page, path="/slow.bhb")
         deadline = time.monotonic() + timeout
         while not slow.done() and time.monotonic() < deadline:
-            children = subprocess.run(["pgrep", "-P", str(proc.pid)], capture_output=True,
+            children = subprocess.run(["pgrep", "-P", str(proc.pid), "-f", "bhb-worker-v1"], capture_output=True,
                                       timeout=timeout).stdout.split()
             if children:
                 break
@@ -105,7 +106,7 @@ def concurrent_requests(app, request_page, proc, kill, timeout):
         return check_response(slow.result(), expected) or check_response(request_page(path="/ok.bhb"), {"output": "ok"})
 
 
-def run_server_case(case, app, args):
+def run_server_case(case, app, args, matches_time):
     name = case["id"]
     entry = app / "index.bhb"
     with running_server(app, args) as (proc, port):
@@ -175,7 +176,10 @@ def run_server_case(case, app, args):
         elif name == "http.fields_nested_too_deeply_refused":
             spec.update(path="/index.bhb?a" + "[k]" * 65 + "=1")
         expect = case["expect"]
+        started = int(time.time())
         result = fetch(**spec)
+        if "output_matches" in expect and not matches_time(expect["output_matches"], result[1], started):
+            return f"expected {expect['output_matches']}, received {result[1][:300]!r}"
         if name == "serve.source_never_sent_as_text" and result[0] == 404:
             expect = dict(expect, status=404)
         if "error" in expect:

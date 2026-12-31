@@ -62,7 +62,7 @@ Costs: a protocol and supervision code, probably the largest addition since the 
 Iterations:
 
 1. Move database access behind a service with a local handler. No behaviour changes, and every suite passes.
-2. Add the database processes, the remote handler and --database-processes, with tests for both modes: the suite under the option, a killed database process, a replaced database file and a runaway query.
+2. Completed --database-processes and its remote handler with both suites and the recovery checks passing. Compare BHB-DP in bench/crud.py before and after the first write, and weigh retained memory and the limits of live WAL replacement in the decision.
 3. Measure Bloodbook over HTTP on the Mac in both modes against php -S, and record the figures in benchmarks.md.
 4. The owner decides. If the option wins it becomes the default and the old mode goes. Reused workers stay possible later if reads matter, and the two do not conflict.
 

@@ -179,6 +179,12 @@ def cgi_request(request, app, php=True):
     return env, body
 
 
+def via_server(case, args):
+    return server_case(case) or (args.database_processes and
+                                 (case["id"].startswith(("sqlite.", "errors.pdo_")) or
+                                  "new PDO(" in case.get("source", "")))
+
+
 def invoke(case, app, args):
     entry = app / "index.bhb"
     data = app / "data"
@@ -200,8 +206,8 @@ def invoke(case, app, args):
             env, body = cgi_request(request, app, php=False)
             return subprocess.run([args.bhb, "cgi", *request.get("args", [])], env=env, input=body,
                                   cwd=app.parent, capture_output=True, timeout=args.timeout)
-        if server_case(case):
-            return run_server_case(case, app, args)
+        if via_server(case, args):
+            return run_server_case(case, app, args, matches_time)
         return subprocess.run([args.bhb, "run", entry], cwd=app, input=b"",
                               check=False, capture_output=True, timeout=args.timeout)
 
@@ -305,7 +311,10 @@ def run_case(case, args):
         except subprocess.TimeoutExpired as exc:
             return (f"expected {case['expect']!r}\n  actual   timeout after {args.timeout:g}s, "
                     f"exit unavailable, output {exc.stdout or b''!r}, stderr {exc.stderr or b''!r}")
-        if args.target == "bhb" and server_case(case):
+        if args.target == "bhb" and via_server(case, args):
+            if not result and (rule := FILE_RULE.fullmatch(case.get("expect", {}).get("after", ""))):
+                if os.path.lexists(app / rule[1]) != (rule[2] == "exists"):
+                    return f"expected {rule[0]}"
             return result
         return compare(case, app, result, started)
 
@@ -358,6 +367,7 @@ def main():
     parser = argparse.ArgumentParser(description="Run BHB cases or check the PHP oracle.")
     parser.add_argument("--target", choices=("bhb", "php"), default="bhb")
     parser.add_argument("--bhb", type=Path, default=HERE.parent / "build/bhb")
+    parser.add_argument("--database-processes", action="store_true", help="run server and PDO cases over HTTP with database processes")
     parser.add_argument("--all", action="store_true", help="also try unimplemented BHB cases")
     parser.add_argument("--timeout", type=float, default=10, help="seconds per case (default 10)")
     parser.add_argument("-k", action="append", default=[], metavar="TEXT", help="match id substring")

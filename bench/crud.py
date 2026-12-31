@@ -20,7 +20,7 @@ from urllib.parse import urlencode
 HERE = Path(__file__).resolve().parent
 APP = HERE / 'crud'
 DB = 'sqlite/bloodbook.db'
-SIDE = ('BHB', 'PHP-1', 'PHP-8', 'PHP-8F')
+SIDE = ('BHB', 'BHB-DP', 'PHP-1', 'PHP-8', 'PHP-8F')
 FORM = {'name': 'Inês O\'Neil & <Luz>', 'email': 'ines@example.org',
         'company': 'Café "North"', 'phone': '+351 234 567 890'}
 READS = {'CSS': '/style.css', 'list': '/', 'search': '/?q=Silva&sort=company',
@@ -89,13 +89,15 @@ def free_port():
 @contextlib.contextmanager
 def serve(folder, side, binary):
     public = folder / 'public'
-    shutil.copytree(APP / ('bhb' if side == 'BHB' else 'php'), public)
+    shutil.copytree(APP / ('bhb' if side in ('BHB', 'BHB-DP') else 'php'), public)
     seed(folder / 'data', 10000)
     env = os.environ.copy()
     env.pop('PHP_CLI_SERVER_WORKERS', None)
     env.pop('BLOODBOOK_FULL_FLUSH', None)
-    if side == 'BHB':
+    if side in ('BHB', 'BHB-DP'):
         cmd = [binary, 'serve', public, '--data', folder / 'data', '--port', '0']
+        if side == 'BHB-DP':
+            cmd.append('--database-processes')
     else:
         port = free_port()
         if side != 'PHP-1':
@@ -112,7 +114,7 @@ def serve(folder, side, binary):
     try:
         for _ in range(300):
             check(proc.poll() is None, f'{side} exited: {log.read_text()[-800:]}')
-            if side == 'BHB':
+            if side in ('BHB', 'BHB-DP'):
                 match = re.search(rb'127\.0\.0\.1:(\d+)', log.read_bytes())
                 if not match:
                     time.sleep(.01)
@@ -150,7 +152,7 @@ echo json_encode($s ? array_keys($s['scripts']) : []);
 """)
 
 
-def verify(servers, uncached=('BHB',)):
+def verify(servers, uncached=('BHB', 'BHB-DP')):
     def compare(path, status=200, data=None, location=None):
         replies = [fetch(port, path, data) for port, _, _ in servers.values()]
         for side, reply in zip(servers, replies):
@@ -298,7 +300,7 @@ def measure(root, args, servers, extra, sample):
         for concurrency in (1, 8):
             base = {'search': 80, 'insert': 112, 'update': 112, 'CSS': 1200}.get(name, 320)
             n = max(64, round(base * args.scale))
-            sides = tuple(servers) if name in WRITES else tuple(servers)[:3]
+            sides = tuple(servers) if name in WRITES else tuple(s for s in servers if s != 'PHP-8F')
             samples = {s: [] for s in sides}
             for i in range(args.repeat):
                 start = i % len(sides)

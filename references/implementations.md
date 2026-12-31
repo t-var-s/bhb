@@ -199,14 +199,22 @@ bhb serve DIRECTORY [--port N] [--data DIR] binds 127.0.0.1 on port 8080 by defa
 
 ## Files and allowed folders
 
-The same admission check serves file functions and PDO. An allowed folder has a path, a relative prefix and permission to read or to read and write. The longest matching prefix wins before permissions are checked. The only configured folder is the data directory, with an empty prefix and both permissions. PDO requires write permission because a missing database can be created on first use. No script can change the list.
+The same admission check serves file functions and PDO, each with its own list of allowed folders. An allowed folder has a path, a relative prefix and permission to read, to read and write, or to hold SQLite databases. The longest matching prefix wins before permissions are checked. File functions get the data directory, with an empty prefix and both permissions. PDO gets only the database folder, described below. No script can change either list.
 
 Names are relative UTF-8 paths of at most 4,096 bytes. Empty components, a leading slash, dot and parent components, colons, NULs and symbolic links are refused with path-outside-data-directory. The diagnostic includes the requested name and allowed folders. A missing data directory gives advice to create it or pass --data. The configured folder itself may be a symbolic link, because the host chooses it and scripts cannot create links. Each further directory is opened relative to its parent's handle with symbolic links disabled. The host is responsible for the ancestors of the configured folder.
 
 - file_get_contents reads raw bytes without the source mark. It checks the size against the remaining memory before allocating. file_exists accepts directories and returns false only for a missing leaf or parent below the configured folder. A missing entry in other operations gives file-not-found.
 - file_put_contents accepts strings, numbers, booleans and null and returns the byte count. Zero flags replace the contents and FILE_APPEND uses the operating system's append mode. Arrays and other flags are refused. Reads and writes count toward the step and memory limits. A short read, failed or short write, or close error gives file-error. A failed write can leave partial contents.
 - file_delete and unlink return true on success. Directories, special files and multiply linked files cannot be read, written or removed. File opens use nonblocking mode and refuse symbolic links. The descriptor must identify a regular file with one link. Creation uses exclusive open in the checked parent. Replacement truncates the same descriptor only after inspection. Deletion rechecks the directory entry against the descriptor and calls unlinkat in the open parent.
-- Before a change, BHB reads the first 16 bytes through the descriptor and refuses a SQLite 3 header with file-error. A PDO connection also records the device and inode of its file, including an empty one. Until a lazy open creates a file, BHB reserves its name in the identified parent, ignoring ASCII case. A name ending in -wal, -shm or -journal, ignoring ASCII case, triggers the same check of the corresponding main file in that folder, even before a new companion is created. Ordinary files with those suffixes remain usable.
+- Outside the database folder, a SQLite header or a name ending in -wal, -shm or -journal is ordinary data, because PDO never opens it.
+
+### Database folder
+
+Databases live in data/sqlite, which only PDO can reach, so nothing a script writes with file functions can become a database or a file bsqlite reads beside one.
+
+- PDO names resolve inside the database folder: sqlite:app.db opens data/sqlite/app.db. The folder is opened from the data directory's handle with symbolic links disabled. If it is missing, the first PDO use creates it with mode 0700, provided the data directory exists. Folders inside it are allowed but must already exist.
+- File functions refuse the database folder with file-error. A name whose first component is sqlite in any ASCII case is refused, which also covers a file that would stop the folder from being created. After opening the first directory of a name, BHB compares its device and inode with the database folder's, because a case-insensitive disk can reach the folder through spellings that differ by more than ASCII case, such as ſqlite on APFS.
+- An operator who adds a database copies it into data/sqlite. A file named like the database folder or a symbolic link in its place stops PDO with path-outside-data-directory.
 
 ## SQLite
 
@@ -328,11 +336,11 @@ Throwaway programs built with Blood v0.0.26 on an Apple M4 with macOS. They were
 
 ### SQLite through bsqlite
 
-- Concurrent writes slow down beyond two at a time on Linux while the CPU stays half idle. bench/sqlite traces it to the checked writer admission below, which walks the whole file at every open. Trusting databases only BHB can create is proposed in plans/exploration.md, part 1.
+- Concurrent writes slow down beyond two at a time on Linux while the CPU stays half idle. bench/sqlite traces it to the checked writer admission below, which walks the whole file at every open. plans/exploration.md, part 1, compares trusting writers with keeping connections open in reused request processes.
 - PHP allows omitted parameters, generally leaving unbound slots NULL. BHB requires every slot, refuses extras and accepts only UTF-8 text inputs. FETCH_BOTH, arbitrary PRAGMAs, user-defined exceptions and session storage remain outside this subset.
 - Fetches currently buffer all rows during execute, including when a caller will read only one. Use LIMIT for bounded pages. An unbounded 200,000-row list stopped with memory-limit. Cross joins of that table with itself returned database-error within a second and the next HTTP request succeeded. The engine can allocate substantial temporary storage before yielding even one row. A projected cross join reached about 221 MiB RSS, beyond the evaluator's 128 MiB estimate. There is no public bsqlite interrupt hook or per-query memory budget. A single engine call can only be stopped externally by the server deadline. Consider an OS limit or an engine budget before production.
 - The configured data directory must be private and stable. The descriptor walk and identity checks do not protect against a local user adding a hard link after admission. The public API exposes no database descriptor to compare directly. Check for a descriptor-based open at future Blood upgrades.
-- bsqlite has gaps including recursive CTEs, RIGHT, FULL and NATURAL joins, REGEXP and some correlated subqueries. Error detail can be as short as "not found". Keep checked writer admission. The trusted variant skips B-tree and freelist verification and trusts secondary indexes. A damaged database may produce wrong rows and accept writes.
+- bsqlite has gaps including recursive CTEs, RIGHT, FULL and NATURAL joins, REGEXP and some correlated subqueries. Error detail can be as short as "not found". Keep checked writer admission. The trusted variant skips B-tree and freelist verification and trusts secondary indexes. A damaged database may produce wrong rows and accept writes. Readers never run the walk, so wrong rows from a damaged file are already possible on reads.
 
 #### Keeping a database open between requests
 
@@ -344,8 +352,8 @@ A future experiment could use a separate supervised child holding an idle connec
 
 - Decide whether to cancel work on a client disconnect. A running child currently finishes or hits its deadline. Range requests, static caching headers and production error handling remain future work.
 - pkg/http rejects malformed percent escapes in the URL before the application can apply PHP field decoding. Its worker request has no peer address, so REMOTE_ADDR assumes the usual loopback client. Check these limits at each Blood upgrade.
-- Run uv run tests/file_access.py after building to exercise directory and leaf replacement with symbolic links during reads, writes, creation and deletion. It also checks blocked includes after a script writes a template, hard links, FIFOs, file size limits, SQLite protection and a separate data directory. On macOS, the replacement test left outside files unchanged and returned no outside bytes.
-- The configured roots and their ancestors must remain trusted. An already open directory can itself be moved elsewhere. A local process could add a hard link, change a header or replace an entry between the final check and unlinkat. A swapped symbolic link can be removed but unlinkat cannot follow it to its target. No check makes changes to a database and its companions atomic across processes. Keep the data directory private.
+- Run uv run tests/file_access.py after building to exercise directory and leaf replacement with symbolic links during reads, writes, creation and deletion. It also checks blocked includes after a script writes a template, hard links, FIFOs, file size limits, the database folder under several spellings and a separate data directory. On macOS, the replacement test left outside files unchanged and returned no outside bytes.
+- The configured roots and their ancestors must remain trusted. An already open directory can itself be moved elsewhere. A local process could add a hard link or replace an entry between the final check and unlinkat. A swapped symbolic link can be removed but unlinkat cannot follow it to its target. No check makes changes to a database and its companions atomic across processes. Keep the data directory private.
 
 ### Testing
 

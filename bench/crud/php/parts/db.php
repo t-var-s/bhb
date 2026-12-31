@@ -36,7 +36,7 @@ function find_all($db, $sql, $values) {
 }
 
 try {
-    $db = new PDO('sqlite:' . dirname(__DIR__, 2) . '/data/bloodbook.db', options: [
+    $db = new PDO('sqlite:' . dirname(__DIR__, 2) . '/data/sqlite/bloodbook.db', options: [
         PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION,
         PDO::ATTR_TIMEOUT => 5,
     ]);

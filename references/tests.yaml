@@ -44,7 +44,7 @@ conventions:
     output_matches: a rule the body must satisfy instead of an exact value
     output_includes and output_excludes: text that must or must not appear in the body
     output_each_time, output_first, output_second, second_output: bodies of repeated requests in the same case
-    files_after: files that must exist in the application directory, with their content, after the case
+    files_after: files in the application directory after the case, with their content, or null for a file that must not exist
     after: a condition on the database or files after the case
     outside_file_unchanged: a file outside the application directory must keep its content
     listening_addresses: the addresses the local server accepts connections on
@@ -2121,65 +2121,76 @@ tests:
     expect:
       error: sql-not-from-source
 
-  - id: files.sqlite_header_blocks_replace
+  - id: files.database_folder_refused
     status: decided
+    note: databases live in data/sqlite, which only PDO can reach
     files:
-      data/plain: "SQLite format 3\0old"
+      data/sqlite/app.db: "old"
     source: |-
-      <?php file_put_contents('plain', 'new');
+      <?php file_put_contents('sqlite/app.db', 'new');
     expect:
       error: file-error
       files_after:
-        data/plain: "SQLite format 3\0old"
+        data/sqlite/app.db: "old"
 
-  - id: files.sqlite_header_blocks_delete
+  - id: files.database_folder_other_spellings_refused
     status: decided
+    note: the first folder is compared with the database folder by device and inode, so spellings a case-insensitive disk treats as the same name are refused too
     files:
-      data/plain: "SQLite format 3\0"
+      data/sqlite/app.db: "old"
     source: |-
-      <?php file_delete('plain');
+      <?php foreach (['SQLite/app.db-wal', 'ſqlite/app.db-wal', 'sqlite/new.db'] as $name) { try { file_put_contents($name, 'x'); echo 'written '; } catch (RuntimeException $e) { echo 'refused '; } }
+    expect:
+      output: "refused refused refused "
+      files_after:
+        data/sqlite/app.db-wal: null
+        data/sqlite/new.db: null
+
+  - id: files.database_folder_name_refused
+    status: decided
+    note: a file named like the database folder would stop PDO from creating it
+    source: |-
+      <?php file_put_contents('SQLITE', 'x');
     expect:
       error: file-error
       files_after:
-        data/plain: "SQLite format 3\0"
+        data/SQLITE: null
 
-  - id: files.sqlite_empty_connection
+  - id: files.database_folder_unreadable
     status: decided
     files:
-      data/empty: ""
+      data/sqlite/app.db: "old"
     source: |-
-      <?php $db = new PDO('sqlite:empty'); file_put_contents('empty', 'x', FILE_APPEND);
+      <?php file_get_contents('sqlite/app.db');
+    expect:
+      error: file-error
+
+  - id: files.database_folder_delete_refused
+    status: decided
+    files:
+      data/sqlite/app.db-journal: "old"
+    source: |-
+      <?php file_delete('sqlite/app.db-journal');
     expect:
       error: file-error
       files_after:
-        data/empty: ""
+        data/sqlite/app.db-journal: "old"
 
-  - id: files.sqlite_companion_creation
+  - id: files.sqlite_header_is_ordinary_data
     status: decided
-    files:
-      data/app: "SQLite format 3\0"
+    oracle: php
+    note: outside the database folder a SQLite header is ordinary data, because PDO never opens it
     source: |-
-      <?php file_put_contents('app-wal', 'x', FILE_APPEND);
+      <?php echo file_put_contents('copy.db', "SQLite format 3\0new"), file_put_contents('copy.db', 'x', FILE_APPEND), str_length(file_get_contents('copy.db')), unlink('copy.db');
     expect:
-      error: file-error
-
-  - id: files.sqlite_companion_deletion
-    status: decided
-    files:
-      data/dir/app: "SQLite format 3\0"
-      data/dir/app-journal: "old"
-    source: |-
-      <?php unlink('dir/app-journal');
-    expect:
-      error: file-error
-      files_after:
-        data/dir/app-journal: "old"
+      output: "191201"
 
   - id: files.ordinary_companion_name
     status: decided
     oracle: php
+    note: names that SQLite uses beside a database are ordinary outside the database folder
     source: |-
-      <?php file_put_contents('app', 'text'); file_put_contents('app-shm', '1'); echo file_get_contents('app-shm'), unlink('app-shm');
+      <?php file_put_contents('app.db-wal', '1'); echo file_get_contents('app.db-wal'), unlink('app.db-wal');
     expect:
       output: "11"
 
@@ -2233,6 +2244,15 @@ tests:
       echo json_encode($st->fetch(PDO::FETCH_ASSOC));
     expect:
       output: '1|[{"id":1,"title":"edited"}]|false'
+
+  - id: sqlite.database_folder_created
+    status: decided
+    note: PDO names resolve inside data/sqlite, which BHB creates on first use
+    source: |-
+      <?php $db = new PDO('sqlite:app.db'); $db->prepare('CREATE TABLE t (v)')->execute(); echo 'ok';
+    expect:
+      output: "ok"
+      after: data/sqlite/app.db exists
 
   - id: sqlite.transaction_rollback
     status: decided
@@ -2361,7 +2381,7 @@ tests:
     expect:
       output_first: "1"
       output_second: "2"
-      files_after: no files in data/ other than SQLite database files (the database and its -wal, -shm or -journal files)
+      files_after: no files in data/ outside data/sqlite, which holds the database and its -wal, -shm or -journal files
 
   - id: sqlite.session_cookie_flags
     status: deferred

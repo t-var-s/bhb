@@ -19,7 +19,7 @@ from urllib.parse import urlencode
 
 HERE = Path(__file__).resolve().parent
 APP = HERE / 'crud'
-DB = 'bloodbook.db'
+DB = 'sqlite/bloodbook.db'
 SIDE = ('BHB', 'PHP-1', 'PHP-8', 'PHP-8F')
 FORM = {'name': 'Inês O\'Neil & <Luz>', 'email': 'ines@example.org',
         'company': 'Café "North"', 'phone': '+351 234 567 890'}
@@ -34,8 +34,8 @@ def check(condition, message):
 
 
 def seed(folder, rows):
-    folder.mkdir(parents=True, exist_ok=True)
     file = folder / DB
+    file.parent.mkdir(parents=True, exist_ok=True)
     check(rows >= 0, 'row count must be nonnegative')
     check(not file.exists(), f'{file} already exists. Choose a new directory.')
     first = 'Ada Ana Anika Bea Cora Daniel Diana Eli Eva Hugo Inês Ivo Jo Leo Lia Lina Malik Marta Maya Miriam Noor Pedro Ravi Sara Tom Vera Yara'.split()

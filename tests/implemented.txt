@@ -105,6 +105,7 @@ serve.data_files_not_served_under_other_spellings
 serve.source_never_sent_as_text
 run.prints_body_only
 sqlite.crud_round_trip
+sqlite.database_folder_created
 sqlite.transaction_rollback
 sqlite.parameters_are_never_interpolated
 sqlite.row_count
@@ -234,11 +235,12 @@ files.exists_nul_refused
 files.exists_symlink_refused
 files.delete_symlink_refused
 files.contents_are_not_source
-files.sqlite_header_blocks_replace
-files.sqlite_header_blocks_delete
-files.sqlite_empty_connection
-files.sqlite_companion_creation
-files.sqlite_companion_deletion
+files.database_folder_refused
+files.database_folder_other_spellings_refused
+files.database_folder_name_refused
+files.database_folder_unreadable
+files.database_folder_delete_refused
+files.sqlite_header_is_ordinary_data
 files.ordinary_companion_name
 files.read_directory_refused
 files.write_directory_refused

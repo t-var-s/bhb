@@ -113,7 +113,8 @@ def run_server_case(case, app, args):
             return request(port, args.timeout, **kwargs)
 
         if name == "sqlite.concurrent_writers_both_succeed":
-            path = app / "data/app.db"
+            path = app / "data/sqlite/app.db"
+            path.parent.mkdir()
             with contextlib.closing(sqlite3.connect(path)) as db:
                 db.execute("CREATE TABLE t (v INTEGER)")
             start = threading.Barrier(2, timeout=args.timeout)

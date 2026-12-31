@@ -1,9 +1,15 @@
 namespace bhb
 
-priv struct Folder { path: str, writable: bool, prefix: str = "" }
+priv struct Folder { path: str, writable: bool, prefix: str = "", databases: bool = false, reserved: str = "" }
+
+priv const DATABASE_FOLDER: str = "sqlite"
 
 priv fn allowed_folders(data: str) -> [Folder; 1] {
-    [Folder { path: data.clone(), writable: true }]
+    [Folder { path: data.clone(), writable: true, reserved: DATABASE_FOLDER }]
+}
+
+priv fn database_folders(data: str) -> [Folder; 1] {
+    [Folder { path: std.path.join(data, DATABASE_FOLDER), writable: true, databases: true }]
 }
 
 @derive(Copy)
@@ -25,15 +31,60 @@ priv fn blocked_path(folders: [Folder], name: str, line: u64) -> Error {
     let message = "refused '${display_path(name)}', use a relative path without links in the allowed folders:"
     for i in 0..folders.len() {
         message.push(" ${display_path(folders[i].path)}")
-        message.push(if folders[i].writable { " (read/write)" } else { " (read only)" })
+        message.push(if folders[i].databases { " (SQLite databases)" } else if folders[i].writable { " (read/write)" } else { " (read only)" })
     }
     Error { line, category: "path-outside-data-directory", message }
+}
+
+priv fn reserved_path(folder: Folder, name: str, line: u64) -> Error {
+    file_error(line, "${folder.reserved}/ holds the databases PDO opens and file functions cannot use it: ${display_path(name)}")
 }
 
 priv fn path_text(folders: [Folder], bytes: std.bytes.Bytes, limit: u64, line: u64) -> str fails { Error } {
     if bytes.len() <= limit && (try bytes.to_str()) is .Ok(name) { return name }
     let prefix = std.text.from_utf8_lossy(bytes.view_range(0, std.num.min(bytes.len(), limit)))
     fail blocked_path(folders, prefix, line)
+}
+
+priv fn open_root(path: str, folders: [Folder], name: str, access: Access, line: u64) -> std.os.DirFd
+    needs { std.os.Libc } fails { Error } {
+    std.os.DirFd.open_dir(path) catch {
+        std.os.Errno { code } if code == std.os.ENOENT => {
+            let advice = "cannot open data directory, create it or use --data DIR"
+            if access is .Database { fail sql_error(line, advice) }
+            fail file_error(line, advice)
+        },
+        std.os.Errno { .. } => fail blocked_path(folders, name, line),
+    }
+}
+
+// references/implementations.md, Database folder
+priv fn open_database_folder(folders: [Folder], folder: Folder, name: str, line: u64) -> std.os.DirFd
+    needs { std.os.Libc } fails { Error } {
+    let parent = std.path.parent(folder.path) ?? fail blocked_path(folders, name, line)
+    let leaf = std.path.file_name(folder.path) ?? fail blocked_path(folders, name, line)
+    let data = open_root(parent, folders, name, .Database, line)?
+    defer std.os.DirFd.close_quiet(move data)
+    data.open_dir_at_nofollow(leaf) catch {
+        std.os.Errno { code } if code == std.os.ENOENT => {
+            data.mkdir_at_bytes(leaf, 0o700) catch {
+                std.os.Errno { code } if code == std.os.EEXIST => (),
+                std.os.Errno { .. } => fail sql_error(line, "cannot create the database folder ${display_path(folder.path)}"),
+            }
+            data.open_dir_at_nofollow(leaf) catch { std.os.Errno { .. } => fail blocked_path(folders, name, line) }
+        },
+        std.os.Errno { .. } => fail blocked_path(folders, name, line),
+    }
+}
+
+priv fn reserved_folder(dir: std.os.DirFd, next: std.os.DirFd, folder: Folder) -> bool needs { std.os.Libc } {
+    let opened = next.borrow().fstat() catch { std.os.Errno { .. } => return true }
+    let reserved = dir.fstatat(folder.reserved, std.os.AT_SYMLINK_NOFOLLOW) catch {
+        std.os.Errno { code } if code == std.os.ENOENT => return false,
+        std.os.Errno { .. } => return true,
+    }
+    let id = std.sys.stat_meta(opened).file_id() ?? return true
+    std.sys.stat_meta(reserved).file_id() == .Some(id)
 }
 
 priv fn open_parent(folders: [Folder], name: str, access: Access, line: u64) -> std.os.DirFd
@@ -52,28 +103,33 @@ priv fn open_parent(folders: [Folder], name: str, access: Access, line: u64) -> 
             index = i
         }
     }
-    if index == NONE || !(access is .Read) && !folders[index].writable { fail blocked_path(folders, name, line) }
-    let folder = folders[index]
-    let dir = std.os.DirFd.open_dir(folder.path) catch {
-        std.os.Errno { code } if code == std.os.ENOENT => {
-            let advice = "cannot open data directory, create it or use --data DIR"
-            if access is .Database { fail sql_error(line, advice) }
-            fail file_error(line, advice)
-        },
-        std.os.Errno { .. } => fail blocked_path(folders, name, line),
+    if index == NONE || !(access is .Read) && !folders[index].writable || (access is .Database) != folders[index].databases {
+        fail blocked_path(folders, name, line)
     }
+    let folder = folders[index]
+    let dir = if folder.databases { open_database_folder(folders, folder, name, line)? } else { open_root(folder.path, folders, name, access, line)? }
     errdefer std.os.DirFd.close_quiet(move dir)
     if parts.is_empty() { fail blocked_path(folders, name, line) }
     let offset: u64 = 0
-    for i in 0..(parts.len() - 1) {
+    let below: u64 = 0
+    for i in 0..parts.len() {
         offset += parts[i].len() + 1
         if offset <= folder.prefix.len() { continue }
+        if below == 0 && !folder.reserved.is_empty() && std.text.eq_ignore_ascii_case(parts[i], folder.reserved) {
+            fail reserved_path(folder, name, line)
+        }
+        if i + 1 == parts.len() { break }
         let next = dir.open_dir_at_nofollow(parts[i]) catch {
             std.os.Errno { code } if code == std.os.ENOENT && !(access is .Database) => fail missing_file(name, line),
             std.os.Errno { .. } => fail blocked_path(folders, name, line),
         }
+        if below == 0 && !folder.reserved.is_empty() && reserved_folder(dir, next, folder) {
+            std.os.DirFd.close_quiet(move next)
+            fail reserved_path(folder, name, line)
+        }
         std.os.DirFd.close_quiet(move dir)
         dir = move next
+        below += 1
     }
     move dir
 }

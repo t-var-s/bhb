@@ -20,3 +20,23 @@ test "read only folders cannot be used for writes or databases" {
         }
     }
 }
+
+test "file access never enters the reserved database folder" {
+    provide { std.os.Libc } {
+        let folders: [Folder; 1] = [Folder { path: ".", writable: true, reserved: "src" }]
+        for name in ["src/main.blood", "SRC/main.blood", "Src"] {
+            let refused = try {
+                let dir = open_parent(folders, name, .Read, 1)?
+                std.os.DirFd.close_quiet(move dir)
+                false
+            } catch { e => e.category == "file-error" && e.message.contains(name) }
+            assert refused
+        }
+        let database = try {
+            let dir = open_parent(folders, "app.db", .Database, 1)?
+            std.os.DirFd.close_quiet(move dir)
+            false
+        } catch { e => e.category == "path-outside-data-directory" }
+        assert database
+    }
+}

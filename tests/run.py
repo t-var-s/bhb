@@ -25,6 +25,7 @@ NESTED = ("the source is <?= followed by 200,000 opening parentheses, 1, "
 RUN_BODY = "run.prints_body_only"
 RUN_ERROR = "run.error_goes_to_standard_error"
 STDERR_RULE = "standard error names undefined-variable, index.bhb and line 1, and the exit status is not zero"
+FILE_RULE = re.compile(r"(data/\S+) (exists|does not exist)")
 UNIX_TIME = "the Unix time of the request, within 60 seconds"
 UTC_TIME = "UTC wall-clock time of the request, within 60 seconds"
 
@@ -129,7 +130,7 @@ def skip_reason(case, target):
     if "source" not in case:
         return unsupported + "source"
     stderr_rule = name == RUN_ERROR and expect.get("after") == STDERR_RULE
-    if "after" in expect and expect["after"] != "data/ran.txt does not exist" and not stderr_rule:
+    if "after" in expect and not FILE_RULE.fullmatch(expect["after"]) and not stderr_rule:
         return unsupported + "after"
     if "output_matches" in expect and expect["output_matches"] not in (UNIX_TIME, UTC_TIME):
         return unsupported + "output_matches"
@@ -283,11 +284,11 @@ def compare(case, app, result, started):
         expected["output_matches"] = rule
         actual["output_matches"] = rule if matches_time(rule, body, started) else None
     for name, content in expect.get("files_after", {}).items():
-        expected[f"file {name}"] = content.encode()
+        expected[f"file {name}"] = None if content is None else content.encode()
         actual[f"file {name}"] = read_file(app / name)
-    if expect.get("after") == "data/ran.txt does not exist":
-        expected["data/ran.txt exists"] = False
-        actual["data/ran.txt exists"] = os.path.lexists(app / "data/ran.txt")
+    if rule := FILE_RULE.fullmatch(expect.get("after", "")):
+        expected[rule[0]] = True
+        actual[rule[0]] = os.path.lexists(app / rule[1]) == (rule[2] == "exists")
     if "outside_file_unchanged" in expect:
         expected["outside"] = b"original"
         actual["outside"] = read_file(app.parent / "outside")

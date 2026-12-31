@@ -73,7 +73,12 @@ def checks(app, outside):
         $q->execute();
         echo $q->fetch(PDO::FETCH_ASSOC)['n'];
     """, b"0")
-    database = data / "App.db"
+    database_checks(app, data, outside)
+
+
+def database_checks(app, data, outside):
+    folder = data / "sqlite"
+    database = folder / "App.db"
     with sqlite3.connect(database) as db:
         db.execute("create table t(v)")
     db.close()
@@ -81,31 +86,34 @@ def checks(app, outside):
     run(app, """
         $values=[];
         for ($i=0; $i<1000; $i++) {
-            try { $values[]=file_put_contents('App.db', 'bad'); } catch (RuntimeException) {}
+            try { $values[]=file_put_contents('sqlite/App.db', 'bad'); } catch (RuntimeException) {}
             try { $values[]=min(1, max([])); } catch (ValueError) {}
         }
         echo array_count($values), file_get_contents('written.bhb');
     """, b"0<?php echo 'ran';")
+    spellings = [name for name in ("sqlite", "SQLite", "SQLITE", "\u017fqlite") if (data / name).is_dir()]
+    assert "sqlite" in spellings
+    for spelling in spellings:
+        for name in ("App.db", "app.DB", "next.db"):
+            for suffix in ("", "-wal", "-shm", "-journal", "-WAL"):
+                path = f"{spelling}/{name}{suffix}"
+                for code in ("file_put_contents('{}','x');", "file_put_contents('{}','x',FILE_APPEND);",
+                             "file_delete('{}');", "file_get_contents('{}');", "file_exists('{}');"):
+                    run(app, code.format(path), None, {"file-error"})
+                assert database.read_bytes() == original
+        run(app, f"file_put_contents('{spelling}','x');", None, {"file-error"})
+    assert {path.name for path in folder.iterdir()} == {"App.db", "rollback.db"}
+    run(app, "echo file_put_contents('App.db-wal', 'x'), unlink('App.db-wal');", b"11")
+    folder.rename(data / "parked")
+    folder.symlink_to(outside)
+    run(app, "$db = new PDO('sqlite:linked.db');", None, {BLOCKED})
+    folder.unlink()
+    (data / "SQLITE").write_bytes(b"x")
+    run(app, "$db = new PDO('sqlite:blocked.db');", None, {BLOCKED})
+    (data / "SQLITE").unlink()
+    (data / "parked").rename(folder)
+    assert not any(path.name.endswith(".db") for path in outside.iterdir())
     assert database.read_bytes() == original
-    names = ["App.db"]
-    if (data / "app.DB").exists():
-        names.append("app.DB")
-    for name in names:
-        for suffix in ("", "-wal", "-shm", "-journal", "-WAL"):
-            for code in ("file_put_contents('{}','x');", "file_put_contents('{}','x',FILE_APPEND);", "file_delete('{}');"):
-                run(app, code.format(name + suffix), None, {"file-error"})
-            assert database.read_bytes() == original
-            if suffix:
-                assert not (data / (name + suffix)).exists()
-    run(app, "$db = new PDO('sqlite:next'); file_put_contents('next', 'x');", None, {"file-error"})
-    run(app, "$db = new PDO('sqlite:next'); file_put_contents('next-shm', 'x');", None, {"file-error"})
-    assert not (data / "next").exists() and not (data / "next-shm").exists()
-    run(app, "$db = new PDO('sqlite:created'); $db->prepare('CREATE TABLE t(v)')->execute(); file_put_contents('created', 'x');", None, {"file-error"})
-    assert (data / "created").read_bytes().startswith(b"SQLite format 3\0")
-    (data / "Empty").touch()
-    alias = "EMPTY" if (data / "EMPTY").exists() else "Empty"
-    run(app, f"$db = new PDO('sqlite:Empty'); unlink('{alias}');", None, {"file-error"})
-    assert (data / "Empty").read_bytes() == b""
 
 
 def swap(stop, target, outside, directory):

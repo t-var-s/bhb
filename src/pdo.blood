@@ -3,7 +3,7 @@ namespace bhb
 @derive(Copy)
 priv enum Method { Connect, Prepare, Begin, Commit, Rollback, LastId, Execute, Fetch, FetchAll, RowCount }
 
-priv struct Connection { name: str, writer: u64 = NONE, location: Option<Location> = .None }
+priv struct Connection { name: str, writer: u64 = NONE }
 priv struct Query {
     connection: u64,
     sql: str,
@@ -90,15 +90,15 @@ priv fn database_call(mut st: State, mut files: Vec<DatabaseFile>, root: str,
     database_deadline(st, line)?
     if method is .Connect {
         let .Text { id, .. } = arg else { fail type_error(line, "expected sqlite:NAME") }
-        let dsn = path_text(allowed_folders(root), st.strings[id], 4103, line)?
+        let dsn = path_text(database_folders(root), st.strings[id], 4103, line)?
         if !dsn.starts_with("sqlite:") { fail unsupported(line, "this DSN, use sqlite:NAME", false) }
         let name = dsn[7..].clone()
-        let location = database_identity(root, name, line)?
+        let _ = database_identity(root, name, line)?
         let index = st.connections.len()
         let cost = name.len() + 192
         charge(mut st, cost, line)?
         st.database_bytes += cost
-        st.connections.push(Connection { name, location: .Some(location) })
+        st.connections.push(Connection { name })
         return .Connection(index)
     }
     if method is .Fetch | .FetchAll | .RowCount | .Execute {

@@ -33,7 +33,7 @@ A PHP script can normally open any file its user can, connect to other computers
 - Files and databases stay inside one data folder, which you choose with --data.
 - Includes load only .bhb files from the application's own folder, and never from the data folder.
 - Absolute paths, parent folders and symbolic links are refused, and the error names the folder that is allowed.
-- File functions cannot change or delete a SQLite database, not even by mistake.
+- Databases live in their own folder inside the data folder, which file functions cannot reach. A script cannot change, delete or plant a database, not even by mistake.
 - There are no functions for network access, for running other programs or for reading environment variables.
 - SQL must be written in the script itself. Values from a form or a file are passed separately.
 - Every script has limits on steps and memory. On the web server, each request also runs in a process of its own with a time limit. A single large database query can still use more memory than the limit.
@@ -82,7 +82,7 @@ run renders one template to standard output. serve starts a web server for devel
 
 Ordinary files in the served directory are sent to the browser as they are, so only serve a directory meant for it. Keep private files in the data directory, which is never served. It is the folder named data inside the application, unless --data DIR says otherwise.
 
-Create the data directory before using files or SQLite. For example, this page creates a table on first use and lists the latest notes.
+Create the data directory before using files or SQLite. Databases go in its sqlite folder, which BHB creates on first use, so sqlite:app.db below means data/sqlite/app.db. This page creates a table on first use and lists the latest notes.
 
 ~~~php
 <?php

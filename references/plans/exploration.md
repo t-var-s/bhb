@@ -7,6 +7,7 @@ Work in progress. This file orders the work that follows the first version. Scop
 - The first version is complete: templates, arrays, control flow, functions, exceptions, includes, JSON, files in the data directory, dates, the basic helpers, the local web server and SQLite through PDO. Every case in tests.yaml that is not deferred passes.
 - Bloodbook uses functions for its queries and validation and shows a useful message for a duplicate note or a database error.
 - bhb cgi exists as an experiment and has been compared with php-cgi and php-fpm behind Apache on the Mac.
+- Databases live in data/sqlite, which only PDO can reach.
 - Until Blood is predictable, work is limited to bug fixes, security fixes, Blood upgrades and measurements. Parts 1 and 2 fit that. Parts 3 and 4 need a decision from the owner first.
 
 ## 1. Database performance
@@ -23,39 +24,42 @@ The figures are in benchmarks.md, under Bloodbook over HTTP and bsqlite without 
 - The engine is slower at scanning: 1.4 times SQLite's time on the Bloodbook search and twice on a full scan. It does not use an index to avoid sorting or to answer a count. This is reported to Blood, with the links in benchmarks.md.
 - v0.0.28 behaves like v0.0.26 in all of this.
 - The cost of the walk is documented by bsqlite and already reported to Blood for its command-line tool, in https://github.com/anomalyco/blood/issues/1204. A comment with BHB's figures is drafted in issues/, which git ignores, and the owner decides whether to post it.
+- Readers never run the walk. Only writers do, so a damaged or planted file already reaches bsqlite unchecked whenever it is only read.
 
-### Recommendation: trust the databases only BHB can create
+### Done: a folder only PDO can reach
 
-Writers would open with open_rw_trusted_with_key instead of open_rw_with_key, once two conditions hold. This revisits a decision in implementations.md, under SQLite through bsqlite, to keep checked writer admission because a damaged database may give wrong rows and accept writes.
+Databases now live in data/sqlite. PDO opens names only there and creates the folder on first use, and file functions cannot reach it under any spelling. The mechanics are in implementations.md, under Database folder, and the cases in tests.yaml under files.database_folder and sqlite.database_folder_created.
 
-The walk protects against two kinds of bad file.
+It replaced two holes in the earlier protection, which sniffed for the SQLite header and guarded companion files only beside an existing database:
 
-- A file someone other than BHB's PDO wrote. bsqlite allows open_rw_trusted only for files the caller vouches for, never for untrusted ones. Today a request can plant one. file_put_contents refuses to change an existing database but creates a new file with any bytes, and strings are binary-safe. A script that saves a form field and then opens it with PDO hands bsqlite a file the client wrote. Tested on 2026-12-31 with build/bhb serve: a POST carrying a SQLite file, saved as planted.db and opened with new PDO('sqlite:planted.db'), printed the file's row.
-- Damage to a file BHB wrote, from the disk, an outside tool or a bug. In Milestone 4 the walk caught a bit flip that the trusted open accepted and that sqlite3 called malformed. Changes to the data itself pass both checks.
+- A request could plant a database. file_put_contents created a new file with any bytes, and PDO opened it. A rule refusing the header in written data would have raced: a concurrent replacement empties the file, so an append checked against other contents could land at the start.
+- A request could plant the files bsqlite reads beside a database before the database existed. A script wrote new.db-wal, and the first PDO use of new.db read it. On 2026-12-31 that open failed with "corrupt page, cell, or record", and without the planted file it created the database normally.
+
+Outside data/sqlite, a SQLite header and names ending in -wal, -shm or -journal are now ordinary data. The header check, the name reservation and the companion checks were removed.
+
+### Proposed for specifications.md
+
+Drafted for the owner to apply.
+
+- Under Files and folders, replace "Relative paths in file functions and in PDO's sqlite: name resolve against the data directory." with "Relative paths in file functions resolve against the data directory, and PDO's sqlite: names against its database folder."
+- Under Files and folders, replace the bullet on file_put_contents and file_delete with "SQLite databases live in a folder of their own inside the data directory, named sqlite. PDO opens databases only there, and file functions cannot reach it. As a consequence, a script cannot change, delete or plant a database, or the files SQLite keeps beside one."
+- Under SQLite, add "BHB creates the database folder on first use when the data directory exists."
+
+### Next: reused request processes or trusted writers
+
+The owner is open to giving up one process per request. Trusted writers and kept connections only help the web server: bhb run opens a database once per script either way.
+
+- Trusted writers remove writer admission, about 2 ms of the 17.9 ms Bloodbook insert on the Mac. They would need a check of every database at server start, and damage appearing while the server runs would reach writers unchecked.
+- Reused workers, as in php-fpm, keep each worker's connections and compiled files across requests, with a fresh BHB state per request. They remove the 1.4 ms start, the open and the 8.3 ms close. Each worker opens with the full check once, so nothing needs trusting. bsqlite alone did 1,500 to 3,700 inserts per second with kept connections on the Mac against about 200 when reopening. The list page might fall from 3.3 to about 1.2 ms, against 0.6 to 0.9 ms for php -S. These are estimates from separate experiments.
+- What reuse gives up is isolation between requests. A request that exploits a hole in Blood's memory-safety checks could reach later requests' input and responses. A crash or timeout kills a worker holding open connections. Workers would need recycling after a number of requests and fresh hash keys per request. The specification's one process per request would change, though each request could still start from a fresh state.
+- A separate process keeping one idle connection beside the requests, the earlier idea, keeps isolation but needs the most supervision for a partial gain, and reads do not get faster.
+- Starting the next request's process before the request arrives could hide most of the 1.4 ms start when requests come one at a time, without raising maximum throughput. Reused workers would make it unnecessary.
 
 Steps:
 
-1. Close the planting path. file_put_contents refuses any write that would leave the file starting with the 16-byte SQLite 3 header, with the same file-error as changing a database. For a replacement, check the first 16 bytes of the new contents. For FILE_APPEND, check the start of the file as it would be after the append, since appending to an empty or short file can complete the header. file_put_contents is the only function that creates files, as BHB has no rename or copy, so afterwards only PDO and the operator can create a database in the data directory.
-2. Check databases outside the request path. Suggested: bhb serve opens each SQLite file in the data directory with checked admission when it starts, and refuses to start if one fails. A database a request creates later is BHB's own. bhb run keeps checked admission, because a script is one process and pays for the walk once.
-3. Switch the request writers of bhb serve to open_rw_trusted_with_key.
-4. Measure Bloodbook over HTTP inserts on both machines, and add a trusted worker to bench/sqlite/run.py. bsqlite alone suggests that on Linux one writer goes from about 65 to 104 inserts per second and eight from about 80 to 377.
-5. If the results hold, the owner records the rule in specifications.md, for example that file functions cannot create a SQLite database and that databases in the data directory are trusted once checked at start. The mechanics move to implementations.md, under Files and allowed folders and SQLite through bsqlite, the cases to tests.yaml, and the figures to benchmarks.md.
-
-Cases for tests.yaml: writing the header as a whole file is refused, two appends of 8 bytes that complete the header are refused, the header later in a file is allowed, and an ordinary file is unaffected. A planted database opened through PDO is no longer possible, because it cannot be written.
-
-What is given up: damage that appears while the server runs reaches bsqlite unchecked until the next start, and may give wrong rows or accept writes to a damaged file. Scripts cannot run PRAGMA integrity_check to look for it.
-
-Open choices:
-
-- Checking at start or with a separate command such as bhb check, and whether a failed database stops the server or only that database.
-- Whether bhb run should trust as well, if command-line scripts become the direction and open databases many times.
-- If Blood resolves issue 1204 by changing open_rw or adding a cheaper check, revisit this.
-
-### Next
-
-1. Decide on the recommendation above and implement it.
-2. Keep an idle read-only connection open beside the requests, in a separate process. This works around bsqlite rather than measuring it, so it waits until Blood's SQLite settles. An idle connection cut an insert from 17.9 to 5.1 ms in an earlier trial on macOS. On Linux it took single inserts only from 70 to 96 per second. The conditions it must meet are in implementations.md, under Keeping a database open between requests.
-3. Start the next request's process before the request arrives. Each process would still serve one request, so isolation does not change. It could hide most of the 1.4 ms start when requests come one at a time. It will not raise the maximum throughput.
+1. Prototype bhb serve with reused workers that keep their database connections and compiled files, recycled after a fixed number of requests, behind an option so the current mode stays the default.
+2. Measure Bloodbook over HTTP on the Mac against the current mode and php -S. Development stays on the Mac for now.
+3. The owner decides between reuse, trusted writers or neither. The figures move to benchmarks.md and the decision to specifications.md and implementations.md.
 
 Relaxing SQLite's synchronous setting is not suggested. It can lose recent commits in a power failure, and on its own it leaves the cost of closing in place. bsqlite has no public option to skip the copy when closing.
 

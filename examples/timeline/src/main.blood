@@ -1,5 +1,6 @@
 namespace timeline_host
 
+@derive(Copy)
 priv struct Range { start: i64, end: i64 }
 
 priv fn unexpected(message: str) -> bhb.Diagnostic {

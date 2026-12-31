@@ -46,6 +46,7 @@ Add the package to the members of workspace.blood. This is [examples/timeline](.
 ~~~blood
 namespace timeline_host
 
+@derive(Copy)
 priv struct Range { start: i64, end: i64 }
 
 priv fn unexpected(message: str) -> bhb.Diagnostic {

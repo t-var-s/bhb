@@ -139,7 +139,7 @@ database_processes.py checks isolation, recovery and shutdown of the database pr
 
 ## Where things are
 
-- references/specifications.md: purpose, decisions, scope and open questions (owned by the project owner)
+- references/specifications.md: purpose, broad decisions, scope and open questions
 - references/implementations.md: technical design, including the process for keeping up with Blood
 - references/tests.yaml: verifiable expectations; cases marked oracle: php must give the same output under the official php command
 - references/plans/exploration.md: what comes next, in order, with the open choices

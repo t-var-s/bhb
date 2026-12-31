@@ -67,9 +67,9 @@ priv fn open_database_folder(folders: [Folder], folder: Folder, name: str, line:
     defer std.os.DirFd.close_quiet(move data)
     data.open_dir_at_nofollow(leaf) catch {
         std.os.Errno { code } if code == std.os.ENOENT => {
-            data.mkdir_at_bytes(leaf, 0o700) catch {
-                std.os.Errno { code } if code == std.os.EEXIST => (),
-                std.os.Errno { .. } => fail sql_error(line, "cannot create the database folder ${display_path(folder.path)}"),
+            let made = try data.mkdir_at_bytes(leaf, 0o700)
+            if made is .Err(std.os.Errno { code }) && code != std.os.EEXIST {
+                fail sql_error(line, "cannot create the database folder ${display_path(folder.path)}")
             }
             data.open_dir_at_nofollow(leaf) catch { std.os.Errno { .. } => fail blocked_path(folders, name, line) }
         },

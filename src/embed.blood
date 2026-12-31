@@ -83,7 +83,7 @@ priv fn host_error(file: str, category: str, message: str) -> Diagnostic {
 priv fn permissions_for(options: Options) -> Permissions {
     let g = options.grants
     Permissions {
-        read_files: g.read_files || g.write_files,
+        read_files: g.read_files,
         write_files: g.write_files,
         database: g.database,
         clock: match g.time { .Denied => ClockSource.Denied, .System => ClockSource.System, .Fixed(s) => ClockSource.Fixed(s) },

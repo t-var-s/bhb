@@ -41,22 +41,25 @@ Package {
 }
 ~~~
 
-Add the package to the members of workspace.blood. This is [examples/timeline](../../examples/timeline/src/main.blood), which loads a rule, calls it twice and converts one field.
+Add the package to the members of workspace.blood. This is [examples/timeline](../../examples/timeline/src/main.blood), which loads a rule, calls it twice and checks the shape of one field before using it.
 
 ~~~blood
 namespace timeline_host
 
-priv fn previous_period(script: bhb.Script, from: i64, to: i64, width: i64) -> Vec<i64> needs { std.sys.Clock, std.os.Libc } fails { bhb.Diagnostic } {
+priv struct Range { start: i64, end: i64 }
+
+priv fn unexpected(message: str) -> bhb.Diagnostic {
+    bhb.Diagnostic { file: "timeline.bhb", line: 0, category: "unexpected-result", message: message.clone() }
+}
+
+// The script can be edited at any time, so check the shape of everything it returns before using it.
+priv fn previous_period(script: bhb.Script, from: i64, to: i64, width: i64) -> Range needs { std.sys.Clock, std.os.Libc } fails { bhb.Diagnostic } {
     let outcome = bhb.invoke(script, "timeline", [.Int(from), .Int(to), .Int(width)])?
-    let .Some(.List(range)) = bhb.value_at(outcome.value, "previous") else {
-        fail bhb.Diagnostic { file: "timeline.bhb", line: 0, category: "unexpected-result", message: "previous is not a list" }
-    }
-    let bounds: Vec<i64> = []
-    for item in range {
-        let .Int(n) = item else { fail bhb.Diagnostic { file: "timeline.bhb", line: 0, category: "unexpected-result", message: "previous holds a non-integer" } }
-        bounds.push(n)
-    }
-    bounds
+    let .Some(.List(bounds)) = bhb.value_at(outcome.value, "previous") else { fail unexpected("previous is not a list") }
+    let .Some(.Int(start)) = bounds.get_cloned(0) else { fail unexpected("previous needs an integer start") }
+    let .Some(.Int(end)) = bounds.get_cloned(1) else { fail unexpected("previous needs an integer end") }
+    if bounds.len() != 2 || start > end || end > from { fail unexpected("previous must be two ordered bounds ending by $from") }
+    Range { start, end }
 }
 
 pub fn main() -> u8 {
@@ -64,9 +67,9 @@ pub fn main() -> u8 {
         let path = std.sys.Env.arg(0) ?? "examples/timeline/rules/timeline.bhb"
         let result = try {
             let script = bhb.load(path, bhb.Options { steps: 100_000 })?
-            let bounds = previous_period(script, 100, 120, 400)?
+            let range = previous_period(script, 100, 120, 400)?
             let outcome = bhb.invoke(script, "timeline", [.Int(100), .Int(120), .Int(1200)])?
-            "previous period ${bounds[0]}..${bounds[1]}, ${bhb.json(outcome.value)?}\n"
+            "previous period ${range.start}..${range.end}, ${bhb.json(outcome.value)?}\n"
         } catch {
             d => {
                 std.sys.Stdio.eprintln(bhb.format_diagnostic(d))
@@ -85,7 +88,7 @@ From the checkout root, bin/blood build --release timeline_host.main -o build/ti
 
 - bhb.load(path, options) parses the file and its literal includes once. Includes resolve against the including file and must stay inside the application folder, which is the file's folder unless Options.root names another one. With a root, path is relative to it, so a page in a subfolder can include ../parts. A parse error fails here.
 - bhb.invoke(script, name, args) runs the file's top level, then calls the function. Names are case-insensitive. An empty name runs only the top level, as for a template file. The outcome has value, output and exited. Output from echo and template text is collected separately from the return value, so a template can print and return null while a rule returns a bool.
-- bhb.invoke_with_database works the same way and opens SQLite in the data folder when the grants include database. It links SQLite into the host and needs std.sys.Fs and bhb.Directory, which main must provide. Plain invoke refuses scripts that reach new PDO.
+- bhb.invoke_with_database works the same way and opens SQLite in the data folder when the grants include database. It links SQLite into the host and needs std.sys.Fs and bhb.Directory, which main must provide. Plain invoke refuses scripts that reach new PDO. SQLite changes the working directory of the whole process during the call, so avoid it in a host with threads. Prefer letting the host own SQLite and pass rows to the script.
 - Each call starts with fresh variables, an empty output buffer and the full budget, even after a failure. Files and databases can keep changes.
 - bhb.refresh(mut script) reloads when the entry or an included file changed and returns whether it did. If the new version fails to parse, the old one stays in place and refresh fails with the diagnostic.
 
@@ -97,13 +100,14 @@ From the checkout root, bin/blood build --release timeline_host.main -o build/ti
 
 ## Grant access and handle failures
 
-- Options { root, data, grants, steps } controls access. data is the data folder, relative to the application folder unless absolute. Grants { read_files, write_files, database, time } is all false and time: .Denied by default. time can be .System or .Fixed(seconds). SQLite's date functions see the same time, and 1970 when time is denied. steps can lower the budget of 20 million.
+- Options { root, data, grants, steps } controls access. data is the data folder, relative to the application folder unless absolute. Grants { read_files, write_files, database, time } is all false and time: .Denied by default. Writing files does not imply reading them. time can be .System or .Fixed(seconds). SQLite's date functions see the same time, and 1970 when time is denied. steps can lower the budget of 20 million.
 - Embedded scripts never see an HTTP request. $_GET, header and similar functions are refused.
 - The top level runs before every call, so a page whose top level reads $_GET or opens a database cannot have even its pure functions called. Move the functions to a file without request handling and include it from the page.
 - Before running, invoke refuses an operation reachable from the top level or the called function that the grants do not cover, even in an unreachable branch. It fails with permission-denied at the operation's source line, so nothing is printed, read or changed. Each operation is checked again when it runs. A date call with a timestamp variable reads the clock only when the timestamp is null and is checked then.
+- A refusal at run time, a limit or an uncaught exception can end a call after it wrote files or committed database changes with the access it had. Nothing is rolled back except an open transaction. Grant writes only to scripts whose partial work is acceptable, or have the script return a proposal and apply it in the host.
 - bhb.describe(script) returns the files, each function's parameters and the uses it can reach, each marked granted or not. It is the place to learn what a script needs before deciding on grants. Describing grants nothing.
 - Failures arrive as bhb.Diagnostic { file, line, category, message }. bhb.format_diagnostic gives FILE:LINE: CATEGORY: MESSAGE. Line 0 has no source location. Common categories are permission-denied, unknown-function, argument-count, uncaught-exception, step-limit, memory-limit and type-error. The [tests.yaml](../../references/tests.yaml) error categories explain the rest.
-- Validate every returned value before acting on it. A script that proposes records to change should return IDs and expected revisions, and the host should check permission and freshness before applying them.
+- Validate every returned value before acting on it. The script can change while the host runs, so check types, list lengths and ranges with get_cloned or value_at instead of indexing, and turn an unexpected shape into your own error. Indexing past the end of a Vec traps and ends the host. A script that proposes records to change should return IDs and expected revisions, and the host should check permission and freshness before applying them.
 
 ## Verify
 

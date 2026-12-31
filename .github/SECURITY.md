@@ -23,9 +23,16 @@ We will acknowledge your report and agree with you on when to disclose it. Only 
 
 ## Embedding experiments
 
-There is no public embedding API yet. The [exploration plan](../references/plans/exploration.md#3-separate-computation-from-access-to-the-host) describes permissions we want to test. If a prototype enforces a restriction and you can bypass it, include the host setup and the permissions granted for each call. For example, a call denied database access might reuse a handle from a previous call that had access.
+The [experimental embedding interface](../references/implementations.md#embedding) lets a Blood application call a BHB function with grants for files, SQLite and the clock. Nothing is granted by default. Report privately when a script reaches an operation its host did not grant, when a call sees data from an earlier call, or when a refused call has already read or changed something it should not have. Include the host program or the build/bhb-host command, the grants for each call and the order of calls. For example, a call denied database access might reuse a handle from a previous call that had access.
 
-A script's description of what it needs does not grant permission. The host must enforce access when it performs an operation. Missing capabilities in a proposed design belong in the exploration discussion.
+These limits are expected and documented:
+
+- The host refuses an ungranted operation before running only when it can find the operation in the source. A date call with a computed timestamp reads the clock only when the timestamp is null, so it is checked when it runs. Such a refusal, like any other failure, can come after the call has written files or committed database changes with the access it was granted. A failed call does not undo them. An open transaction rolls back.
+- invoke_with_database changes the working directory of the whole host process while a call uses SQLite and restores it afterwards. Other threads of the host see the change. Prefer a host that owns SQLite and passes data to the script.
+- A host package must grant the bhb package every capability its manifest declares. See [Package and services](../references/implementations.md#package-and-services).
+- A Blood trap ends the host process. Keep generated or untrusted scripts out of a long-running host.
+
+A script's description of what it needs does not grant permission. The host enforces access when it performs an operation, and must validate every value a script returns before acting on it. Missing capabilities in a proposed design belong in the exploration discussion.
 
 ## Known limits
 

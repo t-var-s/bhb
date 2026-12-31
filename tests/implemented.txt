@@ -329,3 +329,6 @@ embed.steps_are_limited_per_call
 embed.edits_take_effect_on_the_next_call
 embed.proposals_return_without_changing_anything
 embed.sqlite_sees_the_script_clock
+embed.runtime_denial_keeps_earlier_writes
+embed.writing_files_does_not_grant_reading
+embed.reading_needs_its_own_grant

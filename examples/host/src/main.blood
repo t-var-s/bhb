@@ -171,7 +171,8 @@ priv fn serve_lines(command: Command) -> u8 needs { std.sys.Fs, std.sys.FsSys, s
                 let args = arguments(text)?
                 outcome_data(bhb.invoke_with_database(script, command.function, args)?)
             } catch { d => error_data(d) }
-            print_json(reply) catch { d => return report(d) }
+            let encoded = bhb.json(reply) catch { d => bhb.json(error_data(d)) ?? "{\"error\":{\"category\":\"json-syntax\"}}" }
+            std.sys.Stdio.write_out_no_sigpipe("$encoded\n") catch { std.sys.IoError { .. } => return 2 }
         }
         let rest = view[start..].to_vec()
         pending.clear()

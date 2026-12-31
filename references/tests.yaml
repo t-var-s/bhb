@@ -3068,6 +3068,56 @@ tests:
         - args: [null]
           expect: {error: permission-denied, at: "index.bhb:2"}
 
+  - id: embed.runtime_denial_keeps_earlier_writes
+    status: open
+    note: the date call reads the clock only when its timestamp is null, so the host checks it when it runs. A failed call does not undo the file write before it.
+    source: |-
+      <?php
+      function stamp($timestamp) {
+          file_put_contents('log.txt', 'written');
+          return date('Y-m-d', $timestamp);
+      }
+    embed:
+      function: stamp
+      grants: [write-files]
+      calls:
+        - args: [null]
+          expect:
+            error: permission-denied
+            at: "index.bhb:4"
+            files_after:
+              data/log.txt: written
+
+  - id: embed.writing_files_does_not_grant_reading
+    status: open
+    source: |-
+      <?php
+      function report($text) { file_put_contents('report.txt', $text); return 'saved'; }
+      function peek() { return file_get_contents('report.txt'); }
+    embed:
+      function: report
+      grants: [write-files]
+      args: [done]
+    expect:
+      value: saved
+      files_after:
+        data/report.txt: done
+
+  - id: embed.reading_needs_its_own_grant
+    status: open
+    files:
+      data/report.txt: done
+    source: |-
+      <?php
+      function peek() { return file_get_contents('report.txt'); }
+    embed:
+      function: peek
+      grants: [write-files]
+      args: []
+    expect:
+      error: permission-denied
+      at: "index.bhb:2"
+
   - id: embed.fixed_clock_is_visible_to_the_script
     status: open
     source: |-

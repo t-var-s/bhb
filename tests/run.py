@@ -34,7 +34,7 @@ UTC_TIME = "UTC wall-clock time of the request, within 60 seconds"
 CASE_KEYS = "id status oracle oracle_php note source files request requests setup expect embed"
 EMBED_KEYS = "function args grants data steps calls describe"
 CALL_KEYS = "args edit expect"
-EMBED_EXPECT = "value output exited error at uses"
+EMBED_EXPECT = "value output exited error at uses files_after"
 REQUEST_KEYS = "method path headers body"
 SUPPORTED = """output error status headers files_after after outside_file_unchanged
     output_matches output_includes output_excludes"""
@@ -329,7 +329,7 @@ def embed_reply(expect, reply):
         for key in ("value", "output", "exited"):
             if key in expect:
                 actual[key] = reply[key]
-    wanted = {key: value for key, value in expect.items() if key != "uses"}
+    wanted = {key: value for key, value in expect.items() if key not in ("uses", "files_after")}
     if actual != wanted:
         return f"expected {wanted!r}\n  actual   {reply!r}"
 
@@ -371,6 +371,10 @@ def run_embed(case, app, args):
                 line = json.dumps({"error": {"file": match[1], "line": int(match[2]), "category": match[3]}}).encode()
             if problem := embed_reply(step["expect"], json.loads(line)):
                 return problem
+            for name, content in step["expect"].get("files_after", {}).items():
+                found = read_file(app / name)
+                if found != (None if content is None else content.encode()):
+                    return f"expected {name} to hold {content!r}\n  actual   {found!r}"
             if time.monotonic() > deadline:
                 raise subprocess.TimeoutExpired(args.host, args.timeout)
     finally:

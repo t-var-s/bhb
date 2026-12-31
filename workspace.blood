@@ -1,4 +1,4 @@
 Workspace {
-    members: [".", "src", "examples/host", "examples/timeline", "bench/embed/plain", "bench/embed/hosted"]
+    members: [".", "src", "examples/host", "examples/timeline", "examples/search", "bench/embed/plain", "bench/embed/hosted"]
     toolchain: "0.0.26"
 }

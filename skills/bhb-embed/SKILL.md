@@ -85,6 +85,10 @@ pub fn main() -> u8 {
 
 From the checkout root, bin/blood build --release timeline_host.main -o build/timeline-host and then build/timeline-host print previous period 80..100, {"metric":"event_count","buckets":800,"current":[100,120],"previous":[80,100]}.
 
+## Keep data in the host
+
+The preferred pattern is a host that owns its data and services and asks the script for a decision. [examples/search](../../examples/search/README.md) serves Bloodbook's contact list from Blood. It passes the query fields to search_plan as a map, checks the returned term, sort key and page, and runs its own prepared SQLite queries. The rule needs no grants, and an edit takes effect on the next request. Start there before granting a script files or a database.
+
 ## Call functions
 
 - bhb.load(path, options) parses the file and its literal includes once. Includes resolve against the including file and must stay inside the application folder, which is the file's folder unless Options.root names another one. With a root, path is relative to it, so a page in a subfolder can include ../parts. A parse error fails here.

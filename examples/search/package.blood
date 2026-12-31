@@ -1,0 +1,12 @@
+Package {
+    name: "bloodbook_search"
+    entry: "bloodbook_search.main"
+    src: "src"
+    caps: [.Scheduler, .Env, .Clock, .Stdio, .Net, .Fs, .Random, .Process]
+    ffi: Ffi {}
+    deps: [
+        Dep { name: "bhb", source: .Path { path: "../../src" }, caps: [.Clock, .Stdio, .Fs, .Random], allow_ffi: true }
+        Dep { name: "bsqlite", source: .Blood, caps: [.Clock, .Fs, .Stdio] }
+        Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+    ]
+}

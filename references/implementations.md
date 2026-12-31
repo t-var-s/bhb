@@ -240,6 +240,16 @@ An experimental interface lets a Blood application load a BHB file and call one 
 - describe lists each declared function with its parameters, required count, location and reachable uses, plus the uses of the entry file's top level. Each use says whether the current grants cover it. Describing grants nothing.
 - Other PDO methods need a connection, and only new PDO creates one, so the inventory records the connection. It does not distinguish reads from writes or report which SQL a script prepares.
 
+### A host that owns SQLite
+
+[examples/search](../examples/search/README.md) is the smallest application we found that uses the interface for something real. A Blood http.App layer serves Bloodbook's /api/ from the bloodbook_search package, which depends on bhb, bsqlite and http.
+
+- The layer keeps the loaded script in a std.sync.Mutex and calls refresh before each request. An edit that fails keeps the previous version and is logged once. If the first load fails, requests answer 500 until the file loads.
+- The host decodes the query with http.parse_query_pairs and builds a map of text. A later field replaces an earlier one with the same name, and a name with brackets is refused with 400, which matches Bloodbook for the fields the rule reads. It does not reproduce PHP's renaming of dots and spaces in names.
+- The rule runs with no grants and 100,000 steps. The host accepts its plan only with a UTF-8 term of at most 4,096 bytes, a sort key from a fixed list and a page from 1 to 9,999,999, and answers 500 otherwise. The sort key selects one of three ORDER BY clauses written in the host.
+- Each request opens the database read-only with a per-process hash key, runs a prepared count and a prepared page query with a fixed page size and closes it. The host builds bhb.Data from the rows and encodes it with bhb.json, so its bodies match Bloodbook's json_encode output.
+- [tests/search_host.py](../tests/search_host.py) compares the two applications on 17 requests over 10,000 contacts, edits the rule while both run and checks the refusals. The host never calls invoke_with_database, so the working directory never changes.
+
 ### Reloading
 
 - The program records the status of each source file before reading it. refresh compares size, modification time, inode and device for each file. If any changed or disappeared, it loads the entry again and replaces the script only on success. A failed reload leaves the previous version callable and returns the diagnostic. The next refresh tries again while the files still differ.
@@ -370,6 +380,7 @@ Run Bloodbook with --verify for correctness. Reserve --measure and standalone bs
 
 - uv run tests/run.py checks a built BHB against the cases listed in tests/implemented.txt, and --all also tries the rest. Server cases use plain bhb serve. PDO cases use bhb run with the local handler. Embed cases run through build/bhb-host lines, which keeps one script loaded across a case's calls and edits. Build it with bin/blood build --release bhb_host.main -o build/bhb-host.
 - uv run tests/run.py --pdo-http selects only the PDO cases and sends them through bhb serve. ID filters narrow that selection further. Both runs check the same bodies or error categories. For the two GET cases, bhb run reads the query fields from a JSON fixture as untrusted data. The concurrent writer case starts two scripts or two HTTP requests and checks both committed rows.
+- uv run tests/search_host.py builds nothing. It needs build/bhb and build/bloodbook-search, seeds a temporary Bloodbook database and checks the search host against bhb serve, including edits while it runs.
 - uv run tests/database_processes.py checks isolation, recovery, replacement, concurrent writes, deadlines and shutdown. It finds the database processes by reading full command lines from ps, which works the same on macOS and Linux, while pgrep -l prints only the process name on Linux.
 - The isolation case checks different inputs, a failed call and a replay through the server. The [evaluator test](../src/evaluator_tests.blood) also runs that sequence against one prepared program in one process. A process per request could otherwise hide stale interpreter state.
 - uv run tests/run.py --target php checks shared behavior against PHP. Only the PHP side of HTTP comparisons needs php-cgi.

@@ -1,0 +1,198 @@
+namespace bloodbook_search
+
+// A Blood application that owns its SQLite database and asks a BHB rule which contacts to list: examples/search/README.md
+
+priv const PAGE_SIZE: i64 = 50
+priv const MAX_PAGE: i64 = 9_999_999
+priv const MAX_TERM: u64 = 4096
+priv const USAGE: str = "usage: bloodbook-search DATABASE RULE [--port N]"
+
+@derive(Copy)
+priv enum Order { Name, Company, Recent }
+
+priv struct Plan { term: str, order: Order, page: i64 }
+
+priv struct Refused { message: str }
+
+priv struct Rule { script: Option<bhb.Script> = .None, reported: str = "" }
+
+priv fn order_sql(order: Order) -> str {
+    match order { .Name => "name, id", .Company => "company, name, id", .Recent => "id DESC" }
+}
+
+priv fn log(message: str) needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln(message)
+}
+
+// Query fields become a map of text, as $_GET would hold them. A field written as an array is refused, as in Bloodbook.
+priv fn request_fields(query: [u8]) -> Option<bhb.Data> {
+    let raw = std.text.from_utf8_slice(query) catch { std.Malformed { .. } => return .None }
+    let pairs = http.parse_query_pairs(raw) catch {
+        http.QueryError.MalformedQuery { .. } | http.QueryError.MissingField { .. } | http.QueryError.DuplicateField { .. } | http.QueryError.InvalidField { .. } => return .None
+    }
+    let entries: Vec<bhb.Entry> = []
+    for pair in pairs {
+        let (name, value) = pair
+        let open = name.find("[") ?? std.u64.MAX
+        if open != std.u64.MAX && (name.find_from("]", open) ?? std.u64.MAX) != std.u64.MAX { return .None }
+        let key = bhb.Key.Text(std.bytes.of_str(name))
+        let replaced = false
+        for e in mut entries {
+            if e.key == key {
+                e.value = bhb.text(value)
+                replaced = true
+            }
+        }
+        if !replaced { entries.push(bhb.Entry { key, value: bhb.text(value) }) }
+    }
+    .Some(.Map(move entries))
+}
+
+// The rule can change at any time, so its answer is checked before the host acts on it.
+priv fn validate(plan: bhb.Data) -> Plan fails { Refused } {
+    let .Some(.Text(term_bytes)) = bhb.value_at(plan, "term") else { fail Refused { message: "term must be text" } }
+    let term = std.text.from_utf8_slice(term_bytes) catch { std.Malformed { .. } => fail Refused { message: "term must be UTF-8" } }
+    if term.len() > MAX_TERM { fail Refused { message: "term exceeds $MAX_TERM bytes" } }
+    let .Some(.Text(sort)) = bhb.value_at(plan, "sort") else { fail Refused { message: "sort must be text" } }
+    let order = if std.bytes.cmp(sort, "name") is .Equal { Order.Name }
+        else if std.bytes.cmp(sort, "company") is .Equal { Order.Company }
+        else if std.bytes.cmp(sort, "recent") is .Equal { Order.Recent }
+        else { fail Refused { message: "sort must be name, company or recent" } }
+    let .Some(.Int(page)) = bhb.value_at(plan, "page") else { fail Refused { message: "page must be an integer" } }
+    if page < 1 || page > MAX_PAGE { fail Refused { message: "page must be between 1 and $MAX_PAGE" } }
+    Plan { term, order, page }
+}
+
+priv fn cell(rows: bsqlite.RowSet, row: u64, column: u64) -> bhb.Data {
+    match rows.cell(row, column) {
+        .Some(.Int(n)) => .Int(n),
+        .Some(.Real(x)) => .Float(x),
+        .Some(.Text(b)) => .Text(b.clone()),
+        .Some(.Blob(b)) => .Text(b.clone()),
+        _ => .Null,
+    }
+}
+
+priv fn contacts(database: str, key: std.crypto.SipKey, plan: Plan) -> bhb.Data needs { std.sys.Fs } fails { bsqlite.Error } {
+    let db = bsqlite.Database.open_with_key(database, key)?
+    defer bsqlite.Database.close(move db)
+    let filter = if plan.term.is_empty() { "" } else { " WHERE instr(lower(name), lower(?)) > 0 OR instr(lower(company), lower(?)) > 0" }
+    let params: Vec<bsqlite.OwnedVal> = if plan.term.is_empty() { [] } else { [bsqlite.OwnedVal.text(plan.term), bsqlite.OwnedVal.text(plan.term)] }
+    let counted = db.query_params("SELECT count(*) AS total FROM contacts$filter", params.view_of())?
+    params.push(.Int(PAGE_SIZE))
+    params.push(.Int((plan.page - 1) * PAGE_SIZE))
+    let rows = db.query_params("SELECT id, name, company, email, phone FROM contacts$filter ORDER BY ${order_sql(plan.order)} LIMIT ? OFFSET ?", params.view_of())?
+    let names = ["id", "name", "company", "email", "phone"]
+    let list: Vec<bhb.Data> = []
+    for r in 0..rows.len() {
+        let fields: Vec<bhb.Entry> = []
+        for c in 0..names.len() { fields.push(bhb.Entry { key: .Text(std.bytes.of_str(names[c])), value: cell(rows, r, c) }) }
+        list.push(.Map(move fields))
+    }
+    .Map([
+        bhb.Entry { key: .Text(std.bytes.of_str("total")), value: cell(counted, 0, 0) },
+        bhb.Entry { key: .Text(std.bytes.of_str("page")), value: .Int(plan.page) },
+        bhb.Entry { key: .Text(std.bytes.of_str("contacts")), value: .List(move list) },
+    ])
+}
+
+// Loads the rule on first use and reloads it after an edit. An edit that fails keeps the previous version serving.
+priv fn current_rule(mut state: Rule, path: str) -> bool needs { std.sys.Fs, std.sys.FsSys, std.sys.Random, std.os.Libc, std.sys.Stdio } {
+    let taken = std.mem.replace(mut state.script, .None)
+    let problem = ""
+    let script = match move taken {
+        .Some(s) => s,
+        .None => bhb.load(path, bhb.Options { steps: 100_000 }) catch {
+            d => {
+                let text = bhb.format_diagnostic(d)
+                if text != state.reported { log("search rule unavailable: $text") }
+                state.reported = text
+                return false
+            },
+        },
+    }
+    let reloaded = bhb.refresh(mut script) catch {
+        d => {
+            problem = bhb.format_diagnostic(d)
+            false
+        },
+    }
+    if !problem.is_empty() && problem != state.reported { log("$problem (still serving the previous rule)") }
+    if reloaded { log("search rule reloaded") }
+    state.reported = problem
+    state.script = .Some(move script)
+    true
+}
+
+priv fn plain(status: u16, text: str) -> http.Response {
+    http.Response { status, content_type: "text/plain; charset=utf-8", headers: "", body: .Bytes(std.bytes.of_str(text)) }
+}
+
+priv fn answer(state: Rule, query: [u8], database: str, key: std.crypto.SipKey) -> http.Response needs { std.sys.Fs, std.sys.Clock, std.os.Libc, std.sys.Stdio } {
+    let .Some(fields) = request_fields(query) else { return http.Response { status: 400, content_type: "text/html; charset=UTF-8", headers: "", body: .Empty } }
+    let .Some(script) = state.script else { return plain(500, "The search rule is unavailable.") }
+    let plan = try {
+        let outcome = bhb.invoke(script, "search_plan", [fields]) catch {
+            d => fail Refused { message: bhb.format_diagnostic(d) }
+        }
+        validate(outcome.value)?
+    } catch {
+        Refused { message } => {
+            log("search rule refused: $message")
+            return plain(500, "The search rule gave an unusable answer.")
+        },
+    }
+    let page = contacts(database, key, plan) catch {
+        e => {
+            log("database: $e")
+            return plain(503, "Bloodbook cannot access the contact database. Please try again later.")
+        },
+    }
+    let encoded = bhb.json(page) catch { d => return plain(500, bhb.format_diagnostic(d)) }
+    http.Response { status: 200, content_type: "application/json; charset=utf-8", headers: "", body: .Bytes(std.bytes.of_str(encoded)) }
+}
+
+priv layer Search(rule: str, database: str, key: std.crypto.SipKey): http.App
+    needs { std.sys.Fs, std.sys.FsSys, std.sys.Random, std.sys.Clock, std.os.Libc, std.sys.Stdio } {
+    let state: std.sync.Mutex<Rule> = std.sync.Mutex.new<Rule>(Rule {})
+
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+        b.add(.Get, "/api/", 0)?
+    }
+
+    fn handle(mut req: http.Request) -> http.Response {
+        if http.unmatched_response(req) is .Some(reply) { return reply }
+        state.with { mut s =>
+            if !current_rule(mut s, rule) { return plain(500, "The search rule is unavailable.") }
+            answer(s, req.query(), database, key)
+        }
+    }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.os.Libc, std.sys.FsSys } {
+        let args = std.os.args()
+        let port: u16 = 8080
+        if args.len() == 4 && args[2] == "--port" {
+            let n = std.num.parse_u64(args[3]) ?? 0
+            port = if n > 0 && n < 65536 { n.to_u16() } else { 0 }
+        }
+        if args.len() != 2 && args.len() != 4 || port == 0 {
+            log(USAGE)
+            return 2
+        }
+        let key = std.crypto.SipKey.random() catch { std.os.Errno { .. } => { log("bloodbook-search: no random seed"); return 2 } }
+        let check = bhb.load(args[1], bhb.Options { steps: 100_000 }) catch { d => { log(bhb.format_diagnostic(d)); return 1 } }
+        let opened = bsqlite.Database.open_with_key(args[0], key) catch { _e => { log("bloodbook-search: cannot open ${args[0]}"); return 1 } }
+        bsqlite.Database.close(move opened)
+        let _ = check
+        provide { Search(args[1], args[0], key) } {
+            log("Bloodbook search at http://127.0.0.1:$port/api/ using ${args[1]}")
+            http.serve(port) catch {
+                std.sys.IoError { .. } => { log("bloodbook-search: cannot serve on port $port"); return 1 },
+                _conflict => { log("bloodbook-search: conflicting routes"); return 1 },
+            }
+        }
+    }
+    0
+}

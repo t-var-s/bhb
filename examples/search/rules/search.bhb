@@ -1,0 +1,14 @@
+<?php
+// Decides which page of contacts a list request asks for. The host owns the database.
+function search_plan($fields) {
+    $term = str_trim($fields['q'] ?? '');
+    $sort = $fields['sort'] ?? 'name';
+    if (!array_contains(['name', 'company', 'recent'], $sort)) {
+        $sort = 'name';
+    }
+    $page = $fields['page'] ?? '1';
+    if ($page === '' || str_length($page) > 7 || str_trim($page, '0123456789') !== '' || $page < 1) {
+        $page = '1';
+    }
+    return ['term' => $term, 'sort' => $sort, 'page' => $page + 0];
+}

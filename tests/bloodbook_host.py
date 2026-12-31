@@ -94,10 +94,11 @@ def check_edits(port, folder, rule):
           "the second concurrent proposal is stale and changes nothing")
 
     base = contact(port, 9)
-    clash = {"id": 9, "revision": base["contact"]["revision"], "changes": {"company": "Mosaic Two"}, "notes": [base["notes"][0]]}
+    clash = {"id": 9, "revision": base["contact"]["revision"], "changes": {"company": "Mosaic Two"},
+             "notes": ["This note must roll back too.", base["notes"][0]]}
     status, reply = apply(port, 9, clash)
-    check(status == 409 and reply["error"] == "conflict" and contact(port, 9) == base,
-          "a note that violates a constraint rolls the whole change back")
+    check(status == 409 and reply["error"] == "duplicate-note" and contact(port, 9) == base,
+          "a duplicate note rolls back earlier notes, field changes and the revision")
 
     revision = base["contact"]["revision"]
     invalid = [
@@ -115,6 +116,23 @@ def check_edits(port, folder, rule):
     check(status == 422 and set(reply["errors"]) == {"name", "email"}, "the rule reports invalid fields")
 
     original = rule.read_text()
+    edit(rule, original.replace("'notes' => []", """'notes' => [
+        'Company changed from ' . $contact['company'] . ' to ' . $changes['company'] . '.'
+    ]"""))
+    old_company = base["contact"]["company"]
+    for company in ["Quay Studio", old_company]:
+        current = contact(port, 9)
+        status, shown = preview(port, 9, form(current, company=company))
+        check(status == 200 and apply(port, 9, shown["proposal"])[0] == 200,
+              f"the company rule records a change to {company}")
+    before = contact(port, 9)
+    status, shown = preview(port, 9, form(before, company="Quay Studio"))
+    check(status == 200 and shown["proposal"]["notes"] == [f"Company changed from {old_company} to Quay Studio."],
+          "the rule can propose a note that already exists")
+    status, reply = apply(port, 9, shown["proposal"])
+    check(status == 409 and reply["error"] == "duplicate-note" and "unique" in reply["message"]
+          and contact(port, 9) == before, "a repeated company change explains the note conflict and preserves the contact")
+
     edit(rule, original.replace("'notes' => []", "'notes' => ['Edited through the Bloodbook host.']"))
     status, shown = preview(port, 9, form(base, phone="+351 210 999 009"))
     check(status == 200 and shown["proposal"]["notes"] == ["Edited through the Bloodbook host."], "an edited rule proposes a note")

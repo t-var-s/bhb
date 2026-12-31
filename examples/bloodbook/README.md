@@ -69,14 +69,15 @@ The role header stands in for real authentication, which this demo does not have
 
 **Preview.** The host reads the contact and passes it to propose_edit with the submitted form fields. The rule answers either errors by field, which the host returns with status 422, or a proposal with the contact's ID and revision, the changed fields and any notes to add. The host checks the proposal before showing it, and answers 500 and logs the reason when the rule returns something unusable.
 
-**Apply.** The host never reruns the rule. It applies exactly the proposal it receives, so what was reviewed is what changes.
+**Apply.** The client sends a proposal as JSON. The host checks it again without rerunning the rule. The client is responsible for submitting what the user reviewed. This demo keeps no record of previews and accepts a valid proposal without one. A revision check detects a later edit to the contact. It cannot establish approval.
 
 - Only the editor role may apply. Anyone else gets 403.
 - The proposal must name the contact in the URL, change only name, company, email or phone, keep each value UTF-8 within 160 bytes and keep a name, and add at most five nonempty notes of up to 500 bytes. Otherwise 422.
-- Within one write transaction the host checks that the contact is still at the proposal's revision. It then updates the fields, increments the revision and inserts the notes. If any statement fails, nothing is kept and the answer is 409.
-- A proposal for an older revision is stale and gets 409 with the current revision. If the contact already holds exactly that proposal's result, the answer is 200 with already_applied, so a retry after a lost reply cannot apply a change twice.
+- Within one write transaction the host checks the revision, updates the fields, increments the revision and inserts the notes. If any statement fails, nothing is kept.
+- Each note must have a unique body for that contact. The rule receives no note history, so a valid preview can still conflict at apply time. For example, a rule that adds "Company changed from A to B." will repeat the note if the company changes from A to B, back to A and then to B again. Apply returns 409 with error duplicate-note and rolls back the fields, revision and any new notes. Revise the note and preview again.
+- A revision mismatch normally returns 409 stale with the current revision. If the revision is exactly one higher and every proposed value and note is already present, the host answers 200 with already_applied and makes no changes. It infers this from the resulting state. It has no history of individual requests.
 
-Each request runs the rules with at most 100,000 steps. A rule that tries to open the database or read a file is refused before it runs, and a rule that loops forever stops at the step limit. Either way the request fails and the host keeps running.
+Search and preview allow 100,000 steps per call. A forbidden file or database operation or a loop that exhausts this budget fails the request. A syntax error on refresh leaves the previous version loaded. A valid edit with an unusable result stays loaded until corrected. Run only trusted rules in this process. A Blood trap can end the host.
 
 ## Check it
 

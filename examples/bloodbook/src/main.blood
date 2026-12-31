@@ -318,7 +318,18 @@ priv fn apply_proposal(mut db: bsqlite.Database, p: Proposal) -> Applied needs {
         let _ = db.exec_params(sql, params.view_of())?
         for n in p.notes {
             let note: Vec<bsqlite.OwnedVal> = [.Int(p.id), bsqlite.OwnedVal.text(n)]
-            let _ = db.exec_params("INSERT INTO notes(contact_id, body) VALUES (?, ?)", note.view_of())?
+            let _ = db.exec_params("INSERT INTO notes(contact_id, body) VALUES (?, ?)", note.view_of()) catch {
+                bsqlite.Error.Constraint => {
+                    let existing = db.query_params("SELECT 1 FROM notes WHERE contact_id = ? AND body = ?", note.view_of())?
+                    if existing.is_empty() { fail bsqlite.Error.Constraint }
+                    let _ = db.exec("ROLLBACK")?
+                    return Applied { status: 409, reply: .Map([
+                        entry("error", bhb.text("duplicate-note")),
+                        entry("message", bhb.text("Notes must be unique for each contact. Change the repeated note and preview again. No changes were saved.")),
+                    ]) }
+                },
+                _ => ?,
+            }
         }
         let _ = db.exec("COMMIT")?
         Applied { status: 200, reply: .Map([entry("applied", .Bool(true)), entry("revision", .Int(p.revision + 1))]) }

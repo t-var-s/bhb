@@ -1,62 +1,78 @@
 # What comes next
 
-Work in progress. This file orders the work that follows the first version. Scope and decisions stay in specifications.md. As each part is proven, its technical decisions move to implementations.md and its expectations to tests.yaml. The file goes away when nothing in it is left to do.
+Could a Blood application hand a BHB template an invoice and get back HTML without giving the template access to a clock, a file or a database? Start there. Then ask how someone running a script can tell what it might do, and how much work Blood can do directly while the script stays easy to write.
 
-## Where things stand
+The first version runs [Bloodbook](../../README.md#try-bloodbook). Keep it working and measured. Command-line scripts give us a second place to test the same ideas about permissions and performance.
 
-- The first version is complete: templates, arrays, control flow, functions, exceptions, includes, JSON, files in the data directory, dates, the basic helpers, the local web server and SQLite through PDO. Every case in tests.yaml that is not deferred passes, and every suite in the README passes on macOS and Linux.
-- Bloodbook uses functions for its queries and validation and shows a useful message for a duplicate note or a database error.
-- bhb cgi exists as an experiment and has been compared with php-cgi and php-fpm behind Apache on the Mac.
-- Databases live in data/sqlite, which only PDO can reach. bhb serve keeps connections open in its own database processes. bhb run and bhb cgi open databases themselves.
-- Until Blood is predictable, work is limited to bug fixes, security fixes, Blood upgrades and measurements. Parts 3 and 4 need a decision from the owner first.
+## What we can do now
 
-## 1. Database performance
+The [feature freeze](../specifications.md#keeping-up-with-blood) still applies. Continue bug fixes, security fixes, Blood upgrades and measurements of the existing implementation. The order below is for investigation. New features, including any public API or command, still need the owner's decision once Blood is predictable.
 
-The owner made database processes the default for bhb serve and removed the old way of opening databases in each request. The owner also decided to leave reads as they are. Each request keeps its own interpreter process. The design is in implementations.md under Database processes and the measurements are in benchmarks.md under Bloodbook over HTTP and bsqlite without BHB.
+- Trace which host services a simple template needs today, from loading the source to returning the output. Compare the services available to the evaluator with those the template actually uses.
+- Take a template, a file-based report and a Bloodbook page. On paper, list the operations each might request and where each is checked today. Use these examples to judge whether a permissions report would help someone decide to run a script.
+- Repeat the initial JSON report comparison in part 3 with a reproducible fixture. Use the same input for a fresh process and for repeated runs of a compiled program.
 
-### Next: database processes
+Record measurements and their conditions in [benchmarks.md](../benchmarks.md). The owner keeps product decisions in [specifications.md](../specifications.md). As work proves useful, move technical decisions into [implementations.md](../implementations.md) and verifiable expectations into [tests.yaml](../tests.yaml). Retire this plan after review when the work is complete.
 
-- Follow-up, not blocking: repeated writer admission is reported in https://github.com/anomalyco/blood/issues/2393#issuecomment-8258910078. issues/bsqlite-refresh-admission.md explains why it became that comment and why the time writers spend asleep waiting for the lock waits for the next Blood release.
-- If Blood leaves the backoff unchanged, the fallback is for the server to hand out write turns.
-- On Linux, inserts still fall by about a quarter from two or four clients to eight while updates keep rising (benchmarks.md, Linux with database processes). Recheck after the next Blood release before choosing the fallback.
+## 1. Embed BHB in a Blood application
 
-### Safety gap
+Start with an editable invoice template. The host supplies the template, customer and line items. The template calculates totals, escapes names and returns HTML. Changing the template should require no rebuild of the host.
 
-One cross join reached about 221 MiB against BHB's limit of 128 MiB. The server can stop a runaway query by restarting its database process after the 24-second database deadline. Production still needs a memory limit from the operating system or bsqlite.
+BHB already separates the compiled program from the state of each render. The [bench command](../../src/host.blood) compiles once and renders repeatedly. The [evaluator](../../src/evaluator.blood) still needs the clock, Libc and a database service even for a page that uses none of them.
 
-## 2. Optional on Linux
+- Separate loading source and resolving literal includes from running the program. Try supplying all source files from memory. Look at Blood's [Lua interpreter](https://github.com/anomalyco/blood/tree/v0.0.26/pkg/lua) for an example of a host supplying data and operations.
+- BHB uses one [database service](../../src/database_service.blood) with local and remote implementations. Try using Blood services for file access and time in the same way. Can the simplest host render the invoice without supplying any of those services? Can a test host supply a fixed time?
+- Compile once, alternate customers and deliberately fail a render between two successful ones. Check the output, error locations, limits and absence of state left over from earlier renders. Measure the cost of passing data into BHB as well as rendering it.
+- Compare the result with calling bhb run and with rendering directly in Blood. Decide whether editable templates and control over access justify maintaining a library. A second example could be a static site builder where Blood reads Markdown and BHB renders the theme.
 
-Every suite in the README passes on Linux, as recorded in implementations.md under Testing.
+A Blood trap can end the process that hosts the interpreter. Keep the web server's separate process per request. Document what an in-process caller would risk before recommending embedding.
 
-- Check that the launcher for bhb cgi works behind Apache. bench/apache.py is written for the Apache that ships with macOS and would need its module paths changed. php-fpm has been requested from the admin there. The Mac already answers the main question, so this comparison is optional.
+## 2. Show what a script might access
 
-## 3. Worth deciding soon, built later
+Blood checks which services the interpreter can use. BHB would have to examine the script itself to tell its caller what the script might do. The [parser](../../src/parser.blood) already records the presence of a PDO constructor, and BHB loads literal includes and checks calls before execution.
 
-- Sessions, cookies and CSRF protection. They are deferred, and they are what separates Bloodbook from an application more than one person can safely use. They also need a source of random tokens, which BHB does not have.
+- Try a report that distinguishes reading files, changing files, reading or changing a database and consulting the clock. Show the file and line behind each finding. Keep the host's work of loading the program separate from the script's access to data.
+- Follow calls and includes. Try an unused helper, a conditional write, a computed filename and SQL assembled from source strings. Report uncertainty when the operation or target depends on input. A script that might write must never appear read-only.
+- Compare the report with operations recorded by a test host across different inputs. Check that the host still enforces the grants at each operation, including when a script catches a failure. A report grants no access.
+- Try the same rules in a command-line report that can read one folder and write to another. Decide what happens without grants, how the caller names folders and how BHB explains a refusal. Preserve the separation between application code, data files and SQLite databases.
 
-## 4. Likely direction: command-line scripts
+The useful result is a report that helps a person choose permissions and a host that can enforce them independently. Blood's [known memory-safety gaps](../blood.md#risks-accepted-by-choosing-blood) still rule out promising safe execution of untrusted scripts.
 
-Command-line scripts are the likely direction once Blood is predictable and the owner admits new features, with safe limited access as what could make them attractive. CRUD stays supported and measured, even where it does not beat PHP. PHP serves CRUD pages clearly faster on both machines, while BHB starts about 20 times as fast. Cold start is BHB's clearest advantage, which points to BHB as a PHP-like language for command-line scripts.
+## 3. Find the right work for Blood in command-line scripts
 
-### What a first measurement says
+[Cold start](../benchmarks.md#1-cold-start) favors BHB. [Long loops](../benchmarks.md#6-command-line-scripts) favor PHP, and sh and Perl also start quickly. Test complete jobs in BHB, PHP and Python. Record where a script becomes awkward or impossible with the available functions.
 
-BHB starts in about 1 ms, faster than every other language measured except sh on Linux, and wins while a script is short. Once running, PHP is about 4 times as fast on a word count and about 17 times on arithmetic, so the two meet at a few hundred thousand loop rounds. The figures are in benchmarks.md, under Command-line scripts.
+- **JSON report.** Read contacts with an ID, name and company. Extract the names with either foreach or array_column, then use array_join to separate them with newlines. Start with 50,000 records, then vary the input size. Measure the cost of building arrays that include fields the report never reads.
+- **CSV import into SQLite.** Compare parsing and inserting one row at a time with letting Blood parse batches while BHB describes the transformation. Keep transaction boundaries and durability the same. Check malformed rows, rollback and whether memory stays bounded as the input grows.
+- **Log summary.** Count events by type and print the most frequent ones. Compare reading a whole file with processing chunks. Check lines split across chunks and the final line without a newline.
 
-### What is missing for scripts
+Check identical results before timing. Measure elapsed time and peak memory, separating startup from repeated execution where possible. Include conversion between Blood and BHB values. For a promising operation, compare a direct Blood implementation to see how much time the interpreter adds. Favor a new built-in only when a real job benefits.
 
-- Arguments, standard input, writing to standard error and choosing the exit status. Scripts can do none of these today. A #! first line is printed as text, so a script cannot be run directly by name.
-- Output as it is produced. BHB holds everything back until the script ends, which suits web pages but not long scripts or pipes.
-- Access to files outside the data directory. The specification confines scripts to it. A script tool would need folders granted on the command line, which keeps the idea of limited access. The check that decides every access already takes a list of folders, each with its own permissions, so the file functions would not change.
-- Limits that fit longer work than a web request.
-- Regular expressions, sprintf and sorting with a callback, which scripts use far more than web pages do.
-- Running other programs, which many shell scripts exist to do and which goes against limited access.
+Use these jobs to decide which CLI features matter. Candidates include arguments, standard input and error, exit status, a shebang, longer limits, regular expressions, sprintf and sorting with a callback. Streaming output would change today's promise that a failed run writes nothing to standard output. Running external programs conflicts with the current access rules.
 
-### Next steps
+## 4. Check HTML in context
 
-- Write three real scripts, for example a CSV import into SQLite, a log summary and a JSON report, in BHB, PHP and Python. Compare them and note what BHB lacked.
-- Static site builders: with Blood's packages growing fast, a builder is better written directly in Blood than in BHB. Blood v0.0.26 already ships md (Markdown to HTML), regex, yaml, toml, html and watch. A builder written in BHB could only beat a PHP one by calling such packages as built-ins, as PHP leans on C extensions, while PHP builders parse Markdown in PHP itself. The role left for BHB would be the template language inside a builder written in Blood: themes editable without compiling, in familiar syntax, unable to reach beyond their folders. That would make BHB a language other Blood programs embed, which is a separate direction, not yet chosen.
-- Cold start on Linux: BHB 0.9 ms, PHP 19 ms. PHP does not start in a few milliseconds there, so the fast start remains an argument beside limited access.
-- SQLite in a single program stays part of the case for scripts. A script that imports or updates data pays BHB's per-write cost, which is why part 1 still matters.
-- Perl and sh already start about as fast as BHB. The case rests on PHP's syntax, SQLite in a single program and limited access, with the fast start as support.
-- Decide how folders are granted, for example with options such as --read DIR and --write DIR, and what a script may reach when none is given.
-- Limited access cannot be promised for untrusted scripts while Blood's memory-safety checks have known holes.
+Escaping in <?= ... ?> works for HTML text and quoted attributes. A URL, inline script or style needs different treatment. First see whether a checker can identify risky expressions without changing what existing templates print.
+
+Try Blood's [HTML package](https://github.com/anomalyco/blood/tree/v0.0.26/pkg/html) against examples with a link, a script, raw echo and a conditional include that changes the surrounding markup. Check whether a diagnostic can point to the expression and explain when the context is unknown. Use Bloodbook to see how often the checker flags ordinary templates.
+
+## 5. Compile a template to native code
+
+Take the [table benchmark](../../bench/table.bhb) and try translating just the operations it needs into Blood. Compare the interpreter, generated code, hand-written Blood and PHP with OPcache. Measure build time, binary size, startup and repeated rendering separately.
+
+Check identical output, errors, source locations and resource limits. Record any assumptions about input types. Use the result to decide whether avoiding instruction dispatch is worth maintaining a second way to execute a template.
+
+## 6. Run the invoice template in a browser
+
+If the invoice can render from memory, try compiling that interpreter to WebAssembly using Blood's [freestanding examples](https://github.com/anomalyco/blood/tree/v0.0.26/bench/wasm). Supply the template and data from a local page. Compare output, diagnostics and limits with the native interpreter. Measure download size, time to first preview and time to update after an edit.
+
+A useful result would be a live template preview that works offline. Record any host imports it needs and whether the same interpreter source can serve both targets.
+
+## 7. Maintain Bloodbook and follow up on SQLite
+
+Keep the existing database processes, reader behavior and request isolation. Repeat the [Bloodbook comparisons](../benchmarks.md#3-bloodbook-over-http) on Blood upgrades. Further performance work can wait for evidence of a change or a specific workload that needs it. Safety fixes remain a priority throughout.
+
+- One cross join reached about 221 MiB against BHB's 128 MiB limit. The server can restart a database process after the 24-second deadline, but production still needs a memory limit from the operating system or bsqlite.
+- [Repeated writer admission](https://github.com/anomalyco/blood/issues/2393#issuecomment-8258910078) is reported upstream. The [investigation](../../issues/bsqlite-refresh-admission.md) also covers lock waits. After the next Blood release, recheck the backoff and the drop of about a quarter in Linux inserts from two or four clients to eight. If the problem persists, consider having the server hand out write turns.
+- The [Mac CGI comparison](../benchmarks.md#4-behind-apache) answered the main question. Checking the launcher with Apache on Linux is optional and would require adapting the module paths in [bench/apache.py](../../bench/apache.py) and having php-fpm available.
+- Sessions, cookies and CSRF protection remain deferred. They need an owner decision and a source of random tokens before Bloodbook can be considered for shared use.

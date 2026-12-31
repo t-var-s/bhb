@@ -1,9 +1,9 @@
 <img width="1200" height="900" alt="bhb_banner" src="https://github.com/user-attachments/assets/7cc603f1-de6e-4661-adce-7672ac4b3d0b" />
 
 
-BHB is a small PHP-inspired language exploring the benefits of [Blood](https://github.com/anomalyco/blood). Today it can run server-rendered CRUD applications, but command-line scripts are likely the next focus.
+BHB is a small PHP-inspired language written in [Blood](https://github.com/anomalyco/blood). You can run a script from the command line or drop a file into a folder and serve a page backed by SQLite.
 
-BHB is not PHP and does not yet run PHP files. It escapes HTML by default, stops on mistakes PHP only warns about, and names its functions consistently. It still accepts <?php tags, PHP's syntax and many of PHP's own function names.
+BHB uses .bhb files and accepts <?php tags, familiar syntax and many of PHP's function names. It escapes HTML by default, stops on mistakes PHP only warns about, and names its functions consistently. Existing PHP applications won't run as they are.
 
 ```php
 <?php $name = "Ana <admin>"; $total = 3 * 1.25; ?>
@@ -45,13 +45,19 @@ For example, this script tries to read a file outside its data folder.
 page.bhb:1: path-outside-data-directory: refused '../customers.csv', use a relative path without links in the allowed folders: /srv/app/data (read/write)
 ```
 
-This protects against mistakes. It is not yet a safe way to run code you do not trust, because Blood's memory-safety checks have known holes, described in references/blood.md.
+This protects against mistakes. It is not yet a safe way to run code you do not trust, because Blood's memory-safety checks have [known gaps](references/blood.md#risks-accepted-by-choosing-blood).
 
 ## Status
 
-This is an early experiment, not ready for real applications. The first version is feature-complete. It can run a small CRUD application: [Bloodbook](#try-bloodbook), a contact directory with search, sorting, pages, notes and a JSON list, served by BHB's own web server and stored in SQLite. There are no sessions, logins or CSRF protection yet. Unsupported code is refused during parsing.
+BHB is an early experiment and isn't ready for production. The first version runs [Bloodbook](#try-bloodbook), a contact directory with search, sorting, pages, notes and a JSON list. There are no sessions, logins or CSRF protection yet. Command-line scripts can read files in the data folder but can't receive arguments or read standard input. Unsupported code is refused during parsing.
 
-Blood is very young and changes constantly, so BHB keeps a small scope and adds nothing beyond it until Blood becomes more predictable. What comes next is planned in [references/plans/exploration.md](references/plans/exploration.md).
+## What we're exploring
+
+Could a Blood application give a BHB template just the data it needs? An invoicing app could supply a customer and a list of purchases. Someone could edit the invoice template without rebuilding the app, and the template could render the invoice without access to files, the database or the clock.
+
+We also want to see how much BHB can tell you about the access a script might request before you run it. For a command-line script that imports a CSV file into SQLite, could you see which files it might read and which databases it might change? How much time and memory could you save by letting Blood parse the file in batches?
+
+These are [experiments we want to try](references/plans/exploration.md). BHB will keep supporting web applications like Bloodbook. New features wait until [Blood becomes more predictable](references/specifications.md#keeping-up-with-blood).
 
 
 ## Build

@@ -13,8 +13,9 @@ Distilled on 2026-12-29 from an examination of https://github.com/anomalyco/bloo
 
 - Full PHP needs shared mutable values (references, object handles), copy-on-write arrays, reference counts with prompt destructors, and cycle collection.
 - Blood has no equivalents of Rust's Rc, RefCell or Weak, no copy-on-write, and closures that capture values cannot be stored ([ownership-spec rule 15](https://github.com/anomalyco/blood/blob/a3db1a9d42d7fd0599e1c2976e04a060fa50b4a7/docs/features/ownership-spec.md#L130-L138)). Its Shared handle is read-only unless it wraps a Mutex, and must be released explicitly ([std/sync/shared.blood](https://github.com/anomalyco/blood/blob/a3db1a9d42d7fd0599e1c2976e04a060fa50b4a7/std/sync/shared.blood#L132-L191)).
-- Full PHP would therefore mean building Zend's heap by hand as tables of integer handles, which is what Blood's own Lua interpreter does ([pkg/lua/types.blood](https://github.com/anomalyco/blood/blob/a3db1a9d42d7fd0599e1c2976e04a060fa50b4a7/pkg/lua/types.blood#L577-L586)). Blood's checker would not protect that heap: a stale handle becomes a wrong value.
-- Without references and user-defined objects, a BHB value is a plain owned tree and the checker guards it directly. Adding references or shared objects later is a redesign of the value model, not an increment.
+- Blood's own [Lua interpreter](https://github.com/anomalyco/blood/blob/a3db1a9d42d7fd0599e1c2976e04a060fa50b4a7/pkg/lua/types.blood#L577-L586) uses tables of integer handles. BHB also took this approach. Blood checks ownership of the tables. The interpreter must ensure that each handle still points to the right value.
+- BHB gives scripts by-value arrays while sharing storage until a write. Its [collector](../src/collect.blood) moves live values and updates handles. The details are in [Program and request state](implementations.md#program-and-request-state).
+- Leaving out PHP references and user-defined objects limits the ways scripts can share mutable state. Supporting them would raise questions about aliases, cycles and object lifetimes. The cost of doing so with the current interpreter is unknown.
 
 ## Risks accepted by choosing Blood
 

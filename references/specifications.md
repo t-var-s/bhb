@@ -1,19 +1,19 @@
 ## Purpose
 
-BHB is a small PHP-inspired language implemented in Blood (https://github.com/anomalyco/blood) instead of C. It is a subset of PHP that fits Blood as it is today, able to grow as Blood matures.
+BHB is a small PHP-inspired language written in [Blood](https://github.com/anomalyco/blood). It explores what Blood can offer people who write scripts and people who want to run those scripts inside their own applications.
 
-The project is exploratory: given some identifiable use cases, where can Blood present BHB with opportunities for better performance? Each decision should position BHB to benefit from Blood as much as possible.
+The first version runs server-rendered CRUD applications. These stay supported. The next investigations cover embedding BHB in Blood applications, making script permissions visible before execution and finding work that Blood can do faster or with less memory. Command-line scripts give us practical ways to test permissions and performance.
 
-BHB aims to offer, on a runtime whose host code is memory-safe:
+BHB aims to keep two things simple.
 
-- a PHP-style developer experience: drop a file, write HTML with code islands, reload the page;
-- limited access: a script reaches only the application's own files and the folders it has been given, with no network access and no way to run other programs.
+- Writing a page should feel familiar to a PHP developer. Drop a file in a folder, mix HTML and code, then reload the page.
+- Someone running a script should know what it can reach. Includes load application code. Files and databases stay in the folders the script has been given. Scripts cannot use the network or run other programs.
 
-The first version is just enough to build server-rendered CRUD applications. From there BHB leans towards command-line scripts, while CRUD web applications stay supported.
+Blood checks ownership in the host code, but its checker has known gaps. BHB also manages its own storage for script values. Limited access helps prevent mistakes. BHB cannot yet promise to run untrusted code safely.
 
 The one speed goal is to stay faster than PHP at cold start, meaning starting the program and running a small file. Results are kept in benchmarks.md.
 
-Background for the choice of Blood and for the value-only subset is in blood.md. Everything in this document is decided, unless it is listed under Open questions.
+The choice of Blood and the reasons for the value-only subset are in [blood.md](blood.md). The [exploration plan](plans/exploration.md) orders the experiments. Everything in this document is decided, unless it is listed under Open questions.
 
 ## Identity
 
@@ -210,7 +210,15 @@ Canonical names first, familiar PHP names after.
 
 ## Open questions
 
-These need a decision from the owner. Technical unknowns that need experiments rather than decisions are listed in implementations.md, under Open points.
+These need a decision from the owner. The [exploration plan](plans/exploration.md) describes experiments to inform those decisions. Technical questions about the current implementation are in [Open points](implementations.md#open-points).
+
+### Embedding and permissions
+
+- Should a Blood application be able to supply a template and its data, render it repeatedly with fresh state and receive the output or an error? Which values can cross that boundary, and who supplies included files?
+- Should an embedded script start without access to files, databases or the clock? Which services may the application grant, and which grants should also be available on the command line?
+- What should someone be able to learn before running a script? A script may read a file only on one branch, compute its name at run time or build SQL from several pieces of source text. How should BHB report possible access and uncertainty?
+- Where should the host enforce each permission when the script runs? What should happen when a script asks for access it lacks, and should the script be able to catch that failure?
+- What isolation should an application expect when it runs a script in its own process? The local web server gives every request its own process today.
 
 ### Production
 
@@ -218,14 +226,10 @@ These need a decision from the owner. Technical unknowns that need experiments r
 
 ### What BHB can grow into
 
-- One kind of growth is much more expensive than the others.
-  - Today every BHB value is independent: $b = $a gives $b its own copy, and changing one never changes the other. Blood can check that model for memory errors.
-  - PHP references (&$x) and objects break it, because two variables then point at the same thing. Supporting them means replacing how BHB stores every value, and losing much of Blood's checking. That is closer to a rewrite than to a new feature.
-  - Closures that copy what they capture, sprintf, sessions and uploads all fit the current model.
-- Nothing in the first version depends on the answer. It matters for what BHB promises and for how much effort goes into keeping the door open.
-- Options:
-  - rule out references and user-defined classes for good, which makes BHB permanently a small language;
-  - leave them undecided, accepting that adding them later would mean a rewrite of the interpreter's core (suggested until the owner has a reason to choose).
+- Should references and user-defined classes stay out of scope permanently, or should BHB revisit them when a concrete use case calls for them?
+- Arrays behave as values. After $b = $a, changing an array entry in $b leaves the corresponding entry in $a alone. BHB can share the underlying storage until a write. The interpreter keeps track of that sharing and of the handles it uses to find live values. Built-in handles such as PDO connections already have identity.
+- PHP references and user-defined objects would let scripts share mutable state in new ways. Before admitting them, BHB would need to settle how changes are seen through other variables and how to handle cycles and object lifetimes. How much of the interpreter would change is still unknown.
+- Closures that copy what they capture, sprintf, sessions and uploads all fit the current model.
 
 ### Choices to confirm
 

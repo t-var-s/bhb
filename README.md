@@ -132,7 +132,9 @@ php -d opcache.enable_cli=1 -S 127.0.0.1:8080 -t bench/crud/php
 
 These are local demos without authentication. Serve only the selected app folder. Its sibling data directory stays outside the web root.
 
-To compare the speed of both versions, see [references/benchmarks.md](references/benchmarks.md), under Bloodbook over HTTP.
+Try searching for Ana, sorting by company and clicking **View JSON**. The [directory](bench/crud/bhb/index.bhb) and [JSON endpoint](bench/crud/bhb/api/index.bhb) share [one file](bench/crud/bhb/parts/list.bhb) that interprets the filters and queries SQLite.
+
+We [tried separating the search rule](references/plans/exploration.md#start-with-bloodbook) in a copy of Bloodbook. One BHB function could choose the search term, sort order and page without seeing the address book. The next question is whether a Blood application could call just that function and keep control of which rows the caller may see. The existing BHB and PHP apps give us [working results to compare against](references/benchmarks.md#3-bloodbook-over-http).
 
 ## Limited access
 
@@ -141,7 +143,7 @@ A PHP script can normally open any file its user can, connect to other computers
 - Files and databases stay inside one data folder, which you choose with --data.
 - Includes load only .bhb files from the application's own folder, and never from the data folder.
 - Absolute paths, parent folders and symbolic links are refused, and the error names the folder that is allowed.
-- Databases live in their own folder inside the data folder, which file functions cannot reach. A script cannot change, delete or plant a database, not even by mistake.
+- File functions cannot reach the database folder. Scripts can still read and change records through PDO.
 - There are no functions for network access, for running other programs or for reading environment variables.
 - SQL must be written in the script itself. Values from a form or a file are passed separately.
 - Every script has limits on steps and memory. On the web server, each request also runs in a process of its own with a time limit. A single large database query can still use more memory than the limit.
@@ -161,7 +163,7 @@ page.bhb:1: path-outside-data-directory: refused '../customers.csv', use a relat
 - BHB starts in about 1 ms, 20 to 30 times as fast as PHP, so short scripts finish quickly.
 - It renders HTML about as fast as PHP with OPcache.
 - Once running, PHP is faster. It is quicker at long loops and calculations, and its web server answers two to four times as many requests, whether they read or write a database. Where each commit waits for the disk, as on the Linux test machine, both write at about the same rate one at a time. BHB starts a fresh process for every web request, which keeps requests isolated from each other.
-- BHB's web server keeps database connections open between requests, so writes cost about as much as reads.
+- Keeping database connections open between requests made Bloodbook writes about five times faster on the Mac with eight clients. Concurrent writers still have to wait for each other.
 
 Every result and its conditions are in [references/benchmarks.md](references/benchmarks.md).
 

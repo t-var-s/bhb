@@ -10,7 +10,7 @@ The [feature freeze](../specifications.md#keeping-up-with-blood) still applies. 
 
 - Run the example below through BHB and PHP. Vary the time range and width. Check for the same result after unrelated requests and after an error.
 - Trace which services are available to the [evaluator](../../src/evaluator.blood) and which the example actually uses. Repeat for an invoice template, a file-based report and a Bloodbook page.
-- Measure the cost of passing data through the interpreter with the JSON report below. Keep [Bloodbook](../../README.md#try-bloodbook) working and measured throughout.
+- Use the [Bloodbook search experiment](#start-with-bloodbook) to check which decisions can move into an ordinary function. Measure the cost of passing data through the interpreter with the JSON report below.
 - Evaluate the [writing skill](../../skills/bhb/SKILL.md) on tasks the current interpreter supports. The comparison in part 4 can start before embedding exists.
 
 Record measurements and their conditions in [benchmarks.md](../benchmarks.md). The owner keeps product decisions in [specifications.md](../specifications.md). Move proven technical decisions into [implementations.md](../implementations.md) and verifiable expectations into [tests.yaml](../tests.yaml). Retire this plan after review when the work is complete.
@@ -41,6 +41,21 @@ A pure handler should give the same result or application error for the same inp
 - Compare a template whose output the host captures with a function that returns an array. Can the host use the array directly and serialize it only when a caller needs JSON? Decide how to handle a function that both prints and returns a value.
 - Use the [bench command](../../src/host.blood) as the example of compiling once and starting fresh on each call. Alternate inputs, deliberately fail a call and replay the first one. Check output, diagnostics and resource limits. Editing an included file should affect the next invocation without changing one already in progress.
 - Keep the invoice as a small test of rendering with supplied data and includes. A template should be able to render it without opening files, consulting the clock or connecting to a database. Keep today's web and CLI behavior intact.
+
+### Start with Bloodbook
+
+Keep the [BHB and PHP contact directories](../../README.md#try-bloodbook) as the baseline. Both the [HTML page](../../bench/crud/bhb/index.bhb) and the [JSON endpoint](../../bench/crud/bhb/api/index.bhb) use [the same list logic](../../bench/crud/bhb/parts/list.bhb). It reads request fields, chooses an ordering and runs two queries. This gives us a smaller version of the timeline problem with answers we can already check.
+
+In a disposable copy we extracted a function that takes the request fields and returns a trimmed search term, a sort key and a page number. The page code still handled HTTP, rejected array inputs, mapped sort keys to SQL and fetched 50 rows at a time. Three CLI cases ran without a database. With the 10,000-contact seed, 15 requests each to / and /api/ matched the original status, redirect location and body. These included an invalid sort, a bad page, an array input and an empty result.
+
+We then edited just the function to default to company order for a nonempty search with no sort key. Ten checks passed without restarting the server. On each route, ?q=Ana matched the old ?q=Ana&sort=company response, while the unfiltered list and all three explicit orders stayed unchanged. Use Ana for this check. With Silva the first page of JSON was identical under both orders. Omit the sort key in the URL because the form sends an explicit choice.
+
+This shows that a rule can work without querying SQLite. The page still has PDO access, and nothing prevents an edited function from using it. Two experiments remain.
+
+- **With a host**, give that same function just the input fields. Blood would validate the result, enforce access and page limits, and choose a prepared query. Ask an agent to repeat the change to both views without rebuilding Blood. Verify that a version of the function that tries to open the database fails before it can read any records.
+- **For a write**, start with [contact editing](../../bench/crud/bhb/edit/index.bhb). The existing field_error function already validates supplied values. Try returning a proposed edit with the contact ID and expected revision. Have the host check permission and apply the change only if the revision still matches. Simulate a competing edit between preview and approval. The existing app increments the revision but does not check for stale edits.
+
+Run uv run bench/crud.py --verify on the unchanged apps to check response bodies, redirects, failures and database integrity. Compare the experimental version separately, recording intentional differences. The timeline then tests what Bloodbook cannot tell us about repeated interaction, aggregation and the cost of moving data into a web view.
 
 ## 2. Add the timeline to a running application
 

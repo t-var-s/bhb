@@ -108,6 +108,10 @@ The experiment needed no new language feature and no host callback. The rule dec
 - **With a host**, give that same function just the input fields. Blood would validate the result, enforce access and page limits, and choose a prepared query. Ask an agent to repeat the change to both views without rebuilding Blood. Verify that a version of the function that tries to open the database fails before it can read any records.
 - **For a write**, start with [contact editing](../../bench/crud/bhb/edit/index.bhb). The existing field_error function already validates supplied values. Try returning a proposed edit with the contact ID and expected revision. Have the host check permission and apply the change only if the revision still matches. Simulate a competing edit between preview and approval. The existing app increments the revision but does not check for stale edits.
 
+**Result for writes.** The [Bloodbook host](../../examples/bloodbook/README.md) adds a contact edit flow. propose_edit reuses Bloodbook's field_error and returns either errors by field or a proposal with the contact's ID, revision, changed fields and notes to add. It runs with no grants. The host shows the proposal and its exact diff as a preview and changes nothing. Applying takes the previewed proposal itself, not the form, so what was reviewed is what changes. The host checks the editor role, the same invariants it applies to a rule's answer and, inside one write transaction, the revision. It then updates, increments the revision and inserts notes, or rolls everything back. A stale proposal gets 409, and a retry of an applied one is recognized and changes nothing. tests/bloodbook_host.py covers two concurrent proposals, a note that violates a constraint and rolls back the field changes, six kinds of invalid proposal, a rule edited to propose for the wrong revision and a rule that tries to read a file.
+
+The same function served preview and application. The difference lies entirely in what the host did with its result, and the review step needed no extra code in the rule. The host gained about 200 lines for reading, previewing and applying. The existing Bloodbook page increments the revision without checking it, so the host also closed a lost-update bug.
+
 Run uv run bench/crud.py --verify on the unchanged apps to check response bodies, redirects, failures and database integrity. Compare the experimental version separately, recording intentional differences. Decide whether the local server earns its maintenance cost as a development tool. Record which parts could be simpler or separate, including the management of database processes.
 
 ## 5. Add the timeline to a running application
@@ -135,6 +139,17 @@ Use recurring failures to decide whether to improve the skill, diagnostics or la
 
 One parser discrepancy surfaced while checking the skill. Both time and request_body take zero arguments, yet the interpreter accepts one and ignores its value. Add refusal cases for both calls, including in an unreachable branch, when fixing the argument check. Keep the zero-argument signatures in the skill.
 
+**Result.** [Four trials](../../bench/trials/README.md) gave fresh agent sessions a workspace with the running Bloodbook host, its rules and source, the two skills, bin/bhb and bin/bhb-host, and checked each result with held-out tests against the same running host. All four passed every check on the first and only run, without feedback.
+
+- The documented company-order change took one line, 42,308 tokens and 42 s.
+- An undocumented short-term rule took 16 lines, 52,033 tokens and 82 s. The agent noticed on its own that str_length counts bytes and counted UTF-8 characters.
+- An undocumented company-change policy for edits took nine lines, 59,391 tokens and 79 s. The agent tested a copy of the rule with bhb-host before replacing the live one, and applied a test edit only to a permitted contact.
+- The same short-term rule written in Blood took 68 changed lines, 68,658 tokens and 168 s, a rebuild and a restart, and removed the ability to change search while the host runs.
+
+None of the BHB agents changed the host or asked for more access. Two briefly wrote outside their workspace despite the instruction. The policy trial exposed a gap no check covered: its note can repeat when a contact switches back and forth, and the host's unique constraint on notes then refuses the whole edit with a generic 409. The rule cannot see the constraint, so a rule that looks correct on its own can be unusable in the host. Either the host passes the existing notes to the rule or it reports which invariant failed.
+
+One run each is a weak sample, the agents share the orchestrator's model, and they could still see the machine's user-level agent instructions. The runs still suggest that BHB's contribution is operational. A capable agent writes correct code either way, but the BHB change was smaller, needed no build or restart, kept the rule's authority empty and reviewable, and left the behavior editable afterwards.
+
 ### What guidance depends on embedding?
 
 - Keep interpreter development guidance in [AGENTS.md](../../AGENTS.md). Consider a separate development skill only if a recurring task needs more guidance than the repository already provides.
@@ -149,15 +164,41 @@ Ask for an activity comparison, then save the working program as a reusable feat
 
 For the archive example, compare approving each operation during execution with reviewing a complete proposal first. Check that a rejected operation never runs and that retrying after a failure cannot silently apply a change twice.
 
-## Next steps for the embedding interface
+## Proposed scope
 
-The interface is enough for developers and agents to start experimenting. These findings shape what to try next.
+The experiments above answer the plan's question. A person or agent can give a running Blood application new behavior by editing a BHB function, while the application keeps its data, its services and the final say over every effect. This is a proposal for the owner, with the evidence and the tests that protect each choice. The owner records the agreed scope in [specifications.md](../specifications.md).
 
-- **Package boundary. Done.** The interpreter is now the bhb package in src/ and needs .Clock, .Stdio, .Fs and .Random. The command line and server form bhb.cli at the project root, the only package with http, network, process and scheduler access. The cost is 36 interpreter items made pub for the CLI. They are not part of the embedding interface, and Blood offers no narrower visibility. Blood approves grants only in the root manifest, which is why the CLI is the root.
-- **Host-owned data. Done for reads.** The Bloodbook search host shows a script deciding and the host acting, without callbacks. Consider whether invoke_with_database still earns its place. It links SQLite and changes the process's working directory.
-- **Proposals.** Build the host side of the archive and contact edit examples next: preview, permission and revision checks, rejection, stale previews and retries that cannot apply twice. This is the write counterpart of the search host.
-- **Agent trials.** Give agents the embedding skill, bhb-host and the search host, and record first-attempt correctness, retries and the permissions they request and exercise. Ask one to make the company-order change without being told where the rule lives.
-- **Held back.** New language features, general host callbacks and faster value conversion wait until an experiment needs them. The search host needed none.
+A host that embeds BHB must own its data and services, pass rules plain values, check every returned value against its own invariants before acting, apply changes only at the revision a proposal was made for, keep grants to what a rule needs and keep untrusted or generated scripts out of a long-running process, because a Blood trap ends it. In return a rule can change while the host runs, its authority can be read from describe, and a failed rule costs one request.
+
+### Keep
+
+- **The value-only language subset.** Functions, arrays as values, includes, exceptions, escaping templates and the built-ins the rules and Bloodbook use. Every example and trial rule fit it, and no experiment asked for a new feature. Protected by the oracle cases in tests.yaml, tests/generate.py and tests/mutate.py.
+- **The embedding interface without database access.** load, refresh, invoke, describe, Data with json and parse_json, Grants for reading files, writing files and the clock, Options.steps and Options.root. Protected by the embed cases in tests.yaml, src/embed_tests.blood and tests/bloodbook_host.py.
+- **The effect inventory and its two checks.** Refusal before running for every operation found in the source, and the same check at each operation. Every refused rule in the Bloodbook host failed only its request. Protected by embed.ungranted_access_is_refused_before_running, embed.access_through_includes_and_helpers_is_refused, embed.runtime_denial_keeps_earlier_writes and the refusals in tests/bloodbook_host.py.
+- **The package split.** A host grants bhb .Clock, .Stdio, .Fs and .Random only. Protected by building the examples, which the AGENTS.md workflow requires.
+- **bhb run and bhb-host as the agents' test tools.** Every trial agent checked its rule with one of them before or after the live change. Protected by the run cases and the embed cases, which run through bhb-host.
+- **The Bloodbook host as the reference application**, with its search and edit rules, preview and revision-checked apply. Protected by tests/bloodbook_host.py.
+
+### Simplify
+
+- **bhb serve.** Keep it as a development tool for pages and as the Bloodbook baseline, but stop extending it. Its database processes, supervision, protocol and connection cache take about 560 lines in cli/ and src/database_cache.blood, plus their own test suite. The embedded host answered the same requests faster with host-owned SQLite and no process per request. Remove the database processes if the server's role shrinks to page previews, and open SQLite per request in the child.
+- **PDO in scripts.** Keep it for the CLI and bhb serve, where Bloodbook depends on it, without adding to it. If bhb serve is retired, reconsider whether scripts need SQLite at all.
+- **Grants.** Read files, write files and the clock are enough for the examples. No experiment used file grants in a real host, so keep them minimal and do not add new kinds of grant without an example.
+
+### Remove
+
+- **invoke_with_database.** Removed. Embedded scripts never get a database.
+- **Request features in embedded scripts.** Already refused. A host passes request fields as values instead.
+- **The 36 pub interpreter items as anything a host may rely on.** They exist for the CLI only. Treat them as internal.
+
+### Reconsider later
+
+- Host-defined operations that scripts call, MCP, and replacing tool calls with programs. The Bloodbook host needed none, because the rule returns a decision and the host acts.
+- Language growth such as closures, callbacks, sprintf, sessions and uploads, as the specification already defers.
+- Faster value conversion, native compilation of templates, WebAssembly, context-aware HTML escaping and the command-line workloads.
+- The interactive timeline application, unless Bloodbook leaves a question open.
+- Whether the top level should run before every call, and whether exit inside a called function should end it quietly.
+- How a host should tell a rule about invariants it cannot see, as the company-policy trial showed.
 
 ## When to stop
 

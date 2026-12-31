@@ -110,10 +110,12 @@ def setup(trial, folder, port):
 
 def stop(folder):
     pid = int((folder / "host.pid").read_text())
-    try:
-        os.killpg(pid, signal.SIGTERM)
-    except ProcessLookupError:
-        pass
+    for kill in (os.killpg, os.kill):
+        try:
+            kill(pid, signal.SIGTERM)
+            return
+        except ProcessLookupError:
+            continue
 
 
 class Checks:

@@ -1,6 +1,6 @@
 # BHB implementations
 
-Technical decisions and candidates that follow from specifications.md. The toolchain, interpreter through built-in exception types, local development server, SQLite through PDO and test runner are in place. Facts about Blood refer to commit a3db1a9d42d7fd0599e1c2976e04a060fa50b4a7 of https://github.com/anomalyco/blood (2026-12-29) or to release v0.0.26. They come from reading, except where this file says measured. They are collected in blood.md.
+Technical decisions and candidates that follow from specifications.md. The interpreter, experimental embedding interface, command line, development server and test tools share a pinned Blood release. Facts about Blood refer to commit a3db1a9d42d7fd0599e1c2976e04a060fa50b4a7 of https://github.com/anomalyco/blood (2026-12-29) or to release v0.0.26. They come from reading, except where this file says measured. They are collected in blood.md.
 
 ## Toolchain
 
@@ -11,7 +11,7 @@ Technical decisions and candidates that follow from specifications.md. The toolc
 
 ## Keeping up with Blood
 
-BHB is [exploring what to keep](specifications.md#exploration-and-scope). Use the same pinned toolchain and upgrade checks during exploration and after the owner freezes the scope.
+The [feature freeze](specifications.md#scope) keeps the current behavior under maintenance. Keep the toolchain pinned and run the upgrade checks below.
 
 ### Project-level toolchain
 
@@ -72,7 +72,7 @@ Blood refuses outside pull requests, so a bug BHB cannot work around might stay 
 2. Read UPGRADE.md and api-diff.txt of every release since the pinned one (shipped in each archive's share/), especially the Breaking sections, and note the items that touch modules BHB uses.
 3. Run bin/blood pkg update, then bin/blood rewrite with the migrations those releases ship.
 4. Fix what remains by hand, inside the host adapter modules wherever possible (see below).
-5. Rebuild in release mode. Run bin/blood check, bin/blood lint and all [correctness checks](../README.md#test), including the focused HTTP pass for PDO, recovery, Bloodbook verification, PHP reference cases and both fuzzers. Resolve failures and account for any skipped cases before landing the upgrade.
+5. Rebuild in release mode. Run bin/blood check, bin/blood lint and all [correctness checks](../README.md#test), including the rebuilt timeline and Bloodbook hosts, the focused HTTP pass for PDO, recovery, Bloodbook verification, PHP reference cases and both fuzzers. Resolve failures and account for any skipped cases before landing the upgrade.
 6. Record the release's api-diff counts for the modules BHB uses. Those counts are the evidence for the predictability criteria in specifications.md.
 7. Repeat the invocation checks on the new build and compare with the baseline. Record cold start, warm calls, executable size and peak memory. Investigate sustained memory growth and reproducible regressions in representative workloads. Select extra measurements only for a relevant change or a specific regression.
 8. Land the upgrade as a single commit, separate from any other change, with a message such as "upgrade blood to v0.0.30". It contains toolchain.yaml, workspace.blood, package.lock and the code changes. Git history is then the upgrade log.
@@ -195,7 +195,17 @@ bhb serve DIRECTORY [--port N] [--data DIR] binds 127.0.0.1 on port 8080 by defa
 
 ## Embedding
 
-An experimental interface lets a Blood application load a BHB file and call one of its functions. It answers questions in the [exploration plan](plans/exploration.md#2-call-a-bhb-function-from-blood) and can change or disappear. The public items live in [src/embed.blood](../src/embed.blood). The [example host](../examples/host/README.md) uses only those items, and the [embedding skill](../skills/bhb-embed/SKILL.md) documents them for agents.
+A Blood application loads a BHB file and calls its functions through the experimental interface in [src/embed.blood](../src/embed.blood). The [example host](../examples/host/README.md) uses only those items. The [embedding skill](../skills/bhb-embed/SKILL.md) documents them for agents.
+
+### Why embed BHB
+
+We started with standalone PHP-inspired pages. The [original Bloodbook list](../bench/crud/bhb/parts/list.bhb) reads request fields, chooses the search order and queries SQLite. Extracting the decision into a function let us test it with plain inputs. The page still had database access. Moving HTTP and SQL into [a Blood host](#a-host-that-owns-sqlite) let us give the function no grants at all.
+
+The same interface handled three jobs. The timeline rule returned ranges, a transformation prepared values for a caller, and the invoice template rendered escaped HTML from supplied items while returning totals. The [embedding cases](tests.yaml) cover the inputs, results, diagnostics, includes, grants and reloads. Ordinary functions and arrays were enough for all three.
+
+Bloodbook extended the approach to writes. A rule proposes changes and the application enforces its own constraints. Neither rule needed host callbacks. The [agent trials](../bench/trials/README.md) showed that an agent could change both rules while the application ran and leave them editable. One trial also showed why the host must explain its own constraints. A company change could produce a valid proposal with a note that the database would reject on a later edit.
+
+We kept the separate development server for templates, request isolation and the standalone Bloodbook comparison. Its database processes and the reasons for keeping them are documented in [Database processes](#database-processes) and the [benchmark history](benchmark-history.md).
 
 ### Package and services
 
@@ -214,7 +224,7 @@ An experimental interface lets a Blood application load a BHB file and call one 
 - invoke builds a fresh request state, runs the entry file's top level and then calls the named function. An empty name runs only the top level. Function names are case-insensitive. A missing function is unknown-function and a wrong number of arguments is argument-count at the declaration, both before anything runs.
 - The call pushes a frame whose return site is that inert node, binds the converted arguments to the parameter slots and resumes dispatch at the function body. The ordinary return path writes the result to the node's register and continues at NONE, which ends dispatch. Uncaught exceptions, limits and language errors reach the host as diagnostics. exit ends the call with a null value and sets exited. A top-level exit skips the function.
 - The frame saves no register prefix and has no enclosing foreach, so the collector treats it like any other frame. The Blood tests repeat a call with collection at every loop back-edge.
-- The outcome holds the returned value, the collected output and whether the script exited. The host decides whether output, the value or both matter. Templates print and return null, transformations return arrays and rules return booleans.
+- The outcome holds the returned value, the collected output and whether the script exited. The host decides whether output, the value or both matter. The invoice case in tests.yaml checks both its HTML and its totals.
 - Diagnostics carry the file name relative to the script's folder, the line, the category from tests.yaml and the message. Line 0 means the problem has no source location, such as an unknown function.
 
 ### Values
@@ -228,11 +238,11 @@ An experimental interface lets a Blood application load a BHB file and call one 
 
 - Grants cover read access to files, write access to files and the clock, and default to nothing. Read and write access are separate, so a script can produce a report without inspecting existing files. time and date read the system clock, a fixed timestamp or nothing.
 - Embedded scripts never get a database. An experimental invoke_with_database once opened SQLite in the data folder. It was removed because direct access couples a script to the storage model, a database grant is coarser than the checks a host can apply to a returned plan, and SQLite's fchdir changed the working directory of the whole host process. The inventory still reports new PDO, the precheck refuses it with permission-denied and the evaluator receives a database service that refuses every operation. The CLI and server keep PDO. In the CLI, SQLite's date functions see the script's clock because the database budget carries it to every statement. Embedded scripts never receive an HTTP request, so $_GET, $_POST, $_SERVER, request_body, header and http_response_code are refused.
-- Before running, invoke collects the uses reachable from the entry file's top level and the called function and refuses the first one the grants do not cover with permission-denied at its source location. Nothing runs, so nothing is printed, read or changed. See Effect inventory below.
-- The precheck covers only uses it can find. A conditional clock read, a limit or any other failure can end a call after it has written files with the access it was granted. A failed call does not undo them.
+- Before running, invoke checks uses reachable from the entry file’s top level and the named function. It rejects the first ungranted use that is not marked conditional with permission-denied at its source location. In that case no script code runs.
+- Conditional uses depend on runtime values. A conditional clock read, a limit or another failure can end a call after a permitted write. Earlier writes persist. A Blood trap can end the host process. Only run trusted, reviewed scripts and includes in process.
 - The same grants are checked again at each operation. File functions, the clock, request functions and PDO fail with permission-denied when they are not granted.
 - Options.steps lowers the step budget for each call by starting the counter that much below the fixed limit. The memory limit stays at 128 MiB. Each call starts with the full budget, including after a failure.
-- The data folder is resolved against the script's folder and made absolute at load. Files and databases follow the same allowed folders as the CLI.
+- The data folder is resolved against the application root and made absolute at load. File functions follow the same path rules as the CLI.
 
 ### Effect inventory
 
@@ -245,13 +255,14 @@ An experimental interface lets a Blood application load a BHB file and call one 
 
 [examples/bloodbook](../examples/bloodbook/README.md) is the smallest application we found that uses the interface for something real. A Blood http.App layer in the bloodbook_host package, which depends on bhb, bsqlite and http, serves Bloodbook's /api/ and a contact edit flow. Two rules decide: search_plan in search.bhb and propose_edit in edit.bhb.
 
-- The layer keeps both loaded scripts in a std.sync.Mutex and refreshes a rule before each request that uses it. An edit that fails keeps the previous version and is logged once. If the first load fails, requests answer 500 until the file loads. The mutex also serializes requests, including writes.
+- The layer keeps both loaded scripts in a std.sync.Mutex and refreshes a rule before each request that uses it. A refresh failure keeps the previous version and is logged once. A successful reload replaces the program even if its next call fails. The mutex also serializes requests, including writes.
 - The host decodes queries and form bodies with http.parse_query_pairs into a map of text. A later field replaces an earlier one with the same name, and a name with brackets is refused with 400, which matches Bloodbook for the fields the rules read. It does not reproduce PHP's renaming of dots and spaces in names.
 - The rules run with no grants and 100,000 steps. Every answer is checked before use, and an unusable one gives 500 with the reason logged.
 - Search accepts a UTF-8 term of at most 4,096 bytes, a sort key from a fixed list and a page from 1 to 9,999,999. The sort key selects one of three ORDER BY clauses written in the host. Each request opens the database read-only with a per-process hash key, runs a prepared count and a prepared page query with a fixed page size and closes it. The host builds bhb.Data from the rows and encodes it with bhb.json, so its bodies match Bloodbook's json_encode output.
 - Preview reads the contact, passes it with the form fields to propose_edit and returns either the rule's field errors with 422 or the checked proposal with a field-by-field diff. The proposal must name the same contact and the revision the rule was given.
-- Apply does not rerun the rule. It takes the previewed proposal as JSON, requires an X-Bloodbook-Role of editor in place of authentication, and checks the same invariants it would check on a rule's answer: only name, company, email and phone, UTF-8 values within 160 bytes, a nonempty name and at most five notes of up to 500 bytes. The host builds the UPDATE from its own column names and binds every value.
-- Apply opens a writer, starts BEGIN IMMEDIATE, reads the contact and compares revisions. At the same revision it updates the fields, increments the revision, inserts the notes and commits. A failing statement leaves the transaction open, and closing the writer rolls it back, so a note that violates notes' UNIQUE(contact_id, body) undoes the field changes too and answers 409. At another revision it rolls back and answers 409 stale, unless the revision is one higher and the contact already holds every proposed value and note, which answers 200 with already_applied so a retried request cannot apply twice.
+- Apply accepts a proposal from the client without rerunning the rule. The host keeps no preview record. It cannot verify that the proposal was reviewed or that it came from the rule. The X-Bloodbook-Role header simulates an editor role for local tests. The host checks the contact ID, allowed fields, UTF-8 values within 160 bytes, a nonempty name and at most five nonempty notes of up to 500 bytes. It builds the UPDATE from its own column names and binds every value.
+- Apply opens a writer, starts BEGIN IMMEDIATE and checks the current revision. On a match it updates the fields, increments the revision, inserts notes and commits together. If a note insert hits a constraint, the host checks for the same body on that contact in the transaction. A match rolls back the transaction and returns 409 duplicate-note. Other constraint failures return 409 conflict. Closing the writer rolls back any uncommitted changes.
+- A revision mismatch leaves the record untouched. The reply is 409 stale unless the revision is exactly one higher and every proposed value and note is already present. The host then returns 200 with already_applied. This compares the resulting state and cannot identify who made the change.
 - Opening a writer runs bsqlite's full admission check, which costs more than opening a reader. That is acceptable for edits but would matter for frequent writes. See [the earlier writer measurements](benchmark-history.md#3-bloodbook-over-http).
 - [tests/bloodbook_host.py](../tests/bloodbook_host.py) compares search with Bloodbook on 17 requests over 10,000 contacts, edits both rules while the host runs and exercises preview, authorization, retries, concurrent proposals, rollback, invalid proposals and refused rules.
 
@@ -411,6 +422,7 @@ Throwaway programs built with Blood v0.0.26 on an Apple M4 with macOS. They were
 
 ### Interpreter
 
+- The writing skill uncovered an argument-count discrepancy. time and request_body take zero arguments, but the interpreter accepted one and ignored it. When fixing this, test both direct calls and unreachable branches.
 - The server refuses multiply linked web targets. CLI includes still allow hard-linked files. Two links to one file share the first path's directory for nested includes and the same once marker. PHP can treat them as separate paths. The current CLI assumes that the application directory and the identity of data remain stable for the duration of parsing.
 - Sorts use a stable comparison sort. PHP's loose comparison can be non-transitive for heterogeneous values, so different sorting algorithms can order those inputs differently. Keep testing numeric conversions at the limits of 64-bit integers.
 - Memory accounting estimates reserved storage. The collector currently runs only at loop back-edges. Check peak memory again as larger straight-line programs and additional built-ins become available. std.perf.heap_bytes() is cumulative and cannot measure the live set.
@@ -422,7 +434,8 @@ Throwaway programs built with Blood v0.0.26 on an Apple M4 with macOS. They were
 
 ### SQLite through bsqlite
 
-- On Linux, concurrent writes slowed down beyond two at a time when each request opened a checked writer. bench/sqlite traces this to the full file check at every open. With database processes, Linux writes on the same RAM disk as that run rose 4 to 6 times and no longer collapse, though inserts still fall by about a quarter from four clients to eight ([Linux with database processes](benchmark-history.md#linux-with-database-processes)).
+- Keep tracking [index ordering during search](https://github.com/anomalyco/blood/issues/6598#issuecomment-8237592749) and [scans of columns with defaults](https://github.com/anomalyco/blood/issues/13279) using the [standalone results](benchmark-history.md#5-bsqlite-without-bhb). The latter affected a sum over revision outside the directory's normal queries. If [repeated validation under the write lock](https://github.com/anomalyco/blood/issues/2393#issuecomment-8258910078) becomes cheaper, compare fully checked writers again before simplifying the server.
+- [Linux measurements](benchmark-history.md#linux-with-database-processes) traced slower concurrent writes to the full file check at every open. Database processes improved writes four to six times on the same RAM disk. A decline from four clients to eight alone does not justify a writer scheduler. Prioritize data integrity, rollback and recovery. Investigate lock duration and time waiting for locks when a real workload stalls.
 - PHP allows omitted parameters, generally leaving unbound slots NULL. BHB requires every slot, refuses extras and accepts only UTF-8 text inputs. FETCH_BOTH, arbitrary PRAGMAs, user-defined exceptions and session storage remain outside this subset.
 - Fetches currently buffer all rows during execute, including when a caller will read only one. Use LIMIT for bounded pages. An unbounded 200,000-row list stopped with memory-limit. Cross joins of that table with itself returned database-error within a second and the next HTTP request succeeded. The engine can allocate substantial temporary storage before yielding even one row. A projected cross join reached about 221 MiB RSS, beyond the evaluator's 128 MiB estimate. There is no public bsqlite interrupt hook or per-query memory budget. A single engine call can only be stopped externally by the server deadline. Consider an OS limit or an engine budget before production.
 - The configured data directory must be private and stable. The descriptor walk and identity checks do not protect against a local user adding a hard link after admission. The public API exposes no database descriptor to compare directly. Check for a descriptor-based open at future Blood upgrades.

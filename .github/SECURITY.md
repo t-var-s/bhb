@@ -29,12 +29,12 @@ These limits are expected and documented:
 
 - The host refuses an ungranted operation before running only when it can find the operation in the source. A date call with a computed timestamp reads the clock only when the timestamp is null, so it is checked when it runs. Such a refusal, like any other failure, can come after the call has written files with the access it was granted. A failed call does not undo them.
 - The bhb package needs file, clock, random and standard stream capabilities from its host, and Libc for directory handles. Its other public items serve the command line and are not an access boundary. See [Package and services](../references/implementations.md#package-and-services).
-- A Blood trap ends the host process. Keep generated or untrusted scripts out of a long-running host.
+- A Blood trap can end the host process. Review generated scripts and their includes before trusting them. Keep untrusted code out of the host.
 
-A script's description of what it needs does not grant permission. The host enforces access when it performs an operation, and must validate every value a script returns before acting on it. Missing capabilities in a proposed design belong in the exploration discussion.
+A script's description of what it needs does not grant permission. The host enforces access when it performs an operation and must validate the values it uses before acting on them.
 
 ## Known limits
 
-- bhb serve and Bloodbook are for local development. They lack authentication, sessions and CSRF protection. Keep them off the public internet.
+- bhb serve and Bloodbook are for local development. They lack authentication, sessions and CSRF protection. Keep them off the public internet. The Bloodbook host simulates an editor with a request header. It checks submitted proposals against the current revision but does not verify that anyone previewed or approved them.
 - HTML escaping does not validate URLs or cover inline scripts, styles or unquoted attributes. Raw echo deliberately leaves output unchanged.
 - A single SQLite query can exceed the interpreter's memory estimate. Keep the data directory private and stop the server before replacing or repairing a database. [Reused connections](../references/implementations.md#database-processes) can miss damage to an open file.

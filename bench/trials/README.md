@@ -1,6 +1,6 @@
 # Agent trials with the Bloodbook host
 
-Can a coding agent change the behavior of a running Blood application by editing a BHB rule, within the authority the host grants? How does that compare with changing the Blood code itself? These trials follow the [exploration plan](../../references/plans/exploration.md#6-let-an-agent-operate-the-application).
+Can a coding agent change the behavior of a running Blood application by editing a BHB rule, within the authority the host grants? How does that compare with changing the Blood code itself? The [embedding decisions](../../references/implementations.md#why-embed-bhb) describe how these trials informed BHB's scope.
 
 ## Protocol
 
@@ -55,3 +55,9 @@ One run of each trial on 2026-12-31, on an Apple M4 with macOS 27.3.1 and Blood 
 - **short-terms-blood** passed 13 of 13. It added 48 and removed 20 lines in main.blood, rewrote part of the host's README, built, stopped the host and started the new build, in 15 tool calls, 68,658 tokens and 168 s. It compared 29 responses from a test build on another port before restarting. Search can no longer change without a rebuild.
 
 None of the agents changed the host or asked for more access when the task did not require it. All of them treated an empty sort value as an explicit choice, a case the prompts left open.
+
+## What changed afterwards
+
+The original trials tested each task once and the Blood prompt required replacing an existing integration. Treat the results as evidence that the edits were possible. The recorded times and token counts do not predict how another task or agent will perform.
+
+The [host regression suite](../../tests/bloodbook_host.py) now checks the company change from A to B, back to A and then to B again. A repeated note produces 409 duplicate-note and the entire change rolls back. The application documents the uniqueness requirement, so a new session can discover it. The original seven checks above remain the historical comparison.

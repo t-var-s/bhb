@@ -87,7 +87,11 @@ From the checkout root, bin/blood build --release timeline_host.main -o build/ti
 
 ## Keep data in the host
 
-The preferred pattern is a host that owns its data and services and asks the script for a decision. [examples/bloodbook](../../examples/bloodbook/README.md) serves Bloodbook's contact list from Blood. It passes the query fields to search_plan as a map, checks the returned term, sort key and page, and runs its own prepared SQLite queries. For edits, propose_edit returns a proposal with the contact's revision. The host shows it as a preview and later applies exactly that proposal in one transaction if the revision still matches. The rules need no grants, and an edit takes effect on the next request. Start there before granting a script file access.
+Start with no grants. Pass only the values the function needs. A rule can return a decision, a transformation can return structured data and a template can write to the private output buffer. Check the result before using it. Document input fields, allowed responses and constraints for the person or agent editing the file.
+
+In [Bloodbook](../../examples/bloodbook/README.md), search_plan chooses a search term, sort key and page. The host checks them and runs its own SQL. For edits, propose_edit returns a contact revision, changed fields and notes. The host previews the proposal and validates the submitted values again at apply time. It checks the revision in the write transaction. Clients can submit a proposal without a preview, so this demo cannot establish approval.
+
+Test a rule with the application as well as bhb-host. For example, a contact cannot have two identical notes. A standalone call or preview can succeed and applying the proposal can still return 409 duplicate-note.
 
 ## Call functions
 
@@ -108,12 +112,12 @@ The preferred pattern is a host that owns its data and services and asks the scr
 - Options { root, data, grants, steps } controls access. data is the data folder, relative to the application folder unless absolute. Grants { read_files, write_files, time } is all false and time: .Denied by default. Writing files does not imply reading them. time can be .System or .Fixed(seconds). steps can lower the budget of 20 million.
 - Embedded scripts never see an HTTP request. $_GET, header and similar functions are refused.
 - The top level runs before every call, so a page whose top level reads $_GET or opens a database cannot have even its pure functions called. Move the functions to a file without request handling and include it from the page.
-- Before running, invoke refuses an operation reachable from the top level or the called function that the grants do not cover, even in an unreachable branch. It fails with permission-denied at the operation's source line, so nothing is printed, read or changed. Each operation is checked again when it runs. A date call with a timestamp variable reads the clock only when the timestamp is null and is checked then.
-- A refusal at run time, a limit or an uncaught exception can end a call after it wrote files with the access it had. Nothing is rolled back. Grant writes only to scripts whose partial work is acceptable, or have the script return a proposal and apply it in the host.
+- Before running, invoke checks uses in the top level and called function, including helpers and literal includes. An ungranted use can fail this check even in an unreachable branch. Operations marked conditional by describe are checked only when executed. For example, date with a computed timestamp reads the clock only if that value is null.
+- The runtime enforces grants at each operation. A refusal, limit or uncaught exception can end a call after an allowed file write. Earlier writes persist. Prefer returning a proposal for the host to apply when changes must succeed together.
 - bhb.describe(script) returns the files, each function's parameters and the uses it can reach, each marked granted or not. It is the place to learn what a script needs before deciding on grants. Describing grants nothing.
 - Failures arrive as bhb.Diagnostic { file, line, category, message }. bhb.format_diagnostic gives FILE:LINE: CATEGORY: MESSAGE. Line 0 has no source location. Common categories are permission-denied, unknown-function, argument-count, uncaught-exception, step-limit, memory-limit and type-error. The [tests.yaml](../../references/tests.yaml) error categories explain the rest.
 - Validate every returned value before acting on it. The script can change while the host runs, so check types, list lengths and ranges with get_cloned or value_at instead of indexing, and turn an unexpected shape into your own error. Indexing past the end of a Vec traps and ends the host. A script that proposes records to change should return IDs and expected revisions, and the host should check permission and freshness before applying them.
 
 ## Verify
 
-Build the host and run it against sample inputs, an empty input, an ungranted operation and a failing call. In the BHB checkout, uv run tests/run.py embed runs the embedding cases in tests.yaml through build/bhb-host. A memory error in Blood can still end the host process, so keep generated or untrusted code out of a long-running host.
+Build the host and run it against sample inputs, an empty input, an ungranted operation and a failing call. In the BHB checkout, uv run tests/run.py embed runs the embedding cases in tests.yaml through build/bhb-host. A memory error in Blood can still end the host process, so review generated code and its includes before trusting them. Keep untrusted code out of the host.

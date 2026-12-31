@@ -2,7 +2,7 @@
 
 These are the original measurements through commit c79ea7b. The instructions below describe the tools and goals at the time. The CGI command, Apache harness and PHP worker comparisons have since been retired. See [current benchmarks](benchmarks.md) for what to run today.
 
-Every performance measurement of BHB against PHP and other languages, with the conditions under which it was taken. The specification sets one speed goal: staying faster than PHP at cold start. The other benchmarks show where BHB stands and catch slowdowns. The programs live in bench/. Plans for further measurements are in plans/exploration.md.
+Every performance measurement of BHB against PHP and other languages, with the conditions under which it was taken. The original cold-start goal was to stay faster than PHP. Today we track the [cost of invoking BHB](benchmarks.md) across builds.
 
 ## Main findings
 

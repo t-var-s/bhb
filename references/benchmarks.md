@@ -26,11 +26,11 @@ Apple M4, macOS 27.3.1 arm64, Blood 0.0.26 release build, PHP CLI 8.6.1. The BHB
 - The timeline rule took approximately 0.0005 ms per call. All five rounds of 100,000 calls rounded to that value. Peak RSS was 2.86 MiB at both 100,000 and 1,000,000 calls.
 - The table averaged 0.4144 ms per call over five rounds of 300 (SD 0.0034, range 0.4127–0.4204). Peak RSS was 4.28 MiB at both 300 and 3,000 calls.
 
-These figures cover the interpreter in its CLI executable. A future host will also pay for initialization, input and result conversion, service calls and reloads. The [exploration plan](plans/exploration.md#measure-the-cost-of-embedding) describes how to measure those costs separately.
+These figures cover the CLI executable. The [embedding measurements](#embedding) separate preparation, calls, value conversion and reloads.
 
 ## Embedding
 
-What does a Blood application pay to call a BHB function instead of running the same logic natively? Two minimal programs print the timeline result from the [exploration plan](plans/exploration.md#2-call-a-bhb-function-from-blood). [embed_plain](../bench/embed/plain/src/main.blood) computes it in Blood. [embed_hosted](../bench/embed/hosted/src/main.blood) loads [timeline.bhb](../bench/embed/timeline.bhb) through the [embedding interface](implementations.md#embedding) and calls it. Both print identical JSON.
+What does it cost to call a BHB function from Blood? Two minimal programs compute the same timeline ranges. [embed_plain](../bench/embed/plain/src/main.blood) computes them in Blood. [embed_hosted](../bench/embed/hosted/src/main.blood) loads [timeline.bhb](../bench/embed/timeline.bhb) through the [embedding interface](implementations.md#embedding) and calls it. Both print identical JSON.
 
 ~~~sh
 bin/blood build --release embed_plain.main -o build/embed-plain
@@ -61,9 +61,13 @@ Apple M4, macOS 27.3.1 arm64, Blood 0.0.26 release builds, three runs each with 
 
 - **Long runs.** 200,000 alternating calls took 13.8 µs per round trip including JSON over pipes. Resident memory stayed at 2,656 KiB at every sample, and the replay matched the first call, output included. The first call after an edit took a median of 0.22 ms and at most 0.29 ms, against 0.039 ms without an edit. An invalid edit answered syntax-error and the next valid edit loaded.
 
-- **Bloodbook host.** With 10,000 contacts, [the Bloodbook host](../examples/bloodbook/README.md) answered /api/?q=Ana in a median of 4.4 ms and /api/ in 0.53 ms over 200 sequential requests, against 5.9 and 2.1 ms for bhb serve with Bloodbook on the same data. Most of the difference is the process bhb serve starts for each request. The host held 7.2 MiB resident and its executable is 5,303,645 bytes, mostly bsqlite and http. The first request after an edit to the rule took about 16 ms including the search.
+- **Bloodbook host.** These figures describe the original search-only host, before the edit flow was added. With 10,000 contacts, it answered /api/?q=Ana in a median of 4.4 ms and /api/ in 0.53 ms over 200 sequential requests, against 5.9 and 2.1 ms for bhb serve with Bloodbook on the same data. The development server starts a process per request. The host held 7.2 MiB resident and its executable was 5,303,645 bytes, mostly bsqlite and http. The first request after an edit to the rule took about 16 ms including the search.
 
 Conversion dominates larger exchanges at roughly 1 µs per five-field row, counting both directions. Only maps of up to four keys use a linear scan, so each five-key row also builds a hashed index. Dropping the phone field cut the report from 9.5 to 4.2 ms per call. Keep aggregation in SQLite or pass only the fields a rule reads until a real workload justifies a faster conversion.
+
+## Agent trials
+
+The [Bloodbook trials](../bench/trials/README.md) recorded one fresh session per task. The three BHB changes passed the original held-out checks and left the host running with the rules still editable. The Blood comparison explicitly required removing the call to the existing search rule, rebuilding and restarting. The sample and different workloads cannot establish a general advantage in speed or token use. The company policy also exposed a missing repeated-edit check. Use the [host suite](../tests/bloodbook_host.py) for that regression.
 
 ## Bloodbook and SQLite
 

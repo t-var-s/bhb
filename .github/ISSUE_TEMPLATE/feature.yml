@@ -5,7 +5,7 @@ body:
   - type: markdown
     attributes:
       value: |
-        We're exploring which capabilities to keep while Blood stabilizes. Please describe a concrete use case and check the [deferred and out-of-scope lists](https://github.com/t-var-s/bhb/blob/main/references/specifications.md#not-included) and [exploration plan](https://github.com/t-var-s/bhb/blob/main/references/plans/exploration.md) before opening a request.
+        [Feature development is frozen](https://github.com/t-var-s/bhb/blob/main/references/specifications.md#scope) while Blood stabilizes. We record requests for later review. Describe a concrete use case and check the [deferred and out-of-scope lists](https://github.com/t-var-s/bhb/blob/main/references/specifications.md#not-included).
   - type: textarea
     id: problem
     attributes:

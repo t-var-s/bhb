@@ -46,7 +46,9 @@ echo json_encode(report([
 
 ## Verify with BHB
 
-Use the project's BHB binary. In the BHB checkout the executable is build/bhb after the README build steps. For a trusted example saved as report.bhb run
+Use the project's BHB binary. In the BHB checkout, a trusted example saved as report.bhb can run with build/bhb run report.bhb. Check stdout and exit status. On failure read the file, line, category and message on stderr. A PHP syntax check alone misses unsupported constructs and different escaping. Exercise an empty input, an optional field and the relevant failure path.
+
+For an embedded rule, check the application's input and result requirements. Test a copy with bhb-host and sample values, review the edit, then check it in the application with disposable data. Exercise repeated changes as well as the first one. A host may reject a result that is valid BHB, for example when a note duplicates an earlier one.
 
 ~~~sh
 build/bhb run report.bhb

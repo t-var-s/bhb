@@ -4,9 +4,9 @@
 
 BHB is a small PHP-inspired scripting language written in [Blood](https://github.com/anomalyco/blood). It makes the behavior of a Blood application editable while it runs. You or a coding agent can write a function in a BHB file, and the application supplies its inputs, controls access to its services and decides what to do with the result. No rebuild or restart required.
 
-**One file can answer a request.** Today you can [build BHB](#build), test a rule from the command line or try it in a browser with the local development server. Edit the file and reload the page to see the change. [Bloodbook](#try-bloodbook) shows how the same application can serve HTML and JSON backed by SQLite.
+A BHB function can make a decision, transform data or render a template. Start with a pure function. Give it ordinary values and use the result directly in Blood. The [embedding interface](#call-it-from-blood) is experimental.
 
-An experimental embedding interface lets a Blood application [call a function in the file](#call-it-from-blood) and use the result directly.
+**One file can answer a request.** After [building BHB](#build), you can test a rule from the command line or try a page in the local development server. [Bloodbook](#try-bloodbook) shows both an embedded application and standalone pages backed by SQLite.
 
 ## One file, one request
 
@@ -41,14 +41,14 @@ The function is pure. The same two numbers always give the same ranges. It can d
 
 ## Call it from Blood
 
-A Blood application can [call the file like a function](references/specifications.md#execution-model) and receive the array directly. The app would check permissions and ask SQLite for counts. JavaScript would draw the chart. To compare against the same period four weeks ago, you could change just the BHB file. This interface is experimental and may change.
+A Blood application can [call the function](references/specifications.md#execution-model) and receive the array directly. The app can check permissions and ask SQLite for counts. JavaScript can draw the chart. To compare against the same period four weeks ago, you could change just the BHB file.
 
 ```blood
 let script = bhb.load("rules/timeline.bhb", bhb.Options {})?
 let outcome = bhb.invoke(script, "periods", [.Int(14), .Int(21)])?
 ```
 
-outcome.value holds the same array as a bhb.Data value, and outcome.output holds anything the script printed. Each call starts with fresh variables. bhb.refresh reloads the script after an edit and keeps the previous version if the new one fails to parse. [examples/timeline](examples/timeline/src/main.blood) is a complete program, and the [embedding skill](skills/bhb-embed/SKILL.md) covers setup, values, access and failures.
+outcome.value holds the array as a bhb.Data value. outcome.output holds anything the script printed. Each call starts with fresh variables. Call bhb.refresh before invoking the function to pick up edits. If an edit fails to load, the previous version remains available. Check the returned values before using them. [examples/timeline](examples/timeline/src/main.blood) is a complete program, and the [embedding skill](skills/bhb-embed/SKILL.md) covers setup, values, access and failures.
 
 [examples/bloodbook](examples/bloodbook/README.md) goes further. A Blood web application owns Bloodbook's SQLite database and asks BHB functions which contacts a request wants and how a contact should change. It checks every answer, runs its own queries, applies proposed edits only at the revision they were made for, and picks up edits to the functions while it keeps running.
 
@@ -67,11 +67,11 @@ The host runs the file's top level before calling the function, so the echo line
 
 ## How Blood fits in
 
-Blood lets a function declare the services it needs. For a working example, follow the [evaluator](src/evaluator.blood) to the [database service](src/database_service.blood). The command line supplies a [local implementation](src/database.blood). The web server supplies one that [talks to a separate database process](cli/remote_database.blood). An embedding host gets a service that refuses every database operation unless it grants one.
+Blood lets a function declare the services it needs. Follow the [evaluator](src/evaluator.blood) to the [database service](src/database_service.blood). The command line supplies a [local implementation](src/database.blood). The development server [talks to a separate database process](cli/remote_database.blood). In an embedded call, the service refuses every database operation. The host can run its own queries and pass selected data to the script.
 
-The timeline rule needs no database, files or clock, and a host grants none of them by default. Before a call, BHB looks through the function, its helpers and the included files for operations the host did not grant and refuses the call before anything runs. build/bhb-host describe lists what each function could reach. Each operation is checked again when it runs.
+Embedded scripts start with no grants. The host can allow file reads, file writes or a clock. It passes any request fields as ordinary values. The timeline and Bloodbook rules need no grants.
 
-The [exploration plan](references/plans/exploration.md) records what these experiments taught us and what to compare next, including writing the same behavior directly in Blood or JavaScript. The results will help us [choose a small scope to maintain](references/specifications.md#exploration-and-scope) while Blood stabilizes.
+Use build/bhb-host describe to inspect possible operations in the file's top level and functions, including helpers and literal includes. BHB checks known uses before running and enforces grants at runtime. A conditional clock read can fail after a permitted file write. A failed call leaves earlier writes in place.
 
 ## Working with a coding agent
 
@@ -83,7 +83,9 @@ For work on the interpreter itself, [AGENTS.md](AGENTS.md) explains how to use t
 
 ## Status
 
-BHB is an early experiment and isn't ready for production. Use scripts you trust. Blood's memory-safety checks have [known gaps](references/blood.md#risks-accepted-by-choosing-blood).
+[Feature development is frozen](references/specifications.md#scope) while Blood stabilizes. We maintain the existing behavior, fix bugs and keep up with Blood releases. BHB is experimental and unsuitable for production.
+
+Review scripts and includes before trusting them, including changes written by an agent. BHB reports ordinary script errors to the host. A Blood trap can end the host process. See the [security policy](.github/SECURITY.md) and [known gaps in Blood's memory checks](references/blood.md#risks-accepted-by-choosing-blood).
 
 BHB uses .bhb files and accepts <?php tags, familiar syntax and many of PHP's function names. It escapes HTML by default, stops on mistakes PHP only warns about, and names its functions consistently. Existing PHP applications won't run as they are. Unsupported code is refused during parsing.
 
@@ -143,7 +145,11 @@ A database error throws a PDOException, which ends the request unless the script
 
 ## Try Bloodbook
 
-Bloodbook is a small contact directory with search, sorting, pagination, a JSON list and notes on each contact. The two versions live in bench/crud/bhb and bench/crud/php. From the project root, after building BHB, create the sample data once and start the app.
+The [Bloodbook reference host](examples/bloodbook/README.md) is a Blood application with two editable BHB functions. Follow its walkthrough to change the search order without restarting, then preview and apply a contact edit. The host owns SQLite. Neither rule sees a database connection.
+
+### Standalone pages
+
+The original BHB and PHP contact directories in bench/crud/bhb and bench/crud/php are the [comparison apps](references/benchmarks.md#bloodbook-and-sqlite). They serve HTML and JSON with search, sorting, pagination and notes. From the project root, after building BHB, create the sample data once and start the BHB app.
 
 ~~~sh
 uv run bench/crud.py --seed bench/crud/data --rows 150
@@ -160,15 +166,21 @@ These are local demos without authentication. Serve only the selected app folder
 
 Try searching for Ana, sorting by company and clicking **View JSON**. The [directory](bench/crud/bhb/index.bhb) and [JSON endpoint](bench/crud/bhb/api/index.bhb) share [one file](bench/crud/bhb/parts/list.bhb) that interprets the filters and queries SQLite.
 
-We [tried separating the search rule](references/plans/exploration.md#4-test-the-rule-in-bloodbook) in a copy of Bloodbook. One BHB function could choose the search term, sort order and page without seeing the address book. The next question is whether a Blood application could call just that function and keep control of which rows the caller may see. The existing BHB and PHP apps give us [working results to compare against](references/benchmarks.md#bloodbook-and-sqlite).
+The embedded version separates those decisions from HTTP and SQL. You can test [the search rule](examples/bloodbook/rules/search.bhb) on its own with the example host.
+
+~~~sh
+build/bhb-host call examples/bloodbook/rules/search.bhb search_plan '[{"q":" Ana ","page":"02"}]'
+~~~
+
+The returned value is {"term":"Ana","sort":"name","page":2}.
 
 ## Limited access
 
-A PHP script can normally open any file its user can, connect to other computers and start other programs. A BHB script starts with much less.
+For standalone scripts and pages, bhb run and bhb serve provide the following access. [Embedded calls](#how-blood-fits-in) have separate permissions.
 
 - Files and databases stay inside one data folder, which you choose with --data.
 - Includes load only .bhb files from the application's own folder, and never from the data folder.
-- Absolute paths, parent folders and symbolic links are refused, and the error names the folder that is allowed.
+- Data paths must be relative and cannot contain parent segments or symbolic links.
 - File functions cannot reach the database folder. Scripts can still read and change records through PDO.
 - There are no functions for network access, for running other programs or for reading environment variables.
 - SQL must be written in the script itself. Values from a form or a file are passed separately.
@@ -186,7 +198,7 @@ page.bhb:1: path-outside-data-directory: refused '../customers.csv', use a relat
 
 ## Performance
 
-A command-line run pays for startup and preparation each time. A host could prepare a file once and call it repeatedly with fresh state. You can try that part today with [the timeline rule](bench/periods.bhb).
+A command-line run pays for startup and preparation each time. A host can prepare a file once and call it repeatedly with fresh state. Try [the timeline rule](bench/periods.bhb).
 
 ~~~sh
 build/bhb bench bench/periods.bhb --iterations 100000
@@ -203,6 +215,15 @@ bin/blood build --release -o build/bhb
 bin/blood build --release bhb_host.main -o build/bhb-host
 bin/blood test
 uv run tests/run.py
+~~~
+
+For the embedding examples, also build and run the timeline and Bloodbook hosts. The Bloodbook check uses a temporary database and exercises live edits, conflicts and recovery.
+
+~~~sh
+bin/blood build --release timeline_host.main -o build/timeline-host
+build/timeline-host
+bin/blood build --release bloodbook_host.main -o build/bloodbook-host
+uv run tests/bloodbook_host.py
 ~~~
 
 Choose additional checks for the area you changed. The [Blood upgrade procedure](references/implementations.md#procedure-for-one-upgrade) runs the full set.
@@ -237,7 +258,7 @@ On Blood upgrades, also run uv run bench/invocation.py. Reserve [HTTP load and S
 - references/specifications.md: purpose, broad decisions, scope and open questions
 - references/implementations.md: technical design, including the process for keeping up with Blood
 - references/tests.yaml defines expected behavior and marks the cases we also check against PHP
-- [references/plans/exploration.md](references/plans/exploration.md) describes the experiments and how to decide when to stop
+- [The embedding decisions](references/implementations.md#why-embed-bhb) and [agent trials](bench/trials/README.md) explain the scope we chose
 - [references/benchmarks.md](references/benchmarks.md) covers cold start, prepared calls, memory use and the archived comparisons
 - references/blood.md: what we know about Blood, why BHB starts from a value-only subset of PHP, and the risks that come with the choice
 - src/: the bhb package, with the interpreter and the experimental embedding interface in src/embed.blood

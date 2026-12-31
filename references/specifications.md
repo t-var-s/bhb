@@ -1,10 +1,10 @@
 ## Purpose
 
-BHB is a small PHP-inspired scripting language written in [Blood](https://github.com/anomalyco/blood). Its purpose is to let people and coding agents give a running Blood application new behavior by editing a file, without recompiling the application.
+BHB is a small PHP-inspired scripting language written in [Blood](https://github.com/anomalyco/blood). People and coding agents can change selected behavior in a running Blood application by editing a trusted BHB file. The application can pick up the edit without a rebuild or restart.
 
-A BHB file should be as simple to use as a function. The application supplies inputs, controls access to its services and decides what to do with the result. The script should be easy to inspect, test, replace and run again without the agent.
+The host supplies values, checks the result and controls access to its services. A person should be able to review the file, test it with sample inputs and keep using it after the agent leaves.
 
-We are [exploring which capabilities to keep](#exploration-and-scope) while Blood stabilizes.
+[Feature development is frozen](#scope) while Blood stabilizes.
 
 ## Identity
 
@@ -24,18 +24,18 @@ We are [exploring which capabilities to keep](#exploration-and-scope) while Bloo
 
 ## Execution model
 
-A request is one invocation of a program. The caller supplies input and receives a result or an error. HTTP is one way to make a request. Running a file from the command line is another.
+One request is one invocation. A Blood application can load a file and its literal includes once, then call a named function with fresh variables and an empty output buffer each time. A host can pass the same article to three kinds of function.
 
-- A host may reuse the compiled program. Each invocation starts with fresh variables and an empty output buffer, even after a failure. Changes to files or databases can persist.
-- Today, literal text, echo, print and <?= ... ?> build the response body. The web server also sends a status and headers. The command line prints the body. A function can return a value to its caller. At file level a bare return ends the file and a return with a value is refused.
+- A rule decides whether to feature it.
+- A transformation returns its title and estimated reading time.
+- A template renders its title and excerpt as HTML.
 
-The goal for embedding is to make evaluating a file as simple as calling a function. Consider three files that receive the same article from the host.
+The [embedding interface](implementations.md#embedding) remains experimental. The host chooses when to refresh the file. If an edit fails to load, the previous program remains available. A successful reload can still produce a bad result, so the host must validate each answer.
 
-- A template renders the title and excerpt as HTML.
-- A transformation returns an array containing the title and estimated reading time.
-- A rule returns a boolean indicating whether to feature the article.
-
-All three should use the same calling convention. The host should be able to use the result directly and encode it as JSON only when needed.
+- The file's top level runs before the named function. Keep unrelated work out of the top level. An empty function name runs only the file. A bare return ends the file. A return with a value at file level is refused.
+- The host exchanges null, booleans, integers, floats, strings and arrays directly, without a JSON round trip. Handles stay inside the invocation. It receives the return value, buffered output and an exit flag separately. A missing return value is null. An explicit exit ends the invocation with a null value and the flag set.
+- A BHB failure gives the host a diagnostic with a category, message and source location when available. Buffered output is discarded. A later call starts fresh.
+- The command line and development server also run files. Literal text, echo, print and <?= ... ?> build the body. The command line prints it and the server also sends a status and headers.
 
 ## Coding agents
 
@@ -43,7 +43,7 @@ People and coding agents are both intended users of BHB. An agent should be able
 
 - Keep the [writing skill](../skills/bhb/SKILL.md) short enough to use alongside a task. Focus on where assumptions carried over from PHP produce wrong answers or rejected code. Examples should run on the current interpreter. Document how to check the result and interpret a failure.
 - Make diagnostics useful to both readers. Identify the source location and the kind of mistake. When BHB rejects a familiar PHP operation and offers a replacement, name it.
-- Keep the language separate from the application that embeds it. A future host should be able to describe the inputs it supplies and the operations available to this caller, including arguments, results, effects and required permissions. Describing an operation never grants access to it.
+- Keep the [embedding skill](../skills/bhb-embed/SKILL.md) aligned with the working examples and test tools. The application documents the inputs, permitted results and constraints that only the host knows. Test a changed rule both on its own and through the application.
 - Judge usability by whether agents produce correct programs on the first attempt, how much guidance and correction they need, and whether they stay within the intended permissions. A program that runs but gives the wrong answer fails that test.
 
 ## Purity and effects
@@ -53,26 +53,29 @@ BHB favors pure computation. Given the same program, including its source depend
 - Local assignments, loops and building a private response buffer all fit this model. A template can be pure when the caller supplies all its data and the host collects the output.
 - Reading the clock, a file or a live database is an effect, even when the script writes nothing. A caller can instead supply a timestamp, file contents or a snapshot of the relevant rows.
 - Describing a query or proposing a change can be pure. Carrying it out is a separate operation. For example, a script can return the IDs of records it proposes to archive. The host can preview the list and must check authorization before acting on it.
-- When a script needs direct access to a service, the goal is to make that dependency visible before execution, including access through functions and includes. The host must enforce permissions when the operation runs. A script cannot grant itself access by naming an operation.
+- Start with no grants. An embedding host can explicitly allow file reads, file writes and a fixed or live clock. Embedded scripts have no PDO or HTTP request access. The host can pass selected fields and run its own queries.
+- The host can inspect possible operations in the top level and the called function, including through helpers and literal includes. Describing an operation grants nothing. BHB refuses ungranted uses identified as unconditional before running. It enforces permissions at runtime for every operation, including conditional uses. A conditional clock read can fail at runtime after a permitted write. A failed call does not undo earlier writes.
+- Run only trusted, reviewed scripts in a host process. A Blood trap can end that process. The development server isolates its requests in separate processes.
 - Fresh state, purity and limited access are separate properties. A web request can start fresh and still update a database. A pure script can still exhaust its budget or reveal private input in its output.
 
 ## Performance
 
 Keep the cost of running a script small for its caller. [Measure](benchmarks.md) startup, preparation, repeated calls, memory use and the cost of exchanging values with the host. Judge performance by the needs of representative applications. PHP timings provide context only.
 
-## Exploration and scope
+## Scope
 
-BHB is in active exploration. The CLI, templates, local server and [Bloodbook](../README.md#try-bloodbook) give us working examples to evaluate. The [exploration plan](plans/exploration.md) guides what we try next.
+Feature development is frozen while Blood stabilizes. Maintain the following scope.
 
-- Prototype changes to the interpreter, language, commands or host interfaces when they answer a specific question in the plan. Keep experimental behavior distinct from supported behavior in documentation and tests. The [deferred features](#deferred-until-blood-is-predictable) stay deferred.
-- Compare working examples with the simplest reasonable alternative, including writing the behavior directly in Blood or JavaScript. Consider what we could simplify or remove and what it costs to keep working across Blood upgrades.
-- The owner decides which changes to adopt and when to freeze the scope. We may decide to keep less than we have today.
+- The current value-based language, functions, includes, templates with automatic HTML escaping, built-ins and errors.
+- The experimental embedding interface for rules, transformations and templates, including diagnostics, effect descriptions, explicit grants and execution limits.
+- Both agent skills, bhb run and bhb-host for testing scripts, the behavioral suite and the [Bloodbook reference host](../examples/bloodbook/README.md) for testing integration.
+- The local development server and PDO for standalone scripts and pages. Maintain their existing behavior without extending it.
 
-We can stop exploring when we can show who benefits from BHB, why they would choose it, what the host can rely on, and which capabilities those examples actually need. Record what to keep, simplify, remove or reconsider later. Skip experiments that would no longer change the decision.
+Keep new application experiments, such as an interactive timeline, in separate Blood projects that use the embedding interface. Record needs they reveal for later. Defer new integrations, language features and performance optimizations. Continue measuring regressions in the existing workloads.
 
 ## Keeping up with Blood
 
-Once the owner freezes the scope, pause feature development until Blood is predictable. Maintain the agreed behavior through bug and security fixes, Blood upgrades, compatibility work, documentation and tests. Record new ideas for later. The owner may reopen exploration if a change in Blood undermines a fundamental assumption.
+Maintain the agreed behavior through bug and security fixes, Blood upgrades, compatibility work, documentation and tests. The owner may reopen exploration if a change in Blood undermines a fundamental assumption.
 
 - Blood counts as predictable when either Blood 1.0 is released, or a period of 30 days contains at least three Blood releases and none of them removed or changed a public API item in the Blood modules BHB uses, read from each release's api-diff. A new ownership-checker security advisory restarts the 30 days.
 - Meeting the criteria allows new features to be considered. The owner still decides each one.
@@ -188,7 +191,7 @@ Use trusted scripts. Access restrictions help prevent mistakes. [Blood's ownersh
 
 ### SQLite
 
-- SQLite is used through a subset of PHP's PDO: new PDO('sqlite:...'), prepare, execute with positional or named parameters, fetch and fetchAll in associative mode, lastInsertId, rowCount, beginTransaction, commit and rollBack. These handles are built in, and scripts cannot extend or define others.
+- Standalone scripts and pages use SQLite through a subset of PHP's PDO: new PDO('sqlite:...'), prepare, execute with positional or named parameters, fetch and fetchAll in associative mode, lastInsertId, rowCount, beginTransaction, commit and rollBack. These handles are built in, and scripts cannot extend or define others.
 - Only prepared statements exist. PDO::query and PDO::exec are left out.
 - SQL cannot call changes(), total_changes() or last_insert_rowid(). Scripts use rowCount and lastInsertId instead, which start at zero for each PDO connection.
 - prepare accepts only SQL that comes from the source code, because prepared statements alone do not stop SQL from being built out of request data. Text written as a string in a .bhb file qualifies, and so does joining such texts, with the . and .= operators or by interpolation. Text from anywhere else does not, and neither does anything joined with it: request input, files, the database, numbers and results of built-in functions. Passing such SQL to prepare is a language error. Values always travel as parameters.
@@ -199,7 +202,7 @@ Use trusted scripts. Access restrictions help prevent mistakes. [Blood's ownersh
 - Databases BHB creates use SQLite's WAL journal mode, because concurrent writers were unreliable in Blood's SQLite without it.
 - Known limit: SQL kept in separate files, such as a schema.sql, cannot be run by a script. It has to be written in a .bhb file.
 
-### Web request isolation and limits
+### Development server isolation and limits
 
 - Each request runs in a process of its own. A script error, a limit hit, an internal failure or a crash ends that request with an error response, and neither the server nor any other request is affected.
 - Each request starts with a fresh state. Nothing a script creates survives into the next request, apart from files and the database.
@@ -254,27 +257,15 @@ Use trusted scripts. Access restrictions help prevent mistakes. [Blood's ownersh
 
 ## Open questions
 
-These need a decision from the owner. The [exploration plan](plans/exploration.md) describes experiments to inform those decisions. Technical questions about the current implementation are in [Open points](implementations.md#open-points).
+These decisions can wait until the owner reopens the scope. Technical unknowns are in [Open points](implementations.md#open-points).
 
-### Scope
+### Embedding
 
-- Which parts of the CLI, templates and SQLite support are essential to the chosen uses?
-- Should the local server stay part of BHB, become a separate development tool or be simplified? Which parts of its isolation and database handling would an embedded host also need?
-
-### Files as functions
-
-- Should the host evaluate the file directly with named inputs, pass one request value or call an ordinary function defined in the file? Who supplies includes?
-- Should an entry file be able to return a value directly? Which values can cross the boundary? What should the caller receive if a script both prints and returns a value, or does neither?
-- Should the same file be usable from a web view, the command line and an agent? How should each caller handle structured results, errors and diagnostics?
-
-### Effects and permissions
-
-- Should embedded scripts be pure by default? Should BHB infer effects, let authors declare them or check declarations against inferred effects?
-- Which host operations should scripts be able to call directly? When should they return a query or proposed change for the host to review instead?
-- How should agents discover the host's available operations? Can people and agents use the same description? Would structured diagnostics improve recovery from mistakes?
-- What can BHB report before execution when a file name is computed, a write is conditional or SQL is assembled from source strings? How should it show uncertainty?
-- Which permissions should also be available on the command line? What happens when permission is denied, and can a script catch that failure?
-- What isolation and resource limits can an application offer when running a script in its own process? The local web server gives each request its own process today.
+- Should named calls continue to run the top level? Should exit inside a function remain a successful outcome?
+- Do embedded scripts need direct file writes when they can return a proposal instead? Would any application justify host callbacks or integration with tools such as MCP?
+- How should applications expose constraints to agents when a rule cannot see them? Would a shared description help across applications?
+- Would a simpler development server justify changing its isolation or database processes? Would standalone scripts still need PDO if the server were retired?
+- Should the command line offer the same permission controls as an embedding host?
 
 ### Production
 

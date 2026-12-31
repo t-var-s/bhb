@@ -177,6 +177,8 @@ Canonical names first, familiar PHP names after.
 - The data directory is never served, even when it sits inside the served directory.
 - The source of a .bhb file is never sent as text, however the extension is spelled in the URL.
 - Errors show details (message, file, line) in the browser, since this server is for development.
+- The server keeps SQLite connections open between requests in a few long-lived database processes that only run SQL, while each request still runs in a process of its own. This removes most of the cost of opening and closing a database on every request. bhb run and bhb cgi open databases themselves.
+- Stop the server before replacing or repairing a database file. Damage that appears while the server runs may go unnoticed until it restarts.
 
 ### Requests and responses
 

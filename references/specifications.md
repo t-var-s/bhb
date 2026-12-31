@@ -145,6 +145,7 @@ Canonical names first, familiar PHP names after.
 
 - SQLite is used through a subset of PHP's PDO: new PDO('sqlite:...'), prepare, execute with positional or named parameters, fetch and fetchAll in associative mode, lastInsertId, rowCount, beginTransaction, commit and rollBack. These handles are built in, and scripts cannot extend or define others.
 - Only prepared statements exist. PDO::query and PDO::exec are left out.
+- SQL cannot call changes(), total_changes() or last_insert_rowid(). Scripts use rowCount and lastInsertId instead, which start at zero for each PDO connection.
 - prepare accepts only SQL that comes from the source code, because prepared statements alone do not stop SQL from being built out of request data. Text written as a string in a .bhb file qualifies, and so does joining such texts, with the . and .= operators or by interpolation. Text from anywhere else does not, and neither does anything joined with it: request input, files, the database, numbers and results of built-in functions. Passing such SQL to prepare is a language error. Values always travel as parameters.
 - Text keeps that status when it passes through a user-defined function, as an argument or as a return value, so applications can write their own query helpers.
 - getCode returns "23000" for every constraint failure, as in PHP. The message names the kind of constraint, so a script can tell a duplicate value from other failures.

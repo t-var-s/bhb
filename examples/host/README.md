@@ -25,7 +25,8 @@ build/bhb-host bench FILE FUNCTION [ARGS] --iterations N [OPTIONS]
 Options grant access, which is denied by default.
 
 - --grant read-files, --grant write-files, --grant database, --grant clock or --grant clock=SECONDS for a fixed time
-- --data DIR for the data folder, relative to the script's folder unless absolute
+- --root DIR for the application folder that includes must stay inside. FILE is then relative to DIR, so a page in a subfolder can include shared parts. Without it the application folder is the folder of FILE.
+- --data DIR for the data folder, relative to the application folder unless absolute
 - --steps N to lower the step limit of 20 million
 
 A diagnostic goes to standard error as FILE:LINE: CATEGORY: MESSAGE with exit status 1. Usage errors exit with status 2.

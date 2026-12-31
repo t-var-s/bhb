@@ -207,6 +207,7 @@ An experimental interface lets a Blood application load a BHB file and call one 
 ### Calling convention
 
 - load reads the entry file and its literal includes, parses and prepares them once and appends one inert node to the program. The program's last register then receives the value of a host call.
+- The application folder, which includes stay inside, is the entry file's folder by default. Options.root names another one, as bhb serve does for its pages. The entry path is then relative to the root and opened with the same walk as an include, refusing absolute paths, parent segments, symbolic links and the data folder.
 - invoke builds a fresh request state, runs the entry file's top level and then calls the named function. An empty name runs only the top level. Function names are case-insensitive. A missing function is unknown-function and a wrong number of arguments is argument-count at the declaration, both before anything runs.
 - The call pushes a frame whose return site is that inert node, binds the converted arguments to the parameter slots and resumes dispatch at the function body. The ordinary return path writes the result to the node's register and continues at NONE, which ends dispatch. Uncaught exceptions, limits and language errors reach the host as diagnostics. exit ends the call with a null value and sets exited. A top-level exit skips the function.
 - The frame saves no register prefix and has no enclosing foreach, so the collector treats it like any other frame. The Blood tests repeat a call with collection at every loop back-edge.

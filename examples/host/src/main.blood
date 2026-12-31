@@ -13,7 +13,7 @@ priv struct Command {
     iterations: u64 = 0,
 }
 
-priv const USAGE: str = "usage: bhb-host describe FILE | call FILE FUNCTION [ARGS] | lines FILE FUNCTION | bench FILE FUNCTION [ARGS] --iterations N, with options --grant read-files|write-files|database|clock|clock=SECONDS, --data DIR, --steps N"
+priv const USAGE: str = "usage: bhb-host describe FILE | call FILE FUNCTION [ARGS] | lines FILE FUNCTION | bench FILE FUNCTION [ARGS] --iterations N, with options --grant read-files|write-files|database|clock|clock=SECONDS, --root DIR, --data DIR, --steps N"
 
 priv fn parse_command(args: Vec<str>) -> Command fails { Usage } {
     if args.is_empty() { fail Usage { message: USAGE } }
@@ -28,6 +28,9 @@ priv fn parse_command(args: Vec<str>) -> Command fails { Usage } {
             i += 2
         } else if arg == "--data" && !value.is_empty() {
             command.options.data = value
+            i += 2
+        } else if arg == "--root" && !value.is_empty() {
+            command.options.root = value
             i += 2
         } else if arg == "--steps" {
             command.options.steps = std.num.parse_u64(value) ?? fail Usage { message: "bhb-host: --steps needs a positive number" }

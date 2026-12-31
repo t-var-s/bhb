@@ -27,7 +27,9 @@ pub struct Grants {
 }
 
 pub struct Options {
-    /// The data folder for file functions and SQLite, relative to the script's folder unless absolute.
+    /// The application folder that includes stay inside. Empty means the script's folder; otherwise the script path is relative to it.
+    pub root: str = "",
+    /// The data folder for file functions and SQLite, relative to the application folder unless absolute.
     pub data: str = "data",
     pub grants: Grants = Grants {},
     /// Execution steps per call, at most 20 million.
@@ -57,6 +59,7 @@ pub struct Description { pub files: Vec<str>, pub functions: Vec<Signature>, pub
 
 pub struct Script {
     priv path: str,
+    priv app: str,
     priv options: Options,
     priv permissions: Permissions,
     priv source: std.bytes.Bytes,
@@ -91,19 +94,20 @@ priv fn permissions_for(options: Options) -> Permissions {
 
 /// Parses and prepares a script and everything it includes. Call it again, or use refresh, after an edit.
 pub fn load(path: str, options: Options) -> Script needs { std.sys.Fs, std.sys.FsSys, std.sys.Random, std.os.Libc } fails { Diagnostic } {
-    let display = std.path.file_name(path) ?? "input"
+    let rooted = !options.root.is_empty()
+    let display = if rooted { std.path.normalize(path) } else { std.path.file_name(path) ?? "input" }
     let names: Vec<str> = [display.clone()]
     let seed = std.crypto.SipKey.random() catch { std.os.Errno { .. } => fail host_error(display, "internal-error", "no random seed") }
     let parent = std.path.parent(path) ?? "."
-    let app = if parent.is_empty() { "." } else { parent }
+    let app = if rooted { options.root.clone() } else if parent.is_empty() { "." } else { parent }
     let compiled = try {
-        let fd = std.sys.Fs.open(path, .ReadNonBlock)?
-        defer std.sys.Fs.close_quiet(move fd)
         let data = absolute_path(if options.data.starts_with("/") { options.data.clone() } else { std.path.join(app, options.data) })?
+        let fd = if rooted { open_entry(app, display, data)? } else { std.sys.Fs.open(path, .ReadNonBlock)? }
+        defer std.sys.Fs.close_quiet(move fd)
         compile_entry(fd, app, data, seed, mut names)?
     } catch {
         std.sys.IoError { .. } => fail host_error(display, "file-not-found", "cannot read $path"),
-        std.os.Errno { .. } => fail host_error(display, "file-not-found", "cannot access the application directory"),
+        std.os.Errno { .. } => fail host_error(display, "file-not-found", "cannot open $display in the application folder"),
         Error { line, category, message, .. } => fail diagnostic(names, Error { line, category, message }),
     }
     let (source, tree) = move compiled
@@ -111,7 +115,20 @@ pub fn load(path: str, options: Options) -> Script needs { std.sys.Fs, std.sys.F
     tree.nodes.push(Node { line: 0, op: .Skip, depth: 0, next: NONE, target: NONE, dest: site })
     tree.initial.push(.Missing)
     let inventory = inventory(tree)
-    Script { path: path.clone(), permissions: permissions_for(options), options: Options { data: options.data.clone(), grants: options.grants, steps: options.steps }, source: move source, tree: move tree, names: move names, inventory: move inventory, site }
+    Script {
+        path: path.clone(), app: move app, permissions: permissions_for(options),
+        options: Options { root: options.root.clone(), data: options.data.clone(), grants: options.grants, steps: options.steps },
+        source: move source, tree: move tree, names: move names, inventory: move inventory, site,
+    }
+}
+
+// The same walk as an include or a page of bhb serve: relative, inside the application, outside data, without links.
+priv fn open_entry(app: str, name: str, data: str) -> std.os.Fd needs { std.os.Libc } fails { Error, std.os.Errno } {
+    if name.is_empty() || name.starts_with("/") || name == ".." || name.starts_with("../") || name.contains("\x00") { fail forbidden_path(0) }
+    if !std.text.ascii_lower_str(name).ends_with(".bhb") { fail unsupported(0, "loading files other than .bhb", false) }
+    let root = std.os.DirFd.open_dir(app)?
+    defer std.os.DirFd.close_quiet(move root)
+    open_include(root, name, data_identity(root, data)?, 0)?
 }
 
 /// Reloads the script if the entry file or an included file changed. On failure the previous version stays in place.
@@ -123,12 +140,8 @@ pub fn refresh(mut script: Script) -> bool needs { std.sys.Fs, std.sys.FsSys, st
 }
 
 priv fn changed(script: Script) -> bool needs { std.sys.Fs } {
-    let parent = std.path.parent(script.path) ?? "."
-    let app = if parent.is_empty() { "." } else { parent }
     for i in 0..script.tree.sources.len() {
-        let now = try {
-            if i == 0 { std.sys.Fs.stat(script.path)? } else { std.sys.Fs.stat(std.path.join(app, script.names[i]))? }
-        } catch { std.sys.IoError { .. } => return true }
+        let now = std.sys.Fs.stat(std.path.join(script.app, script.names[i])) catch { std.sys.IoError { .. } => return true }
         let before = script.tree.sources[i]
         if now.len != before.len || now.modified != before.modified || now.inode != before.inode || now.dev != before.dev { return true }
     }

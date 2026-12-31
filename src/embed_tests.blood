@@ -249,3 +249,34 @@ function save($names) {
         assert std.sys.Fs.exists(std.path.join(dir.path(), "data/sqlite/app.db"))?
     }
 }
+
+test "a root lets a page in a subfolder include shared parts" {
+    provide { std.sys.Host, std.os.Libc, std.sys.FsSys, Directory } {
+        let dir = std.r#test.TempDir.with_prefix("bhb-embed")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        std.sys.Fs.make_dir_all(std.path.join(dir.path(), "parts"))?
+        std.sys.Fs.make_dir_all(std.path.join(dir.path(), "edit"))?
+        std.sys.Fs.make_dir_all(std.path.join(dir.path(), "data"))?
+        let part = fixture(dir, "parts/check.bhb", r#"<?php function short($v) { return str_length($v) <= 3; }
+"#)?
+        let _ = fixture(dir, "edit/index.bhb", r#"<?php
+include_once '../parts/check.bhb';
+function valid($v) { return short($v); }
+"#)?
+        let _ = fixture(dir, "data/page.bhb", r#"<?php function valid($v) { return true; }
+"#)?
+        let alone = try load(std.path.join(dir.path(), "edit/index.bhb"), Options {})
+        assert alone is .Err(d) && d.category == "path-outside-application-directory"
+        let script = load("edit/index.bhb", Options { root: dir.path() })?
+        assert invoke(script, "valid", [text("abc")])?.value == .Bool(true)
+        assert describe(script).files == ["edit/index.bhb", "parts/check.bhb"]
+        std.sys.write_text(part, r#"<?php function short($v) { return str_length($v) <= 2; }
+"#)?
+        assert refresh(mut script)?
+        assert invoke(script, "valid", [text("abc")])?.value == .Bool(false)
+        let outside = try load("../index.bhb", Options { root: std.path.join(dir.path(), "edit") })
+        assert outside is .Err(d) && d.category == "path-outside-application-directory"
+        let data = try load("data/page.bhb", Options { root: dir.path() })
+        assert data is .Err(d) && d.category == "include-from-data-directory"
+    }
+}

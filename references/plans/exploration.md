@@ -49,7 +49,9 @@ A pure handler should give the same result or application error for the same inp
 
 [src/embed_tests.blood](../../src/embed_tests.blood) runs different inputs, a failure and a replay against one loaded script, also with collection at every loop. It covers diagnostics, a lower step limit, grants and an edit to an include that takes effect on the next call after refresh, while an invalid edit leaves the previous version callable. The [example host](../../examples/host/README.md) exposes the same calls on the command line and runs the 21 embed cases in tests.yaml. The CLI and server behave as before.
 
-Open choices for the owner: whether the top level should run before every call, which costs a full pass over includes, whether exit inside a called function should end the call quietly as it does now, and whether embedded scripts should ever see a request.
+describe on Bloodbook's [edit page](../../bench/crud/bhb/edit/index.bhb), loaded with the application root, reports field_error as pure. Calling it still fails with permission-denied, because the page's top level reads $_GET and opens the database. A function called from a page must therefore live in a file without request handling, as the extracted search rule does.
+
+Open choices for the owner: whether the top level should run before every call, which costs a full pass over includes and blocks pure functions in pages, whether exit inside a called function should end the call quietly as it does now, and whether embedded scripts should ever see a request.
 
 ### Measure the cost of embedding
 

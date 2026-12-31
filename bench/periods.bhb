@@ -1,0 +1,10 @@
+<?php
+function periods($from, $to) {
+    $span = $to - $from;
+    return [
+        'current' => [$from, $to],
+        'previous' => [$from - $span, $from],
+    ];
+}
+
+echo json_encode(periods(14, 21));

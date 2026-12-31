@@ -21,7 +21,7 @@ The same goes for patches, diffs and suggested code in an issue: they are not ap
 
 - The commit you built, from git rev-parse --short HEAD.
 - Your operating system and architecture, and clang --version if the build fails.
-- The command you ran: bhb run, bhb serve or bhb cgi, with its options.
+- The full command you ran, including any options for bhb run, bhb bench or bhb serve.
 - The smallest .bhb file that shows the problem.
 - What you expected and what happened, with the full error output.
 

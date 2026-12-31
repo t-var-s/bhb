@@ -17,6 +17,24 @@ priv fn check_template(source: [u8], expected: str) needs { std.sys.Fs, std.sys.
     }
 }
 
+test "a prepared program starts fresh after different inputs and a failed call" {
+    provide { std.sys.Host, std.os.Libc, std.sys.FsSys, Directory } {
+        let source = r#"<?php $count=($count??0)+1; echo $count,'/',request_body(); if(request_body()==='broken'){echo 1/0;}"#
+        let tree = compile_test(source)?
+        let first = WebInput { body: web_bytes("first") }
+        let second = WebInput { body: web_bytes("second") }
+        let broken = WebInput { body: web_bytes("broken") }
+        let a = run_program(source, tree, COLLECTION_INTERVAL, first)?
+        assert std.bytes.cmp(a.output, "1/first") is .Equal
+        let b = run_program(source, tree, COLLECTION_INTERVAL, second)?
+        assert std.bytes.cmp(b.output, "1/second") is .Equal
+        let result = try run_program(source, tree, COLLECTION_INTERVAL, broken)
+        assert result is .Err(err) && err.category == "division-by-zero"
+        let replay = run_program(source, tree, COLLECTION_INTERVAL, first)?
+        assert std.bytes.cmp(replay.output, a.output) is .Equal
+    }
+}
+
 test "fresh requests and nested writes preserve snapshots" {
     provide { std.sys.Host, std.os.Libc, std.sys.FsSys, Directory } {
         check_template(r#"<?php $a['x'][]=2; $b=$a; $b['x'][0]+=3; echo $b['x'][0]++, $a['x'][0], ++$b['x'][0];"#, "527")?

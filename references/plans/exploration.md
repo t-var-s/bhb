@@ -8,7 +8,7 @@ The PHP idea worth testing is that a file can answer a request. Edit the file an
 
 The [feature freeze](../specifications.md#keeping-up-with-blood) still applies. Continue bug fixes, security fixes, Blood upgrades and measurements of the existing implementation. The experiments below do not settle the design of new commands, syntax or APIs. New features still need the owner's decision once Blood is predictable.
 
-- Run the example below through BHB and PHP. Vary the time range and width. Check for the same result after unrelated requests and after an error.
+- Run the [invocation checks](../benchmarks.md#invocation-checks) on Blood upgrades. Use the [timeline rule](../../bench/periods.bhb) and the table to track the cost of fresh evaluations. Vary the time range and width in the example below and check the result against hand-calculated ranges.
 - Trace which services are available to the [evaluator](../../src/evaluator.blood) and which the example actually uses. Repeat for an invoice template, a file-based report and a Bloodbook page.
 - Use the [Bloodbook search experiment](#start-with-bloodbook) to check which decisions can move into an ordinary function. Measure the cost of passing data through the interpreter with the JSON report below.
 - Evaluate the [writing skill](../../skills/bhb/SKILL.md) on tasks the current interpreter supports. The comparison in part 4 can start before embedding exists.
@@ -39,8 +39,18 @@ The example assumes valid inputs. The two ranges include their start and exclude
 A pure handler should give the same result or application error for the same inputs and fixed program, without reading changing external state or making changes outside the call. Local assignments, loops and a private output buffer can fit that model. A read from a live database or the clock breaks it even if the script writes nothing. Supply a timestamp or a snapshot explicitly when it is needed.
 
 - Compare a template whose output the host captures with a function that returns an array. Can the host use the array directly and serialize it only when a caller needs JSON? Decide how to handle a function that both prints and returns a value.
-- Use the [bench command](../../src/host.blood) as the example of compiling once and starting fresh on each call. Alternate inputs, deliberately fail a call and replay the first one. Check output, diagnostics and resource limits. Editing an included file should affect the next invocation without changing one already in progress.
+- The [evaluator test](../../src/evaluator_tests.blood) already runs different inputs, a failure and a replay against one prepared program. Extend this to host-supplied values, diagnostics and resource limits. Editing an included file should affect the next invocation without changing one already in progress.
 - Keep the invoice as a small test of rendering with supplied data and includes. A template should be able to render it without opening files, consulting the clock or connecting to a database. Keep today's web and CLI behavior intact.
+
+### Measure the cost of embedding
+
+The current [bench command](../../src/host.blood) times repeated evaluations in the CLI. Use it as a baseline while the feature freeze applies. The following comparisons need a host that can actually call BHB.
+
+- Build the same minimal Blood application with and without the interpreter. Record the change in binary size, startup time and idle resident memory. Separate interpreter initialization, parsing, preparation, first call and subsequent calls.
+- Edit the entry file and then an include. Measure the delay until a new result is available. Verify the result and record what had to be prepared again. Test an invalid edit and recovery.
+- Pass a scalar, a page of contacts and a large report across the boundary. Compare a native Blood function with BHB using the same inputs and result. Measure conversion time, bytes copied, allocations and peak memory in both directions. Time JSON encoding separately.
+- Alternate successful calls and failures over a long run. Sample memory after warmup and at fixed intervals. Check for retained values, handles and permissions. Replay the first input after a failure and verify the result, empty initial output and restored budgets.
+- Pair these measurements with the [agent trials](#4-let-an-agent-operate-the-application). Record first-attempt correctness, retries, tokens and requested and exercised permissions. A fast program that returns incorrect data or exceeds its authority fails the task.
 
 ### Start with Bloodbook
 
@@ -118,7 +128,7 @@ Start with ordinary functions, arrays and loops. Compare a transformation writte
 
 ### Command-line workloads
 
-[Cold start](../benchmarks.md#1-cold-start) favors BHB. [Long loops](../benchmarks.md#6-command-line-scripts) favor PHP, and sh and Perl also start quickly. Test complete jobs in BHB, PHP and Python. Record where a script becomes awkward or impossible with the available functions.
+[Cold start](../benchmarks.md#invocation-checks) favors BHB. [Long loops](../benchmark-history.md#6-command-line-scripts) favor PHP, and sh and Perl also start quickly. Test complete jobs in BHB, PHP and Python. Record where a script becomes awkward or impossible with the available functions.
 
 - **JSON report.** Read contacts with an ID, name and company. Extract the names with either foreach or array_column, then use array_join to separate them with newlines. Start with 50,000 records, then vary the input size. Measure the cost of building arrays that include fields the report never reads.
 - **CSV import into SQLite.** Compare parsing and inserting one row at a time with letting Blood parse batches while BHB describes the transformation. Keep transaction boundaries and durability the same. Check malformed rows, rollback and whether memory stays bounded as the input grows.
@@ -148,18 +158,17 @@ If the invoice can render from memory, try compiling that interpreter to WebAsse
 
 A useful result would be a live template preview that works offline. Record any host imports it needs and whether the same interpreter source can serve both targets.
 
-## Keep checking the server and SQLite
+## Maintain the local server and follow up on SQLite
 
-Bloodbook tests what happens when short-lived scripts share a long-lived database service. Keep the existing database processes, reader behavior and request isolation. On Blood upgrades run the PDO cases locally and over HTTP, [test database recovery and request cleanup](../../tests/database_processes.py) and repeat the [Bloodbook comparisons](../benchmarks.md#3-bloodbook-over-http). Any embedded host that reuses connections will need to show that failed calls leave no open transactions or handles for the next caller.
+Keep the development server for interactive edits, browser tests and the case where isolated scripts share long-lived database services. Check Bloodbook correctness with --verify, run the focused PDO pass over HTTP and [exercise cleanup and recovery](../../tests/database_processes.py) on Blood upgrades. An embedded host that reuses connections must also show that failed calls leave no open transactions or handles for the next caller.
 
-Track changes in Blood's SQLite implementation, bsqlite, through the [upstream issue workflow](../implementations.md#reporting-issues-upstream). Measure query time separately from the cost of starting a request, passing values and running BHB.
+Use the [upstream issue workflow](../implementations.md#reporting-issues-upstream) for suspected bsqlite problems. Prioritize correctness, data integrity, isolation, workloads that become impractical, limitations affecting other Blood applications and fixes that would let us simplify BHB. Run targeted measurements when an upstream change or an observed problem gives us a reason.
 
-- **Search and aggregation.** Repeat the [standalone queries](../benchmarks.md#5-bsqlite-without-bhb) for [index ordering during search](https://github.com/anomalyco/blood/issues/6598#issuecomment-8237592749) and [scans of columns with defaults](https://github.com/anomalyco/blood/issues/13279). The latter affects a sum over revision, which the directory does not run. Measure the actual timeline queries before deciding where to aggregate.
+- **Search and aggregation.** Consult the [standalone results](../benchmark-history.md#5-bsqlite-without-bhb) for [index ordering during search](https://github.com/anomalyco/blood/issues/6598#issuecomment-8237592749) and [scans of columns with defaults](https://github.com/anomalyco/blood/issues/13279). The latter affects a sum over revision, which the directory does not run. Measure the actual timeline queries before deciding where to aggregate.
 - **Writer checks.** Opening a writer per request was expensive. The [server today](../implementations.md#database-processes) checks the file fully before keeping a trusted writer. Damage in place can go unnoticed between checks. If [repeated validation under the write lock](https://github.com/anomalyco/blood/issues/2393#issuecomment-8258910078) becomes cheaper, compare fully checked writers again and see whether we can remove that risk.
-- **Concurrent writes.** Repeat inserts and updates at one, two, four and eight clients. Separate [time holding the lock](../benchmarks.md#time-under-the-write-lock) from time asleep waiting for it. Recheck the [Linux RAM disk drop](../benchmarks.md#linux-with-database-processes) of about a quarter in inserts from two or four clients to eight. Its cause is still unknown. Consider having the server hand out write turns only if waits still dominate.
+- **Concurrent writes.** Keep testing committed rows, rollback and recovery. The [Linux throughput drop at eight clients](../benchmark-history.md#linux-with-database-processes) alone does not justify a writer scheduler. If a real workload stalls, separate [lock duration](../benchmark-history.md#time-under-the-write-lock) from time asleep waiting for the lock before proposing a change.
 
 ### Other server work
 
 - One cross join reached about 221 MiB against BHB's 128 MiB limit. The server can restart a database process after the 24-second deadline, but production still needs a memory limit from the operating system or bsqlite.
-- The [Mac CGI comparison](../benchmarks.md#4-behind-apache) answered the main question. Checking the launcher with Apache on Linux is optional and would require adapting the module paths in [bench/apache.py](../../bench/apache.py) and having php-fpm available.
 - Sessions, cookies and CSRF protection remain deferred. They need an owner decision and a source of random tokens before Bloodbook can be considered for shared use.

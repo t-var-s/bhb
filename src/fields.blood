@@ -7,8 +7,6 @@ priv const FIELD_DEPTH: u64 = 64
 
 priv struct WebInput {
     method: str = "",
-    remote: str = "127.0.0.1",
-    https: str = "",
     script: str = "",
     target: std.bytes.Bytes = std.bytes.Bytes.new(),
     headers: std.bytes.Bytes = std.bytes.Bytes.new(),
@@ -135,8 +133,7 @@ priv fn server_vars(mut st: State, req: WebInput, query: [u8]) -> Value fails { 
     server_field(mut st, id, "REQUEST_URI", req.target)?
     server_field(mut st, id, "QUERY_STRING", query)?
     server_field(mut st, id, "SCRIPT_NAME", "/${req.script}")?
-    server_field(mut st, id, "REMOTE_ADDR", req.remote)?
-    if !req.https.is_empty() { server_field(mut st, id, "HTTPS", req.https)? }
+    server_field(mut st, id, "REMOTE_ADDR", "127.0.0.1")?
     let headers = req.headers.view_of()
     let at: u64 = 0
     while at < headers.len() {

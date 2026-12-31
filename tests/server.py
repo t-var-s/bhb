@@ -12,8 +12,6 @@ import time
 
 
 def server_case(case):
-    if case["id"].startswith("cgi."):
-        return False
     return (case["id"].startswith(("http.", "isolation.", "serve."))
             or case["id"] in ("limits.parser_never_crashes_the_process", "sqlite.concurrent_writers_both_succeed")
             or "request" in case or "requests" in case or "status" in case.get("expect", {}))
@@ -149,11 +147,6 @@ def run_server_case(case, app, args, matches_time):
             for contents in ("old", "new"):
                 entry.write_text(contents)
                 if problem := check_response(fetch(), {"output": contents}):
-                    return problem
-            return None
-        if name == "isolation.no_state_between_requests":
-            for _ in range(2):
-                if problem := check_response(fetch(), {"output": case["expect"]["output_each_time"]}):
                     return problem
             return None
         if name in ("isolation.slow_request_does_not_block_others", "isolation.crashed_request_leaves_server_running"):

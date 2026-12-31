@@ -10,7 +10,7 @@ For example, a user could ask an agent to compare the visible dates on a timelin
 
 Blood checks ownership in the host code, but its checker has known gaps. BHB also manages its own storage for script values. Limited access helps prevent mistakes. BHB cannot yet promise to run untrusted code safely.
 
-The one speed goal is to stay faster than PHP at cold start, meaning starting the program and running a small file. Results are kept in benchmarks.md.
+The one speed goal is to stay faster than PHP at cold start, meaning starting the program and running a small file. For embedding, measure the cost of preparing a program, calling it repeatedly with fresh state and exchanging values with its host. The local server exists for development and testing. HTTP throughput against PHP is outside the project's goals. See [measurements](benchmarks.md).
 
 The choice of Blood and the reasons for the value-only subset are in [blood.md](blood.md). The [exploration plan](plans/exploration.md) orders the experiments. Everything in this document is decided unless listed under [Open questions](#open-questions). Embedding is a design goal. The first version has no embedding API.
 
@@ -28,7 +28,7 @@ The choice of Blood and the reasons for the value-only subset are in [blood.md](
 - BHB does not have to match PHP exactly. It can fix PHP's inconsistent function names and argument orders.
 - A name that also exists in PHP means exactly what it means in PHP, including argument order. Anything that behaves differently gets a name PHP does not use. This protects PHP developers from familiar names with surprising behavior.
 - The one exception is strictness. Where PHP would only warn or report a deprecation, BHB stops with an error. Reading an undefined variable or a missing array key is an error, and ?? and isset are the ways to read optional values. Built-in functions throw on failure instead of returning false or null.
-- The official php command is an internal test reference. Every successful BHB program in the first version should produce the same output under PHP 8. For that comparison, polyfill.php defines BHB's canonical names in terms of PHP's, each <?bhb is rewritten to <?php and each <?= expr ?> is rewritten to escape.
+- Use PHP as an independent test reference where BHB deliberately shares its behavior. Mark these cases in tests.yaml and compare results after the documented test adaptations. A BHB program can be valid even when it cannot run under PHP. Give BHB-specific behavior its own expected results.
 
 ## Execution model
 
@@ -205,22 +205,21 @@ In the first version, includes load application code and file and database opera
 - bhb run FILE renders one file to standard output, for scripts, tests and the cold-start benchmark. The application directory is the folder of FILE. Request input is empty, headers and status are ignored, and only the body is printed.
 - When bhb run ends in an error, it prints the error to standard error, nothing to standard output, and exits with a non-zero status.
 - bhb bench FILE renders one file repeatedly in fresh request states and reports the time per render.
-- bhb cgi is an experiment, only for comparing BHB with php-cgi and php-fpm.
 
 ### Local web server
 
-- bhb serve DIRECTORY starts a web server for development, listening on 127.0.0.1 only by default. It came before CGI, which would be simpler to isolate but gives worse developer tooling.
+- bhb serve DIRECTORY starts a web server for local development on 127.0.0.1. Use it to try edits in a browser and test request handling, isolation and database access.
 - URL paths map to .bhb files in the directory, the way PHP's built-in server works. Other files are served as static files. Edited files take effect on the next request, without a restart.
 - The data directory is never served, even when it sits inside the served directory.
 - The source of a .bhb file is never sent as text, however the extension is spelled in the URL.
 - Errors show details (message, file, line) in the browser, since this server is for development.
-- The server keeps SQLite connections open between requests in a few long-lived database processes that only run SQL, while each request still runs in a process of its own. This removes most of the cost of opening and closing a database on every request. bhb run and bhb cgi open databases themselves.
+- The server keeps SQLite connections open between requests in a few long-lived database processes that only run SQL, while each request still runs in a process of its own. This removes most of the cost of opening and closing a database on every request. bhb run opens databases directly.
 - Stop the server before replacing or repairing a database file. Damage that appears while the server runs may go unnoticed until it restarts.
 
 ### Requests and responses
 
 - $_GET and $_POST follow PHP's naming rules. tags[]=a&tags[]=b gives $_GET['tags'] = ['a', 'b'], item[id]=7 gives a nested array, and dots and spaces in names become underscores.
-- $_SERVER contains REQUEST_METHOD, REQUEST_URI, QUERY_STRING, SCRIPT_NAME, HTTP_HOST, REMOTE_ADDR, HTTPS (only when the request arrived over HTTPS) and the request headers as HTTP_ keys. CONTENT_TYPE and CONTENT_LENGTH keep PHP's names, without HTTP_.
+- $_SERVER contains REQUEST_METHOD, REQUEST_URI, QUERY_STRING, SCRIPT_NAME, HTTP_HOST, REMOTE_ADDR and the request headers as HTTP_ keys. CONTENT_TYPE and CONTENT_LENGTH keep PHP's names, without HTTP_.
 - request_body() returns the raw request body, for example JSON sent by JavaScript. There is no php://input.
 - File uploads (multipart/form-data) are refused with status 415 and a clear message.
 - The default response content type is text/html; charset=UTF-8.
@@ -232,7 +231,7 @@ In the first version, includes load application code and file and database opera
 - Closures, arrow functions and every function that takes a callback, such as PHP's array_map, array_filter and usort. CRUD filtering and sorting can happen in SQL meanwhile.
 - Formatted strings (PHP's sprintf). number_format covers numbers.
 - Sessions, cookies and CSRF protection. Their server-side state will be stored in SQLite only, never in separate files.
-- Running BHB in production, with CGI, FastCGI or a production server.
+- Running BHB in production.
 
 ### Out of scope until decided otherwise
 
@@ -254,7 +253,6 @@ These need a decision from the owner. The [exploration plan](plans/exploration.m
 - Should the host evaluate the file directly with named inputs, pass one request value or call an ordinary function defined in the file? Who supplies includes?
 - Should an entry file be able to return a value directly? Which values can cross the boundary? What should the caller receive if a script both prints and returns a value, or does neither?
 - Should the same file be usable from a web view, the command line and an agent? How should each caller handle structured results, errors and diagnostics?
-- Should every future BHB program still run under PHP after the current test adaptations? If embedding introduces behavior that PHP cannot express, how should we test that behavior while keeping PHP as the reference for shared constructs?
 
 ### Effects and permissions
 
@@ -267,7 +265,7 @@ These need a decision from the owner. The [exploration plan](plans/exploration.m
 
 ### Production
 
-- How BHB runs in production, once Blood is predictable. The candidates are in implementations.md. Nothing in the first version depends on this.
+- What isolation and supervision would a production host need once Blood is predictable?
 
 ### What BHB can grow into
 

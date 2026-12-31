@@ -34,4 +34,4 @@ You will get an acknowledgement, and we will agree together on when to make the 
 - Escaping inside <script> or <style>, in unquoted attributes or in URLs, where <?= ?> is not meant to be enough.
 - A single large database query using more memory than the limit.
 - The missing sessions, logins and CSRF protection, in BHB and in the Bloodbook demo.
-- Exposing bhb serve or bhb cgi to the internet. bhb serve is a development server on 127.0.0.1, and bhb cgi exists only for benchmarks.
+- Exposing bhb serve to the internet. bhb serve is a development server on 127.0.0.1.

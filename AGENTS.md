@@ -30,6 +30,7 @@ uv run tests/run.py
 ~~~
 
 - Pass case ID substrings to tests/run.py for focused checks. Add IDs to tests/implemented.txt as cases pass. Use --target php to check the oracle.
-- For PDO changes exercise both the default run and --pdo-http. For database supervision also run tests/database_processes.py. For path changes run tests/file_access.py.
+- For PDO changes run the default suite and then --pdo-http, which selects only the PDO cases. For database supervision also run tests/database_processes.py. For path changes run tests/file_access.py. For CRUD changes run uv run bench/crud.py --verify.
 - For value or control flow changes use tests/generate.py to compare normal collection and forced collection against PHP. For parser robustness use tests/mutate.py. The [test commands](README.md#test) include seeds and durations.
 - Run edited skill examples against BHB and check the documented results. Keep future APIs out of the writing skill.
+- On Blood upgrades run the [invocation checks](references/benchmarks.md#invocation-checks). Reserve server throughput and standalone SQLite measurements for specific investigations.

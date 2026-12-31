@@ -35,7 +35,7 @@ CASE_KEYS = "id status oracle oracle_php note source files request requests setu
 REQUEST_KEYS = "method path headers body"
 SUPPORTED = """output error status headers files_after after outside_file_unchanged
     output_matches output_includes output_excludes"""
-UNSUPPORTED = """output_each_time output_first output_second second_output
+UNSUPPORTED = """output_first output_second second_output
     listening_addresses every_input_ends_in log_includes"""
 EXPECT_KEYS = SUPPORTED + " " + UNSUPPORTED
 
@@ -89,7 +89,7 @@ def load_cases():
             raise ValueError(f"{name}: unknown oracle {case['oracle']!r}")
         if "oracle_php" in case and (case.get("oracle") != "php" or not re.fullmatch(r"\d+\.\d+", str(case["oracle_php"]))):
             raise ValueError(f"{name}: oracle_php needs oracle: php and a version like \"8.6\"")
-        check_keys(name, case.get("request", {}), REQUEST_KEYS + (" env args" if name.startswith("cgi.") else ""))
+        check_keys(name, case.get("request", {}), REQUEST_KEYS)
         for request in case.get("requests", []):
             check_keys(name, request, REQUEST_KEYS + " expect")
             check_expect(name, request["expect"])
@@ -175,28 +175,25 @@ def older_oracle(case, php):
         return f"needs PHP {needed} or later, found {php}"
 
 
-def cgi_request(request, app, php=True):
+def php_request(request, app):
     uri = request.get("path", "/index.bhb")
     body = request.get("body", "").encode()
     env = dict(DOCUMENT_ROOT=str(app), PATH_INFO=uri.partition("?")[0],
                SCRIPT_NAME=uri.partition("?")[0], REQUEST_URI=uri,
                REQUEST_METHOD=request.get("method", "GET"), QUERY_STRING=uri.partition("?")[2],
                HTTP_HOST="localhost", REMOTE_ADDR="127.0.0.1", CONTENT_LENGTH=str(len(body)))
-    if php:
-        launcher = app.parent / "cgi.php"
-        launcher.write_bytes(b"<?php chdir(__DIR__ . '/app/data'); require __DIR__ . '/app/index.bhb';")
-        env = dict(os.environ, **env, REDIRECT_STATUS="200", SCRIPT_FILENAME=str(launcher))
-    env.update(request.get("env", {}))
+    launcher = app.parent / "cgi.php"
+    launcher.write_bytes(b"<?php chdir(__DIR__ . '/app/data'); require __DIR__ . '/app/index.bhb';")
+    env = dict(os.environ, **env, REDIRECT_STATUS="200", SCRIPT_FILENAME=str(launcher))
     for key, value in request.get("headers", {}).items():
         key = key.upper().replace("-", "_")
         env[key if key in ("CONTENT_TYPE", "CONTENT_LENGTH") else "HTTP_" + key] = value
     return env, body
 
 
-def via_server(case, args):
-    if case["id"].startswith(("sqlite.", "errors.pdo_")) or re.search(r"\bnew\s+PDO\s*\(", case.get("source", ""), re.I):
-        return args.pdo_http
-    return server_case(case)
+def pdo_case(case):
+    return (case["id"].startswith(("sqlite.", "errors.pdo_"))
+            or re.search(r"\bnew\s+PDO\s*\(", case.get("source", ""), re.I) is not None)
 
 
 def run_local(case, app, args, started):
@@ -234,13 +231,7 @@ def invoke(case, app, args, started):
         (data / "link").symlink_to(outside)
 
     if args.target == "bhb":
-        if case["id"].startswith("cgi."):
-            request = case["request"]
-            env, body = cgi_request(request, app, php=False)
-            result = subprocess.run([args.bhb, "cgi", *request.get("args", [])], env=env, input=body,
-                                    cwd=app.parent, capture_output=True, timeout=args.timeout)
-            return compare(case, app, result, started)
-        if via_server(case, args):
+        if args.pdo_http or (not pdo_case(case) and server_case(case)):
             problem = run_server_case(case, app, args, matches_time)
             if not problem and (rule := FILE_RULE.fullmatch(case.get("expect", {}).get("after", ""))):
                 if os.path.lexists(app / rule[1]) != (rule[2] == "exists"):
@@ -258,7 +249,7 @@ def invoke(case, app, args, started):
     options = ["-d", f"auto_prepend_file={HERE / 'polyfill.php'}", "-d", "date.timezone=UTC",
                "-d", "error_reporting=-1", "-d", "display_errors=1", "-d", "log_errors=1"]
     if needs_http(case):
-        env, body = cgi_request(case.get("request", {}), app)
+        env, body = php_request(case.get("request", {}), app)
         command = ["php-cgi", *options]
     else:
         env, body = None, b""
@@ -310,8 +301,6 @@ def compare(case, app, result, started):
         expected["stderr"] = b""
     if needs_http(case):
         actual["status"], headers, body = cgi_response(body)
-        if case["id"].startswith("cgi.") and b"status" not in headers:
-            return "missing CGI Status"
         expected["status"] = expect.get("status", 200)
         for key, value in expect.get("headers", {}).items():
             expected[f"header {key}"] = value.encode()
@@ -362,6 +351,8 @@ def run(args):
             print("No BHB case is implemented yet.")
             return 0
         cases = {name: case for name, case in cases.items() if name in implemented}
+    if args.pdo_http:
+        cases = {name: case for name, case in cases.items() if pdo_case(case)}
     if filters:
         cases = {name: case for name, case in cases.items() if any(s in name for s in filters)}
     if not cases:
@@ -400,12 +391,14 @@ def main():
     parser = argparse.ArgumentParser(description="Run BHB cases or check the PHP oracle.")
     parser.add_argument("--target", choices=("bhb", "php"), default="bhb")
     parser.add_argument("--bhb", type=Path, default=HERE.parent / "build/bhb")
-    parser.add_argument("--pdo-http", action="store_true", help="run PDO cases through bhb serve instead of bhb run")
+    parser.add_argument("--pdo-http", action="store_true", help="run only PDO cases, through bhb serve")
     parser.add_argument("--all", action="store_true", help="also try unimplemented BHB cases")
     parser.add_argument("--timeout", type=float, default=10, help="seconds per case (default 10)")
     parser.add_argument("-k", action="append", default=[], metavar="TEXT", help="match id substring")
     parser.add_argument("ids", nargs="*", help="match any id substring")
     args = parser.parse_intermixed_args()
+    if args.pdo_http and args.target != "bhb":
+        parser.error("--pdo-http requires the BHB target")
     if not math.isfinite(args.timeout) or args.timeout <= 0:
         parser.error("--timeout must be positive and finite")
     try:

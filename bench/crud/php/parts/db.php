@@ -41,7 +41,6 @@ try {
         PDO::ATTR_TIMEOUT => 5,
     ]);
     $db->exec('PRAGMA foreign_keys=ON');
-    if (getenv('BLOODBOOK_FULL_FLUSH')) { $db->exec('PRAGMA checkpoint_fullfsync=ON'); }
 } catch (PDOException) {
     database_unavailable();
 }

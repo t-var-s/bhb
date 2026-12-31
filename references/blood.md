@@ -45,8 +45,8 @@ Distilled on 2026-12-29 from an examination of https://github.com/anomalyco/bloo
   - foreign keys are off by default on each connection, as in SQLite;
   - the default constructors use an all-zero hash key; the *_with_key variants take a random one, recommended when querying untrusted data;
   - only UTF-8 databases are supported;
-  - concurrent writers in separate processes slowed down beyond two at a time on Linux, cause not yet confirmed (measured, see benchmarks.md, under Bloodbook over HTTP);
-  - the Bloodbook search takes about 1.4 times as long as in SQLite, a DEFAULT on an integer column slows scans that read it about 7 times in tables of six columns ([issue 13279](https://github.com/anomalyco/blood/issues/13279)), opening for writing costs more as the file grows, and v0.0.28 performs like v0.0.26 (measured, see benchmarks.md, under bsqlite without BHB);
+  - concurrent writers in separate processes slowed down beyond two at a time on Linux, cause not yet confirmed (measured, see [Bloodbook over HTTP](benchmark-history.md#3-bloodbook-over-http));
+  - the Bloodbook search takes about 1.4 times as long as in SQLite, a DEFAULT on an integer column slows scans that read it about 7 times in tables of six columns ([issue 13279](https://github.com/anomalyco/blood/issues/13279)), opening for writing costs more as the file grows, and v0.0.28 performs like v0.0.26 (measured, see [bsqlite without BHB](benchmark-history.md#5-bsqlite-without-bhb));
   - it is changing fast: 71 commits to pkg/bsqlite in the three days after v0.0.26, several cutting commit and WAL write costs, and releases v0.0.27 and v0.0.28 since v0.0.26.
 
 ## Where to read first

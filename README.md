@@ -65,7 +65,7 @@ Command-line scripts can read files in the data folder but can't receive argumen
 
 ## Build
 
-You don't need Blood installed. The setup script downloads the version BHB uses. You need macOS on Apple Silicon, or Linux on x86-64 or arm64, with Clang 16 or later (Xcode's command line tools are enough on macOS), curl and git. BHB is developed on macOS, and every test suite also passes on Linux x86-64.
+You don't need Blood installed. The setup script downloads the version BHB uses. You need macOS on Apple Silicon, or Linux on x86-64 or arm64, with Clang 16 or later (Xcode's command line tools are enough on macOS), curl and git. BHB is developed on macOS and has also been tested on Linux x86-64.
 
 ```sh
 bin/setup --source
@@ -74,7 +74,7 @@ bin/blood build --release -o build/bhb
 build/bhb run bench/hello.bhb
 ```
 
-This downloads the pinned Blood compiler, checks its SHA-256 and builds BHB with it. Everything stays inside the project, except for a cache in ~/.cache/bhb. Set BHB_CACHE_DIR to move it to another folder outside the checkout. The tests and benchmarks also use uv's cache and the system's temporary folder, which UV_CACHE_DIR and TMPDIR move. Where /tmp is a RAM disk, as on many Linux systems, benchmark databases there pay nothing for disk flushes. The details are in [references/implementations.md](references/implementations.md).
+This downloads the pinned Blood compiler, checks its SHA-256 and builds BHB with it. Everything stays inside the project, except for a cache in ~/.cache/bhb. Set BHB_CACHE_DIR to move it to another folder outside the checkout. The tests and benchmarks also use uv's cache and the system's temporary folder, which UV_CACHE_DIR and TMPDIR move. The details are in [references/implementations.md](references/implementations.md).
 
 ## Use BHB
 
@@ -127,14 +127,14 @@ build/bhb serve bench/crud/bhb --data bench/crud/data
 Open http://127.0.0.1:8080/ or http://127.0.0.1:8080/api/. Try adding a contact and a note, editing the contact and deleting it. The seed command creates the tables and indexes outside the request path and refuses to overwrite an existing database. To try the PHP version on the same data, stop BHB and run the following command.
 
 ~~~sh
-php -d opcache.enable_cli=1 -S 127.0.0.1:8080 -t bench/crud/php
+php -S 127.0.0.1:8080 -t bench/crud/php
 ~~~
 
 These are local demos without authentication. Serve only the selected app folder. Its sibling data directory stays outside the web root.
 
 Try searching for Ana, sorting by company and clicking **View JSON**. The [directory](bench/crud/bhb/index.bhb) and [JSON endpoint](bench/crud/bhb/api/index.bhb) share [one file](bench/crud/bhb/parts/list.bhb) that interprets the filters and queries SQLite.
 
-We [tried separating the search rule](references/plans/exploration.md#start-with-bloodbook) in a copy of Bloodbook. One BHB function could choose the search term, sort order and page without seeing the address book. The next question is whether a Blood application could call just that function and keep control of which rows the caller may see. The existing BHB and PHP apps give us [working results to compare against](references/benchmarks.md#3-bloodbook-over-http).
+We [tried separating the search rule](references/plans/exploration.md#start-with-bloodbook) in a copy of Bloodbook. One BHB function could choose the search term, sort order and page without seeing the address book. The next question is whether a Blood application could call just that function and keep control of which rows the caller may see. The existing BHB and PHP apps give us [working results to compare against](references/benchmarks.md#bloodbook-and-sqlite).
 
 ## Limited access
 
@@ -160,41 +160,62 @@ page.bhb:1: path-outside-data-directory: refused '../customers.csv', use a relat
 
 ## Performance
 
-- BHB starts in about 1 ms, 20 to 30 times as fast as PHP, so short scripts finish quickly.
-- It renders HTML about as fast as PHP with OPcache.
-- Once running, PHP is faster. It is quicker at long loops and calculations, and its web server answers two to four times as many requests, whether they read or write a database. Where each commit waits for the disk, as on the Linux test machine, both write at about the same rate one at a time. BHB starts a fresh process for every web request, which keeps requests isolated from each other.
-- Keeping database connections open between requests made Bloodbook writes about five times faster on the Mac with eight clients. Concurrent writers still have to wait for each other.
+Starting a process and calling a prepared script are different costs. BHB starts a small script faster than PHP on the machines we've tested. A future host could prepare a file once and run it repeatedly with fresh state. You can try that part today with [the timeline rule](bench/periods.bhb).
 
-Every result and its conditions are in [references/benchmarks.md](references/benchmarks.md).
+~~~sh
+build/bhb bench bench/periods.bhb --iterations 100000
+~~~
+
+This times the rule and JSON encoding after preparation and one warmup. It leaves out process startup, file loading and writing to stdout. See the [measurements](references/benchmarks.md) for timings and memory use, and the [benchmark history](references/benchmark-history.md) for earlier web server experiments.
 
 ## Test
 
-The tests need [uv](https://docs.astral.sh/uv/), lsof and pgrep. Server cases start and stop BHB on a free loopback port. The first two commands check the same PDO cases through bhb run and bhb serve. The third checks the expectations against PHP itself and needs PHP 8.3 or later with php-cgi. A case whose output needs a newer PHP is skipped, with the reason.
+For routine interpreter changes, rebuild first and run the Blood and BHB tests. The Python tests use [uv](https://docs.astral.sh/uv/). Server checks use lsof and pgrep and start temporary servers on loopback.
 
-```sh
-uv run tests/run.py
-uv run tests/run.py --pdo-http
-uv run tests/run.py --target php
+~~~sh
+bin/blood build --release -o build/bhb
 bin/blood test
+uv run tests/run.py
+~~~
+
+Choose additional checks for the area you changed. The [Blood upgrade procedure](references/implementations.md#procedure-for-one-upgrade) runs the full set.
+
+### Database and CRUD
+
+The default suite tests PDO locally. Run the same PDO cases over HTTP, check database process isolation, recovery and shutdown, and compare Bloodbook with its PHP reference app. Bloodbook needs PHP CLI with PDO SQLite.
+
+~~~sh
+uv run tests/run.py --pdo-http
 uv run tests/database_processes.py
+uv run bench/crud.py --verify
+~~~
+
+### Language and file access
+
+Compare shared behavior with PHP 8.3 or later. HTTP comparisons use php-cgi on the PHP side. The generator compares random programs under two collection settings. The mutation test checks that malformed programs cannot crash BHB. The file test swaps directories for links during reads and writes.
+
+~~~sh
+uv run tests/run.py --target php
 uv run tests/generate.py --seed 1 --count 1000
 uv run tests/mutate.py --seconds 30
 uv run tests/file_access.py
-```
+~~~
 
-database_processes.py checks isolation, recovery and shutdown of the database processes bhb serve keeps. generate.py writes random programs with calls, loops and exceptions and compares BHB with PHP. mutate.py damages programs and checks that BHB never crashes. file_access.py swaps folders for links while scripts read and write, and checks that nothing outside the data folder is touched.
+### Performance checks
+
+On Blood upgrades, also run uv run bench/invocation.py. Reserve [HTTP load and SQLite measurements](references/benchmarks.md#bloodbook-and-sqlite) for specific investigations.
 
 ## Where things are
 
 - references/specifications.md: purpose, broad decisions, scope and open questions
 - references/implementations.md: technical design, including the process for keeping up with Blood
-- references/tests.yaml: verifiable expectations; cases marked oracle: php must give the same output under the official php command
+- references/tests.yaml defines expected behavior and marks the cases we also check against PHP
 - references/plans/exploration.md: what comes next, in order, with the open choices
-- references/benchmarks.md: every performance measurement against PHP, with its conditions
+- [references/benchmarks.md](references/benchmarks.md) covers cold start, prepared calls, memory use and the archived comparisons
 - references/blood.md: what we know about Blood, why BHB starts from a value-only subset of PHP, and the risks that come with the choice
 - src/: the interpreter, CLI and local HTTP server
 - tests/: the test runner, the list of cases that pass today, and BHB's canonical names defined in PHP for the oracle
-- bench/: cold start, escaped template rendering, the Bloodbook server comparison, bsqlite without BHB in bench/sqlite and bhb cgi behind Apache in bench/apache.py
+- bench/ contains the invocation workloads, both Bloodbook applications and standalone bsqlite experiments
 - bin/blood: the only way this project runs Blood; it checks the version pinned in toolchain.yaml and keeps Blood offline
 
 ## Contributing

@@ -1,4 +1,4 @@
-"""Run Bloodbook against the local BHB server and three PHP development servers."""
+"""Verify Bloodbook against PHP and optionally measure the local BHB server."""
 import argparse
 import contextlib
 import csv
@@ -20,10 +20,9 @@ from urllib.parse import urlencode
 HERE = Path(__file__).resolve().parent
 APP = HERE / 'crud'
 DB = 'sqlite/bloodbook.db'
-SIDE = ('BHB', 'PHP-1', 'PHP-8', 'PHP-8F')
 FORM = {'name': 'Inês O\'Neil & <Luz>', 'email': 'ines@example.org',
         'company': 'Café "North"', 'phone': '+351 234 567 890'}
-READS = {'CSS': '/style.css', 'list': '/', 'search': '/?q=Silva&sort=company',
+READS = {'list': '/', 'search': '/?q=Silva&sort=company',
          'detail': '/contact/?id=42', 'form': '/edit/', 'JSON': '/api/'}
 WRITES = {'insert': '/edit/', 'update': '/edit/?id=42'}
 
@@ -93,18 +92,11 @@ def serve(folder, side, binary):
     seed(folder / 'data', 10000)
     env = os.environ.copy()
     env.pop('PHP_CLI_SERVER_WORKERS', None)
-    env.pop('BLOODBOOK_FULL_FLUSH', None)
     if side == 'BHB':
         cmd = [binary, 'serve', public, '--data', folder / 'data', '--port', '0']
     else:
         port = free_port()
-        if side != 'PHP-1':
-            env['PHP_CLI_SERVER_WORKERS'] = '8'
-        if side == 'PHP-8F':
-            env['BLOODBOOK_FULL_FLUSH'] = '1'
-        cache_probe(public)
-        cmd = ['php', '-d', 'opcache.enable_cli=1', '-d', 'opcache.file_update_protection=0',
-               '-d', 'opcache.jit=disable', '-d', 'display_errors=0', '-S', f'127.0.0.1:{port}', '-t', public]
+        cmd = ['php', '-d', 'display_errors=0', '-S', f'127.0.0.1:{port}', '-t', public]
     log = folder / 'server.log'
     with log.open('wb') as stream:
         proc = subprocess.Popen(cmd, cwd=folder, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
@@ -146,14 +138,7 @@ def serve(folder, side, binary):
                 break
 
 
-def cache_probe(public):
-    (public / 'cache.php').write_text("""<?php
-$s = opcache_get_status(true);
-echo json_encode($s ? array_keys($s['scripts']) : []);
-""")
-
-
-def verify(servers, uncached=('BHB',)):
+def verify(servers):
     def compare(path, status=200, data=None, location=None):
         replies = [fetch(port, path, data) for port, _, _ in servers.values()]
         for side, reply in zip(servers, replies):
@@ -166,7 +151,7 @@ def verify(servers, uncached=('BHB',)):
                 raise RuntimeError(f'{side} {path} differs at {at}: {body[at:at+100]!r} vs {replies[0][2][at:at+100]!r}')
         return replies[0][2]
 
-    for path in [*READS.values(), '/?page=2&sort=recent', '/?sort=company', '/?q=none%3C%26',
+    for path in ['/style.css', *READS.values(), '/?page=2&sort=recent', '/?sort=company', '/?q=none%3C%26',
                  '/api/?page=2&q=Silva', '/edit/?id=42']:
         compare(path)
     page = json.loads(compare('/api/'))
@@ -207,13 +192,8 @@ def verify(servers, uncached=('BHB',)):
             with contextlib.closing(sqlite3.connect(folder / 'data' / DB)) as db:
                 db.execute('ALTER TABLE offline RENAME TO notes')
     compare('/contact/?id=42')
-    for side, (port, _, folder) in servers.items():
+    for _, _, folder in servers.values():
         integrity(folder, 0, 0)
-        if side not in uncached:
-            cached = {Path(p).resolve() for p in json.loads(fetch(port, '/cache.php')[2])}
-            expected = {p.resolve() for p in (folder / 'public').rglob('*.php') if p.name != 'cache.php'}
-            check(expected <= cached, f'{side} OPcache missing {expected - cached}')
-            print(f'{side} cached {len(expected)} application files', flush=True)
 
 
 def integrity(folder, inserts, updates):
@@ -225,13 +205,12 @@ def integrity(folder, inserts, updates):
         check(db.execute('SELECT count(*) FROM notes WHERE contact_id=10001').fetchone()[0] == 0, 'orphan note')
 
 
-def memory(pid, exclude=None):
-    lines = subprocess.check_output(['ps', '-axo', 'pid=,ppid=,rss=,comm='], text=True).splitlines()
+def memory(pid):
+    lines = subprocess.check_output(['ps', '-axo', 'pid=,ppid=,rss='], text=True).splitlines()
     processes = {}
     for row in lines:
-        child, parent, rss, *command = row.split(maxsplit=3)
-        ignored = exclude and command and command[0].rpartition('/')[2] == exclude
-        processes[int(child)] = int(parent), 0 if ignored else int(rss)
+        child, parent, rss = row.split()
+        processes[int(child)] = int(parent), int(rss)
     family = {pid}
     while True:
         children = {p for p, (parent, _) in processes.items() if parent in family}
@@ -240,7 +219,7 @@ def memory(pid, exclude=None):
         family |= children
 
 
-def trial(server, name, path, concurrency, n, post, sample=memory):
+def trial(server, name, path, concurrency, n, post):
     port, pid, folder = server
     csvfile = folder / 'latency.csv'
     cmd = ['ab', '-q', '-s', '15', '-n', str(n), '-c', str(concurrency), '-e', csvfile]
@@ -251,7 +230,7 @@ def trial(server, name, path, concurrency, n, post, sample=memory):
         peak = 0
         try:
             while True:
-                peak = max(peak, sample(pid))
+                peak = max(peak, memory(pid))
                 try:
                     output = proc.communicate(timeout=.015)[0]
                     break
@@ -282,43 +261,34 @@ def trial(server, name, path, concurrency, n, post, sample=memory):
 
 
 def benchmark(root, args):
-    with contextlib.ExitStack() as stack:
-        servers = {s: stack.enter_context(serve(root / s, s, args.bhb)) for s in SIDE}
-        verify(servers)
+    with serve(root / 'BHB', 'BHB', args.bhb) as bhb:
+        with serve(root / 'PHP', 'PHP', args.bhb) as php:
+            verify({'BHB': bhb, 'PHP': php})
         print('Read bodies, validation, 303 redirects, duplicate notes, database failure and integrity checks passed.', flush=True)
-        if args.verify:
-            return
-        measure(root, args, servers, {}, memory)
+        if args.measure:
+            measure(root, args, bhb)
 
 
-def measure(root, args, servers, extra, sample):
+def measure(root, args, server):
     post = root / 'form.txt'
     post.write_text(urlencode(FORM))
-    print('page      c server       n  mean r/s    sd       min–max     p50 ms  p95 ms errors peak MiB')
-    totals = {s: dict.fromkeys(WRITES, 0) for s in servers}
+    print('page      c       n  mean r/s    sd       min–max     p50 ms  p95 ms errors peak MiB')
+    totals = dict.fromkeys(WRITES, 0)
     failures = 0
-    for name, path in (extra | READS | WRITES).items():
+    for name, path in (READS | WRITES).items():
         for concurrency in (1, 8):
-            base = {'search': 80, 'insert': 112, 'update': 112, 'CSS': 1200}.get(name, 320)
-            n = max(64, round(base * args.scale))
-            sides = tuple(servers) if name in WRITES else tuple(s for s in servers if s != 'PHP-8F')
-            samples = {s: [] for s in sides}
-            for i in range(args.repeat):
-                start = i % len(sides)
-                for side in sides[start:] + sides[:start]:
-                    samples[side].append(trial(servers[side], name, path, concurrency, n, post, sample))
-            for side, runs in samples.items():
-                rates, median, p95, errors, rss = zip(*runs)
-                check(all(0 <= m <= p <= 15000 for m, p in zip(median, p95)), f'{side} invalid ab percentiles')
-                failures += sum(errors)
-                if name in WRITES:
-                    totals[side][name] += n * args.repeat - sum(errors)
-                sd = statistics.stdev(rates) if len(rates) > 1 else 0
-                print(f'{name:8} {concurrency:2} {side:8} {n:5} {statistics.mean(rates):9.1f} {sd:7.1f}'
-                      f' {min(rates):7.1f}–{max(rates):7.1f} {statistics.median(median):7.1f}'
-                      f' {statistics.median(p95):7.1f} {sum(errors):5} {max(rss):8.1f}', flush=True)
-        for side, (_, _, folder) in servers.items():
-            integrity(folder, totals[side]['insert'], totals[side]['update'])
+            n = {'search': 80, 'insert': 112, 'update': 112}.get(name, 320) * args.scale
+            runs = [trial(server, name, path, concurrency, n, post) for _ in range(args.repeat)]
+            rates, median, p95, errors, rss = zip(*runs)
+            check(all(0 <= m <= p <= 15000 for m, p in zip(median, p95)), 'invalid ab percentiles')
+            failures += sum(errors)
+            if name in WRITES:
+                totals[name] += n * args.repeat - sum(errors)
+            sd = statistics.stdev(rates)
+            print(f'{name:8} {concurrency:2} {n:7} {statistics.mean(rates):9.1f} {sd:7.1f}'
+                  f' {min(rates):7.1f}–{max(rates):7.1f} {statistics.median(median):7.1f}'
+                  f' {statistics.median(p95):7.1f} {sum(errors):5} {max(rss):8.1f}', flush=True)
+        integrity(server[2], totals['insert'], totals['update'])
     print('All integrity, foreign key and committed write counts passed.')
     check(not failures, f'{failures} unsuccessful requests')
 
@@ -326,11 +296,13 @@ def measure(root, args, servers, extra, sample):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--bhb', type=Path, default=HERE.parent / 'build/bhb')
-    parser.add_argument('--seed', type=Path, help='only create a new Bloodbook database in this directory')
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument('--seed', type=Path, help='only create a new Bloodbook database in this directory')
     parser.add_argument('--rows', type=int, default=10000)
     parser.add_argument('--repeat', type=int, default=3)
     parser.add_argument('--scale', type=int, default=1, help='multiply request counts')
-    parser.add_argument('--verify', action='store_true', help='only run parity and CRUD checks')
+    mode.add_argument('--verify', action='store_true', help='only run parity and CRUD checks (default)')
+    mode.add_argument('--measure', action='store_true', help='also time BHB requests with ApacheBench')
     args = parser.parse_args()
     if args.seed:
         seed(args.seed, args.rows)

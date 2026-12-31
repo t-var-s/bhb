@@ -26,17 +26,17 @@ call prints {"value":{"metric":"event_count","buckets":400,"current":[100,120],"
 
 ## Set up the host package
 
-Depend on bhb by path. The manifest must grant every capability bhb declares, and allow its FFI. The host provides std.os.Libc, which needs ffi: Ffi {}.
+Depend on the bhb package in the checkout's src folder. It declares only .Clock, .Stdio, .Fs and .Random, and the dependency must allow its FFI. The command line and server live in a separate package, so a host grants no network, process or scheduler access. The host provides std.os.Libc, which needs ffi: Ffi {}, and std.sys.Host, which needs .Env. Use only the items documented here and bhb.Directory. Other public bhb items serve the command line and can change at any time.
 
 ~~~blood
 Package {
     name: "timeline_host"
     entry: "timeline_host.main"
     src: "src"
-    caps: [.Scheduler, .Env, .Clock, .Stdio, .Net, .Process, .Fs, .Random]
+    caps: [.Env, .Clock, .Stdio, .Fs, .Random]
     ffi: Ffi {}
     deps: [
-        Dep { name: "bhb", source: .Path { path: "../.." }, caps: [.Scheduler, .Env, .Clock, .Stdio, .Net, .Process, .Fs, .Random], allow_ffi: true }
+        Dep { name: "bhb", source: .Path { path: "../../src" }, caps: [.Clock, .Stdio, .Fs, .Random], allow_ffi: true }
     ]
 }
 ~~~

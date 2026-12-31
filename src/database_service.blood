@@ -1,16 +1,16 @@
 namespace bhb
 
-priv enum SqlParameter { Null, Text(str) }
+pub enum SqlParameter { Null, Text(str) }
 priv enum SqlValue { Null, Integer(i64), Float(f64), Bytes(Vec<u8>) }
-priv struct SqlRows { columns: Vec<Vec<u8>> = [], cells: Vec<SqlValue> = [], changes: i64 = 0 }
+pub struct SqlRows { columns: Vec<Vec<u8>> = [], cells: Vec<SqlValue> = [], changes: i64 = 0 }
 
 @derive(Copy)
-priv enum Transaction { Begin, Commit, Rollback }
+pub enum Transaction { Begin, Commit, Rollback }
 
 @derive(Copy)
-priv struct DatabaseBudget { bytes: u64, steps: u64, deadline: u64, writer_bytes: u64 = 0, clock: ClockSource = .System }
+pub struct DatabaseBudget { bytes: u64, steps: u64, deadline: u64, writer_bytes: u64 = 0, clock: ClockSource = .System }
 
-priv service Database {
+pub service Database {
     fn open(name: str, budget: DatabaseBudget, line: u64) -> u64 fails { Error };
     fn check(conn: u64, sql: str, write: bool, count: u64, mut budget: DatabaseBudget, line: u64) fails { Error };
     fn execute(conn: u64, sql: str, write: bool, params: Vec<SqlParameter>, mut budget: DatabaseBudget, line: u64) -> SqlRows fails { Error };
@@ -28,7 +28,7 @@ priv fn apply_budget(mut st: State, budget: DatabaseBudget) {
     st.steps = STEP_LIMIT - budget.steps
 }
 
-priv fn database_deadline(deadline: u64, line: u64) fails { Error } {
+pub fn database_deadline(deadline: u64, line: u64) fails { Error } {
     if deadline != 0 && std.perf.now_ns() >= deadline {
         fail Error { line, category: "time-limit", message: "database request exceeded 24 seconds" }
     }

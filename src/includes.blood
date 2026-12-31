@@ -1,6 +1,6 @@
 namespace bhb
 
-priv fn forbidden_path(line: u64) -> Error {
+pub fn forbidden_path(line: u64) -> Error {
     Error { line, category: "path-outside-application-directory", message: "include requires a relative path inside the application without symbolic links" }
 }
 
@@ -51,7 +51,7 @@ priv fn verify_spelling(dir: std.os.DirFd, segment: str, line: u64) needs { std.
     }
 }
 
-priv fn open_include(root: std.os.DirFd, name: str, data: Option<std.sys.FileId>, line: u64, web: bool = false) -> std.os.Fd
+pub fn open_include(root: std.os.DirFd, name: str, data: Option<std.sys.FileId>, line: u64, web: bool = false) -> std.os.Fd
     needs { std.os.Libc } fails { Error, std.os.Errno } {
     let parts = name.split("/")
     if parts.is_empty() { fail forbidden_path(line) }
@@ -71,7 +71,7 @@ priv fn open_include(root: std.os.DirFd, name: str, data: Option<std.sys.FileId>
     dir.open_at_bytes(leaf, std.os.O_RDONLY | std.os.O_NONBLOCK | std.os.o_nofollow(), 0)?
 }
 
-priv fn data_identity(root: std.os.DirFd, path: str) -> Option<std.sys.FileId>
+pub fn data_identity(root: std.os.DirFd, path: str) -> Option<std.sys.FileId>
     needs { std.os.Libc } fails { Error, std.os.Errno } {
     let stat = root.fstatat(path, 0) catch {
         std.os.Errno { code } if code == std.os.ENOENT => return .None,
@@ -82,7 +82,7 @@ priv fn data_identity(root: std.os.DirFd, path: str) -> Option<std.sys.FileId>
     meta.file_id()
 }
 
-priv fn check_app_root(root: std.os.DirFd, data: Option<std.sys.FileId>)
+pub fn check_app_root(root: std.os.DirFd, data: Option<std.sys.FileId>)
     needs { std.os.Libc } fails { Error, std.os.Errno } {
     if data.is_none() { return }
     let dir = root.open_dir_at_nofollow(".")?

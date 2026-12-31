@@ -27,7 +27,7 @@ priv fn entity(mut out: std.bytes.Bytes, prefix: [u8], replacement: [u8], used: 
     out.push_bytes(replacement)
 }
 
-priv fn escape_html(mut output: std.bytes.Bytes, bytes: [u8], used: u64, line: u64) fails { Error } {
+pub fn escape_html(mut output: std.bytes.Bytes, bytes: [u8], used: u64, line: u64) fails { Error } {
     let start: u64 = 0
     let i: u64 = 0
     while i < bytes.len() {

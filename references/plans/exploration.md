@@ -55,7 +55,7 @@ Open choices for the owner: whether the top level should run before every call, 
 
 ### Measure the cost of embedding
 
-The current [bench command](../../src/host.blood) times repeated evaluations in the CLI. Use the [invocation checks](../benchmarks.md#invocation-checks) as a baseline. Once the experimental caller works, choose measurements that could affect the design.
+The current [bench command](../../cli/command.blood) times repeated evaluations in the CLI. Use the [invocation checks](../benchmarks.md#invocation-checks) as a baseline. Once the experimental caller works, choose measurements that could affect the design.
 
 - Build the same minimal Blood application with and without the interpreter. Record the change in binary size, startup time and idle resident memory. Separate interpreter initialization, parsing, preparation, first call and subsequent calls.
 - Edit the entry file and then an include. Measure the delay until a new result is available. Verify the result and record what had to be prepared again. Test an invalid edit and recovery.

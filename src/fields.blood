@@ -1,11 +1,11 @@
 namespace bhb
 
-priv const BODY_LIMIT: u64 = 8_388_608
-priv const HEAD_LIMIT: u64 = 65_536
+pub const BODY_LIMIT: u64 = 8_388_608
+pub const HEAD_LIMIT: u64 = 65_536
 priv const FIELD_LIMIT: u64 = 1000
 priv const FIELD_DEPTH: u64 = 64
 
-priv struct WebInput {
+pub struct WebInput {
     method: str = "",
     script: str = "",
     target: std.bytes.Bytes = std.bytes.Bytes.new(),
@@ -14,7 +14,7 @@ priv struct WebInput {
     form: bool = false,
 }
 
-priv fn unquote_bytes(raw: [u8], form: bool) -> std.bytes.Bytes fails { Error } {
+pub fn unquote_bytes(raw: [u8], form: bool) -> std.bytes.Bytes fails { Error } {
     let result = std.bytes.Bytes.with_capacity(raw.len())
     let i: u64 = 0
     while i < raw.len() {
@@ -66,7 +66,7 @@ priv fn field_keys(name: [u8], mut field: Field) fails { Error } {
     }
 }
 
-priv fn fields(raw: [u8], mut count: u64) -> Vec<Field> fails { Error } {
+pub fn fields(raw: [u8], mut count: u64) -> Vec<Field> fails { Error } {
     let items: Vec<Field> = []
     let i: u64 = 0
     while i < raw.len() {

@@ -1,0 +1,33 @@
+namespace bhb
+
+test "protocol rejects truncation, surplus bytes, invalid sizes and header injection" {
+    provide { std.sys.Host, std.os.Libc, std.sys.FsSys, Directory } {
+        let tree = compile_test(r#"<?php http_response_code(418);header('X-Test: ok');echo "\0\xff";"#)?
+        let st = execute("", tree)?
+        let frame = encode_response(st)
+        frame.push_bytes(st.output)
+        let (reply, _) = decode_response(frame)?
+        assert reply.status == 418 && std.bytes.cmp(reply.body.as_bytes(), b"\x00\xff") is .Equal
+        for i in 0..frame.len() { assert (try decode_response(frame.view_range(0, i))) is .Err(_) }
+        frame.push_byte(0)
+        assert (try decode_response(frame)) is .Err(_)
+        let bad = std.bytes.Bytes.new()
+        bad.push_u32_be(MAGIC)
+        word(mut bad, 200)
+        word(mut bad, 1)
+        part(mut bad, "X-Test")
+        part(mut bad, "x\r\nInjected: yes")
+        word(mut bad, 0)
+        assert (try decode_response(bad)) is .Err(_)
+        bad.put_u32_be(8, std.u32.MAX)
+        assert (try decode_response(bad)) is .Err(_)
+    }
+}
+
+test "URL routing decodes exactly once and rejects ambiguous segments" {
+    assert web_path("/")? == "index.bhb"
+    assert web_path("/d/")? == "d/index.bhb"
+    assert web_path("/%61+b%2ebhb")? == "a+b.bhb"
+    let paths: Vec<str> = ["/../x", "/%2eenv", "/a%2fb", "/%00", "/x%5cy", "//x", "/a.bhb%20", "/a.bhb."]
+    for path in paths { assert (try web_path(path)) is .Err(_) }
+}

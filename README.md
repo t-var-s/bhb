@@ -65,7 +65,7 @@ The host runs the file's top level before calling the function, so the echo line
 
 ## How Blood fits in
 
-Blood lets a function declare the services it needs. For a working example, follow the [evaluator](src/evaluator.blood) to the [database service](src/database_service.blood). The command line supplies a [local implementation](src/database.blood). The web server supplies one that [talks to a separate database process](src/remote_database.blood). An embedding host gets a service that refuses every database operation unless it grants one.
+Blood lets a function declare the services it needs. For a working example, follow the [evaluator](src/evaluator.blood) to the [database service](src/database_service.blood). The command line supplies a [local implementation](src/database.blood). The web server supplies one that [talks to a separate database process](cli/remote_database.blood). An embedding host gets a service that refuses every database operation unless it grants one.
 
 The timeline rule needs no database, files or clock, and a host grants none of them by default. Before a call, BHB looks through the function, its helpers and the included files for operations the host did not grant and refuses the call before anything runs. build/bhb-host describe lists what each function could reach. Each operation is checked again when it runs.
 
@@ -238,7 +238,8 @@ On Blood upgrades, also run uv run bench/invocation.py. Reserve [HTTP load and S
 - [references/plans/exploration.md](references/plans/exploration.md) describes the experiments and how to decide when to stop
 - [references/benchmarks.md](references/benchmarks.md) covers cold start, prepared calls, memory use and the archived comparisons
 - references/blood.md: what we know about Blood, why BHB starts from a value-only subset of PHP, and the risks that come with the choice
-- src/: the interpreter, CLI, local HTTP server and the experimental embedding interface in src/embed.blood
+- src/: the bhb package, with the interpreter and the experimental embedding interface in src/embed.blood
+- cli/: the bhb.cli package at the project root, with the command line, the local HTTP server and its database processes
 - examples/: Blood programs that embed BHB, including the bhb-host tool
 - skills/: the BHB writing skill and the embedding skill
 - tests/: the test runner, the list of cases that pass today, and BHB's canonical names defined in PHP for the oracle

@@ -1,0 +1,55 @@
+namespace bhb
+
+priv fn report(message: str, status: u8) -> u8 needs { std.sys.Stdio } {
+    std.sys.Stdio.write_err_bytes_no_sigpipe("$message\n") catch {
+        std.sys.IoError { .. } => return status
+    }
+    status
+}
+
+priv fn command(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Random, std.os.Libc, std.sys.FsSys, Directory } {
+    let bench = args.len() == 4 && args[0] == "bench" && args[2] == "--iterations"
+    let iterations: u64 = if bench { std.num.parse_u64(args[3]) ?? 0 } else { 1 }
+    let force_collection = args.len() == 3 && args[2] == "--collect-every-loop"
+    let custom = args.len() == 4 && args[2] == "--data" && !args[3].is_empty()
+    if iterations == 0 || !bench && (args.len() != 2 && !custom && !force_collection || args[0] != "run") {
+        return report("bhb: usage: bhb run FILE [--data DIR] | bhb bench FILE --iterations N | bhb serve DIRECTORY [--port N] [--data DIR]", 2)
+    }
+    let seed = std.crypto.SipKey.random() catch { std.os.Errno { .. } => return report("bhb: no random seed", 2) }
+    let path = args[1]
+    let name = (std.path.file_name(path) ?? "input").replace("\n", "\\n").replace("\r", "\\r").replace(":", "\\x3a")
+    let names: Vec<str> = [std.path.file_name(path) ?? "input"]
+    let output = try {
+        let fd = std.sys.Fs.open(path, .ReadNonBlock)?
+        defer std.sys.Fs.close_quiet(move fd)
+        let parent = std.path.parent(path) ?? "."
+        let data = if custom { absolute_path(args[3])? } else { "data" }
+        let (source, tree) = compile_entry(fd, if parent.is_empty() { "." } else { parent }, data, seed, mut names)?
+        if tree.has_database { tree.data = absolute_path(tree.data)? }
+        if bench {
+            let bytes = render(source, tree)?.len()
+            let start = std.perf.now_ns()
+            for _ in 0..iterations { let _ = render(source, tree)? }
+            let ms = (std.perf.now_ns() - start).to_f64() / iterations.to_f64() / 1000000.0
+            let result = std.bytes.Bytes.new()
+            result.push_str("${std.text.fmt_f64_fixed(ms, 4)} ms per render, $bytes bytes, $iterations iterations\n")
+            result
+        } else if force_collection {
+            let state = run_program(source, tree, 0)?
+            move state.output
+        } else { render(source, tree)? }
+    } catch {
+        std.sys.IoError { .. } => return report("bhb: cannot read $name", 2),
+        std.os.Errno { .. } => return report("$name:1: file-not-found: cannot access application directory", 1),
+        Error { line, category, message, .. } => {
+            let file = names[line >> 32].replace("\n", "\\n").replace("\r", "\\r").replace(":", "\\x3a")
+            let row = line & 0xffffffff
+            let detail = message.replace("\n", "\\n").replace("\r", "\\r")
+            return report("$file:$row: $category: $detail", 1)
+        }
+    }
+    std.sys.Stdio.write_out_no_sigpipe(output) catch {
+        std.sys.IoError { .. } => return report("bhb: cannot write standard output", 2)
+    }
+    0
+}

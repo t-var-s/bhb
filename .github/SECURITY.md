@@ -29,7 +29,7 @@ These limits are expected and documented:
 
 - The host refuses an ungranted operation before running only when it can find the operation in the source. A date call with a computed timestamp reads the clock only when the timestamp is null, so it is checked when it runs. Such a refusal, like any other failure, can come after the call has written files or committed database changes with the access it was granted. A failed call does not undo them. An open transaction rolls back.
 - invoke_with_database changes the working directory of the whole host process while a call uses SQLite and restores it afterwards. Other threads of the host see the change. Prefer a host that owns SQLite and passes data to the script.
-- A host package must grant the bhb package every capability its manifest declares. See [Package and services](../references/implementations.md#package-and-services).
+- The bhb package needs file, clock, random and standard stream capabilities from its host, and Libc for SQLite. Its other public items serve the command line and are not an access boundary. See [Package and services](../references/implementations.md#package-and-services).
 - A Blood trap ends the host process. Keep generated or untrusted scripts out of a long-running host.
 
 A script's description of what it needs does not grant permission. The host enforces access when it performs an operation, and must validate every value a script returns before acting on it. Missing capabilities in a proposed design belong in the exploration discussion.

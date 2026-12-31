@@ -132,7 +132,7 @@ priv struct CachedFile {
     wal: Option<std.sys.FileId> = .None, shm: Option<std.sys.FileId> = .None,
 }
 
-priv service Sessions {
+pub service Sessions {
     fn start() fails { Error };
     fn finish();
 }
@@ -160,7 +160,7 @@ priv fn new_session(seed: std.crypto.SipKey) -> std.sync.Mutex<DatabaseSession> 
     std.sync.Mutex.new<DatabaseSession>(DatabaseSession { seed })
 }
 
-priv layer LocalDatabase(root: str, seed: std.crypto.SipKey): Database, Sessions needs { std.sys.Fs, std.sys.Clock, std.os.Libc, Directory } {
+pub layer LocalDatabase(root: str, seed: std.crypto.SipKey): Database, Sessions needs { std.sys.Fs, std.sys.Clock, std.os.Libc, Directory } {
     let session: std.sync.Mutex<DatabaseSession> = new_session(seed)
     defer close_session(move session)
 

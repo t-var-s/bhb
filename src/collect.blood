@@ -1,6 +1,6 @@
 namespace bhb
 
-priv const COLLECTION_INTERVAL: u64 = 2_097_152
+pub const COLLECTION_INTERVAL: u64 = 2_097_152
 
 priv struct Trace {
     arrays: Vec<u64>,

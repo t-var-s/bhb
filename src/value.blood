@@ -44,7 +44,7 @@ priv fn string_value(mut st: State, move bytes: std.bytes.Bytes, source: bool, l
     .Text { id, source }
 }
 
-priv fn type_error(line: u64, move message: str) -> Error {
+pub fn type_error(line: u64, move message: str) -> Error {
     Error { line, category: "type-error", message }
 }
 

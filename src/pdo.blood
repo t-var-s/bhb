@@ -38,7 +38,7 @@ priv fn pdo_node(mut tree: Program, method: Method, receiver: u64, arg: u64, lin
     add_node(mut tree, line, .Pdo { method, receiver, arg }, depth)?
 }
 
-priv fn sql_error(line: u64, move message: str, code: DatabaseError = .Usage) -> Error {
+pub fn sql_error(line: u64, move message: str, code: DatabaseError = .Usage) -> Error {
     Error { line, category: "database-error", message, database: .Some(code) }
 }
 

@@ -2,9 +2,9 @@ Package {
     name: "embed_hosted"
     entry: "embed_hosted.main"
     src: "src"
-    caps: [.Scheduler, .Env, .Clock, .Stdio, .Net, .Process, .Fs, .Random]
+    caps: [.Env, .Clock, .Stdio, .Fs, .Random]
     ffi: Ffi {}
     deps: [
-        Dep { name: "bhb", source: .Path { path: "../../.." }, caps: [.Scheduler, .Env, .Clock, .Stdio, .Net, .Process, .Fs, .Random], allow_ffi: true }
+        Dep { name: "bhb", source: .Path { path: "../../../src" }, caps: [.Clock, .Stdio, .Fs, .Random], allow_ffi: true }
     ]
 }

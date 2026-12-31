@@ -2,9 +2,19 @@ namespace bhb
 
 priv struct WebHeader { name: str, value: str }
 
-priv fn valid_header(name: str, value: str) -> bool {
-    if name.is_empty() || http.token_end(name, 0, name.len()) != name.len() ||
-        http.field_value_end(value, 0, value.len()) != value.len() { return false }
+// RFC 9110 sections 5.1 and 5.5, matching pkg/http's token_end and field_value_end
+priv fn header_token_byte(b: u8) -> bool {
+    (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') ||
+        b == '!' || b == '#' || b == '$' || b == '%' || b == '&' || b == '\'' || b == '*' || b == '+' ||
+        b == '-' || b == '.' || b == '^' || b == '_' || b == '`' || b == '|' || b == '~'
+}
+
+pub fn valid_header(name: str, value: str) -> bool {
+    if name.is_empty() { return false }
+    let name_bytes: [u8] = name
+    for b in name_bytes { if !header_token_byte(b) { return false } }
+    let value_bytes: [u8] = value
+    for b in value_bytes { if b != '\t' && (b < ' ' || b == 127) { return false } }
     !server_header(name)
 }
 

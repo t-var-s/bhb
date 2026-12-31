@@ -1,13 +1,13 @@
 namespace bhb
 
 // references/implementations.md, Safety mechanics
-priv const MEMORY_LIMIT: u64 = 134_217_728
+pub const MEMORY_LIMIT: u64 = 134_217_728
 priv const DEPTH_LIMIT: u64 = 4096
 
 @derive(Copy)
-priv enum DatabaseError { Usage, Constraint }
+pub enum DatabaseError { Usage, Constraint }
 
-priv struct Error { line: u64, category: str, message: str, database: Option<DatabaseError> = .None, fatal: bool = false, code: i64 = 0 }
+pub struct Error { line: u64, category: str, message: str, database: Option<DatabaseError> = .None, fatal: bool = false, code: i64 = 0 }
 
 priv fn syntax(line: u64, move message: str) -> Error {
     Error { line, category: "syntax-error", message }
@@ -30,8 +30,8 @@ priv fn check_depth(depth: u64, line: u64) fails { Error } {
     }
 }
 
-priv const STEP_LIMIT: u64 = 20_000_000
-priv const NONE: u64 = std.u64.MAX
+pub const STEP_LIMIT: u64 = 20_000_000
+pub const NONE: u64 = std.u64.MAX
 
 @derive(Copy)
 priv enum Operator {
@@ -80,7 +80,7 @@ priv struct Node { line: u64, op: Instruction, depth: u64, next: u64 = 0, target
 
 priv struct Path { slot: u64, keys: Vec<u64> }
 
-priv struct Program {
+pub struct Program {
     has_database: bool = false,
     data: str = "data",
     nodes: Vec<Node> = [],

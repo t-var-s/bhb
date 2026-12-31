@@ -17,17 +17,45 @@ SQLite stays in scope alongside the lean towards command-line scripts, because o
 
 The figures are in benchmarks.md, under Bloodbook over HTTP and bsqlite without BHB.
 
-- An insert takes about 18 ms on the Mac, mostly opening the database for writing, starting the write-ahead log and copying it back when closing. Closing is expensive because each request is the last one using the database.
-- Opening for writing costs more as the database grows. A new index that made Bloodbook's database a third larger cut concurrent inserts from about 280 to 190 per second.
-- The engine is slower at scanning: 1.4 times SQLite's time on the Bloodbook search and twice on a full scan. It does not use an index to avoid sorting or to answer a count.
+- Most of the cost of opening for writing is bsqlite's writer admission. Every open_rw walks each B-tree page and the free list before the first statement, at about 1.6 ms per MB on the Mac and 2 ms per MB on Linux. On Linux, Bloodbook's database of 10,000 contacts takes about 9 ms to open, against 0.7 ms in SQLite, while the commit costs the same in both. open_rw_trusted skips the walk and opens in about 0.5 ms at any size. Milestone 4's figure, 0.82 ms for a file of 516 KB, fits the same rate. This explains why a database a third larger cut concurrent inserts from about 280 to 190 per second.
+- The walk is also why concurrent writes stop growing on Linux. With eight processes, bsqlite alone gives about 80 inserts per second with open_rw, 377 with open_rw_trusted and 352 for SQLite. How the walk makes writers queue is not explained. A writer that keeps its connection is not delayed while another process loops on open_rw. The earlier suspicions, the writers' sleeping backoff and BHB's busy timeout, are not needed to explain it.
+- Closing is expensive because each request is the last one using the database. The last connection copies the write-ahead log back and removes it, as SQLite does. With open_rw_trusted, one Linux writer still gets about 104 inserts per second against SQLite's 200. Per insert, bsqlite spends 4.9 ms in disk flushes against 3.3 ms, because it syncs the folder after removing the log and uses fsync where SQLite uses fdatasync. The rest of the gap is about 1.5 ms more computation per insert, not traced yet.
+- The engine is slower at scanning: 1.4 times SQLite's time on the Bloodbook search and twice on a full scan. It does not use an index to avoid sorting or to answer a count. This is reported to Blood, with the links in benchmarks.md.
 - v0.0.28 behaves like v0.0.26 in all of this.
+- The cost of the walk is documented by bsqlite and already reported to Blood for its command-line tool, in https://github.com/anomalyco/blood/issues/1204. A comment with BHB's figures is drafted in issues/, which git ignores, and the owner decides whether to post it.
+
+### Recommendation: trust the databases only BHB can create
+
+Writers would open with open_rw_trusted_with_key instead of open_rw_with_key, once two conditions hold. This revisits a decision in implementations.md, under SQLite through bsqlite, to keep checked writer admission because a damaged database may give wrong rows and accept writes.
+
+The walk protects against two kinds of bad file.
+
+- A file someone other than BHB's PDO wrote. bsqlite allows open_rw_trusted only for files the caller vouches for, never for untrusted ones. Today a request can plant one. file_put_contents refuses to change an existing database but creates a new file with any bytes, and strings are binary-safe. A script that saves a form field and then opens it with PDO hands bsqlite a file the client wrote. Tested on 2026-12-31 with build/bhb serve: a POST carrying a SQLite file, saved as planted.db and opened with new PDO('sqlite:planted.db'), printed the file's row.
+- Damage to a file BHB wrote, from the disk, an outside tool or a bug. In Milestone 4 the walk caught a bit flip that the trusted open accepted and that sqlite3 called malformed. Changes to the data itself pass both checks.
+
+Steps:
+
+1. Close the planting path. file_put_contents refuses any write that would leave the file starting with the 16-byte SQLite 3 header, with the same file-error as changing a database. For a replacement, check the first 16 bytes of the new contents. For FILE_APPEND, check the start of the file as it would be after the append, since appending to an empty or short file can complete the header. file_put_contents is the only function that creates files, as BHB has no rename or copy, so afterwards only PDO and the operator can create a database in the data directory.
+2. Check databases outside the request path. Suggested: bhb serve opens each SQLite file in the data directory with checked admission when it starts, and refuses to start if one fails. A database a request creates later is BHB's own. bhb run keeps checked admission, because a script is one process and pays for the walk once.
+3. Switch the request writers of bhb serve to open_rw_trusted_with_key.
+4. Measure Bloodbook over HTTP inserts on both machines, and add a trusted worker to bench/sqlite/run.py. bsqlite alone suggests that on Linux one writer goes from about 65 to 104 inserts per second and eight from about 80 to 377.
+5. If the results hold, the owner records the rule in specifications.md, for example that file functions cannot create a SQLite database and that databases in the data directory are trusted once checked at start. The mechanics move to implementations.md, under Files and allowed folders and SQLite through bsqlite, the cases to tests.yaml, and the figures to benchmarks.md.
+
+Cases for tests.yaml: writing the header as a whole file is refused, two appends of 8 bytes that complete the header are refused, the header later in a file is allowed, and an ordinary file is unaffected. A planted database opened through PDO is no longer possible, because it cannot be written.
+
+What is given up: damage that appears while the server runs reaches bsqlite unchecked until the next start, and may give wrong rows or accept writes to a damaged file. Scripts cannot run PRAGMA integrity_check to look for it.
+
+Open choices:
+
+- Checking at start or with a separate command such as bhb check, and whether a failed database stops the server or only that database.
+- Whether bhb run should trust as well, if command-line scripts become the direction and open databases many times.
+- If Blood resolves issue 1204 by changing open_rw or adding a cheaper check, revisit this.
 
 ### Next
 
-1. On Linux, find out why concurrent writes wait. Inserts there peak at two at a time and get slower at four and eight, while the CPU stays half idle. The Mac does not reproduce it. On a checkout prepared with bin/setup --source, run uv run bench/sqlite/run.py. It downloads v0.0.28 and compares it with the pinned release and with SQLite. If bsqlite alone gets slower with a mostly idle CPU, report it to Blood with that program. If it does not, the cause is in BHB.
-2. Report the scanning result to Blood. A draft is in issues/, which git ignores, and the owner posts issues.
-3. Keep an idle read-only connection open beside the requests, in a separate process. This works around bsqlite rather than measuring it, so it waits until Blood's SQLite settles. An idle connection cut an insert from 17.9 to 5.1 ms in an earlier trial on macOS. On Linux it took single inserts only from 70 to 96 per second. The conditions it must meet are in implementations.md, under Keeping a database open between requests.
-4. Start the next request's process before the request arrives. Each process would still serve one request, so isolation does not change. It could hide most of the 1.4 ms start when requests come one at a time. It will not raise the maximum throughput.
+1. Decide on the recommendation above and implement it.
+2. Keep an idle read-only connection open beside the requests, in a separate process. This works around bsqlite rather than measuring it, so it waits until Blood's SQLite settles. An idle connection cut an insert from 17.9 to 5.1 ms in an earlier trial on macOS. On Linux it took single inserts only from 70 to 96 per second. The conditions it must meet are in implementations.md, under Keeping a database open between requests.
+3. Start the next request's process before the request arrives. Each process would still serve one request, so isolation does not change. It could hide most of the 1.4 ms start when requests come one at a time. It will not raise the maximum throughput.
 
 Relaxing SQLite's synchronous setting is not suggested. It can lose recent commits in a power failure, and on its own it leaves the cost of closing in place. bsqlite has no public option to skip the copy when closing.
 
@@ -40,7 +68,6 @@ A single query can use memory beyond BHB's limit: one cross join reached about 2
 Everything built since the SQLite milestone has only run on macOS.
 
 - Build and run every suite listed in the README, including both fuzzers and tests/file_access.py, because the file functions depend on how each system opens files and refuses links.
-- Run bench/sqlite/run.py, as described in part 1.
 - Check that the launcher for bhb cgi works. bench/apache.py is written for the Apache that ships with macOS and would need its module paths changed. php-fpm has been requested from the admin there. The Mac already answers the main question, so this comparison is optional.
 
 ## 3. Worth deciding soon, built later

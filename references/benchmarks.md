@@ -9,7 +9,7 @@ With Blood 0.0.26:
 - Cold start: BHB starts in about 1 ms, PHP in about 40 ms on the Mac and 19 ms on the Linux machine. BHB is 20 to 30 times as fast to start, in the same range as sh and Perl.
 - Escaped template rendering: on the Mac, BHB renders the 1,000-row table in about 0.45 ms, 8 to 15% ahead of PHP with OPcache, with or without the JIT. On Linux it is level with PHP without the JIT and about 7% behind the tracing JIT.
 - Bloodbook against php -S: PHP is faster on every dynamic page on both machines. One request at a time it is about 5 times as fast on most pages, twice as fast on search and up to 14 times on the form. With eight workers at concurrency 8 it is 3 to 6 times as fast, and 1.5 times on search. BHB starts a fresh process for every request, which PHP does not. BHB uses less memory than PHP with eight workers.
-- Writes: BHB is much slower than PHP. On macOS much of the gap comes from flush settings. On Linux PHP still writes about 16 times as fast, and BHB's concurrent writes get slower beyond two at a time, for reasons not yet known.
+- Writes: BHB is much slower than PHP. On macOS much of the gap comes from flush settings. On Linux PHP still writes about 16 times as fast, and BHB's concurrent writes get slower beyond two at a time. Both come mostly from bsqlite's writer admission, which checks the whole file at every open (see bsqlite without BHB).
 - Behind Apache: php-fpm answers Bloodbook pages far faster than bhb cgi, about 8 to 14 times at concurrency 8 and 3 times on search. bhb cgi is 5 to 14 times as fast as php-cgi on the pages that only read, partly because of a pause in Apache. BHB holds no memory between requests, against 102 MiB for a static php-fpm pool of eight.
 - bsqlite alone takes about 1.4 times as long as SQLite on the Bloodbook search, in v0.0.26 and v0.0.28 alike. A full scan over contacts takes twice as long only because revision has DEFAULT 0, which sends bsqlite down a slow path ([issue 13279](https://github.com/anomalyco/blood/issues/13279)). Without the DEFAULT, bsqlite scans faster than SQLite.
 - Command-line scripts: BHB wins while a script is short. Once running, PHP is 4 to 17 times as fast on the loops measured.
@@ -290,7 +290,7 @@ One request at a time, PHP-1 is 4.7 to 6.9 times as fast as BHB on dynamic pages
 Writes differ from macOS in two ways:
 
 - Linux has no split between a weak and a full flush, yet PHP still writes about 16 times as fast as BHB one at a time, against about 26 times on macOS. Durability settings explain only part of the gap.
-- BHB's writes get slower with concurrency. A separate run of 112 inserts at each level, BHB alone, gave 70, 121, 87 and 85 requests per second at concurrency 1, 2, 4 and 8, with 95th percentiles of 16, 22, 115 and 253 ms. The CPU was only 50 to 60% busy from concurrency 2 upwards, so the requests were mostly waiting. A Python connection kept open on the same database, which stops each request's close from copying the log back, raised single inserts to 96 per second but left the concurrent results unchanged. The likely cause is how writers wait for the lock, either in bsqlite or in BHB's 5-second busy timeout (src/database.blood). It has not been confirmed.
+- BHB's writes get slower with concurrency. A separate run of 112 inserts at each level, BHB alone, gave 70, 121, 87 and 85 requests per second at concurrency 1, 2, 4 and 8, with 95th percentiles of 16, 22, 115 and 253 ms. The CPU was only 50 to 60% busy from concurrency 2 upwards, so the requests were mostly waiting. A Python connection kept open on the same database, which stops each request's close from copying the log back, raised single inserts to 96 per second but left the concurrent results unchanged. Measured later without BHB, the cause is bsqlite's writer admission rather than how writers wait for the lock (see bsqlite without BHB, Linux).
 
 Single-insert results varied between 70 and 122 requests per second across runs.
 
@@ -386,9 +386,36 @@ What this shows:
 
 - The two versions perform alike. Their lock, wait and checkpoint code did not change between them.
 - bsqlite does not gain from more than two processes when each insert reopens the database. At eight processes an insert waits 24 to 28 ms for its turn to begin and spends less than 1 ms writing.
-- Opening for writing takes 3 to 5 ms in bsqlite and 0.2 to 1.2 ms in SQLite.
+- Opening for writing takes 3 to 5 ms in bsqlite and 0.2 to 1.2 ms in SQLite. Most of it is writer admission, measured below.
 - The two runs differ a lot with several processes, more than three times for SQLite at four, so only large differences mean anything.
-- Read in the source, not measured: a waiting writer sleeps for 0.5 ms, then twice as long each time up to 10 ms, and is not woken when the lock is released. That could explain waiting while the CPU is idle, as seen on Linux. On the Mac the processes kept more than one core busy, so this run does not reproduce the Linux result.
+- The kept connections do not compare like for like on macOS. With fullfsync off, bsqlite flushes with F_BARRIERFSYNC and SQLite with a plain fsync, which on macOS orders nothing.
+
+### Linux
+
+The same program on the Linux machine, against SQLite 3.46.1 from Ubuntu's Python, two runs on 2026-12-30. Inserts per second with 1, 2, 4 and 8 processes, reopening for each insert:
+
+- SQLite: 190 to 196, 264 to 275, 310 to 323 and 328 to 369
+- v0.0.26: 61 to 63, 80 to 83, 76 to 79 and 76 to 79
+- v0.0.28: 64 to 65, 84 to 91, 82 to 83 and 80 to 81
+- v0.0.28 with open_rw_trusted, one run: 104, 247, 323 and 377, against 200, 228, 294 and 352 for SQLite in the same run
+
+With one connection kept open per process, v0.0.28 gives 460 to 560 and SQLite 470 to 740.
+
+With one process and v0.0.28, an insert spends 8.9 ms opening against 0.7 ms in SQLite, 3.2 ms committing in both, and 3.2 ms closing against 1.1 ms. One process keeps about 64% of a core busy, so the opening is computation.
+
+### Writer admission
+
+open_rw walks every B-tree page and the free list before the first statement, and open_rw_trusted skips that walk. A standalone program built a WAL database of contacts with two indexes, then 50 times opened it, inserted one row in BEGIN IMMEDIATE and closed it. Mean milliseconds to open, Linux and then Mac, at 208,896, 1,585,152 and 15,634,432 bytes:
+
+- open_rw: 0.9 to 1.6 and 1.3, 3.4 to 5.8 and 3.4 to 4.5, 33 and 11
+- open_rw_trusted: 0.5 and 0.8, 0.6 and 0.8, 0.5 and 0.6
+- SQLite, through Python: 0.9 and 0.9, 0.5 and 0.9, 0.4 and 0.8
+
+The walk costs about 2 ms per MB on Linux and 1.6 ms per MB on the Mac, consistent with 0.82 ms for 516 KB in Milestone 4. Insert and close cost the same with either constructor. On both machines, a writer that kept its connection waited at most 74 µs to begin while another process looped on open_rw against the largest file, so the walk does not hold the write lock. Why concurrent open_rw writers queue is not known.
+
+With open_rw_trusted, one Linux writer opens in 1.0 ms against 0.7, commits in 4.1 ms against 3.1 and closes in 4.3 ms against 1.1. strace counts 4.9 ms of disk flushes per insert against 3.3 ms in SQLite: bsqlite calls fsync four times and fdatasync once where SQLite calls fdatasync five times, and it also syncs the folder after removing the log, which SQLite does not.
+
+Read in the source, not measured: a waiting writer sleeps for 0.5 ms, then twice as long each time up to 10 ms, and is not woken when the lock is released. The trusted results above leave nothing for this to explain.
 
 ## 6. Command-line scripts
 

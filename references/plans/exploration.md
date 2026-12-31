@@ -8,7 +8,7 @@ Work in progress. This file orders the work that follows the first version. Scop
 - Bloodbook uses functions for its queries and validation and shows a useful message for a duplicate note or a database error.
 - bhb cgi exists as an experiment and has been compared with php-cgi and php-fpm behind Apache on the Mac.
 - Databases live in data/sqlite, which only PDO can reach.
-- Until Blood is predictable, work is limited to bug fixes, security fixes, Blood upgrades and measurements. Parts 1 and 2 fit that. Parts 3 and 4 need a decision from the owner first.
+- Until Blood is predictable, work is limited to bug fixes, security fixes, Blood upgrades and measurements, and the owner admitted the database processes of part 1 as an experiment. Parts 1 and 2 fit that. Parts 3 and 4 need a decision from the owner first.
 
 ## 1. Database performance
 
@@ -37,27 +37,42 @@ It replaced two holes in the earlier protection, which sniffed for the SQLite he
 
 Outside data/sqlite, a SQLite header and names ending in -wal, -shm or -journal are now ordinary data. The header check, the name reservation and the companion checks were removed.
 
-### Next: reused request processes or trusted writers
+### Next: database processes
 
-The owner is open to giving up one process per request. Trusted writers and kept connections only help the web server: bhb run opens a database once per script either way.
+The write problem is a web-server problem. bhb run opens a database once per script, so command-line scripts gain nothing from any option below, and their cost is the price of each commit. The web server pays for opening and closing a database on every request, because every request is a new process. Three ways out were weighed:
 
-- Trusted writers remove writer admission, about 2 ms of the 17.9 ms Bloodbook insert on the Mac. They would need a check of every database at server start, and damage appearing while the server runs would reach writers unchecked.
-- Reused workers, as in php-fpm, keep each worker's connections and compiled files across requests, with a fresh BHB state per request. They remove the 1.4 ms start, the open and the 8.3 ms close. Each worker opens with the full check once, so nothing needs trusting. bsqlite alone did 1,500 to 3,700 inserts per second with kept connections on the Mac against about 200 when reopening. The list page might fall from 3.3 to about 1.2 ms, against 0.6 to 0.9 ms for php -S. These are estimates from separate experiments.
-- What reuse gives up is isolation between requests. A request that exploits a hole in Blood's memory-safety checks could reach later requests' input and responses. A crash or timeout kills a worker holding open connections. Workers would need recycling after a number of requests and fresh hash keys per request. The specification's one process per request would change, though each request could still start from a fresh state.
-- A separate process keeping one idle connection beside the requests, the earlier idea, keeps isolation but needs the most supervision for a partial gain, and reads do not get faster.
-- Starting the next request's process before the request arrives could hide most of the 1.4 ms start when requests come one at a time, without raising maximum throughput. Reused workers would make it unnecessary.
+- Trusted writers skip writer admission, about 2 ms of the 17.9 ms Bloodbook insert on the Mac. They need a check of every database at server start, and damage appearing while the server runs reaches writers unchecked.
+- Reused workers, as in php-fpm, keep each worker's connections and compiled files across requests. They also remove the 1.4 ms start, so reads gain too: the list page might fall from 3.3 to about 1.2 ms, against 0.6 to 0.9 ms for php -S. They give up isolation between requests: a request that exploits a hole in Blood's memory-safety checks could reach later requests' input and responses.
+- Database processes keep one process per request for the interpreter and move the connections into a few long-lived processes that only run SQL. This is how PHP has long worked with MySQL or PostgreSQL, and close to privilege separation in OpenSSH or Chromium: short-lived processes ask a small long-lived one for a narrow set of operations.
 
-Steps:
+Recommended: database processes. They keep the specification's one process per request, where request input is parsed, and remove the open, the close and most of the commit cost. Each database is opened with full writer admission once per database process, so nothing needs trusting. Estimated from separate experiments, a Bloodbook insert could fall from 17.9 to about 3.5 ms. Reads gain little, about 0.4 ms of opening and closing a reader, because the process start and the compile remain.
 
-1. Prototype bhb serve with reused workers that keep their database connections and compiled files, recycled after a fixed number of requests, behind an option so the current mode stays the default.
-2. Measure Bloodbook over HTTP on the Mac against the current mode and php -S. Development stays on the Mac for now.
-3. The owner decides between reuse, trusted writers or neither. The figures move to benchmarks.md and the decision to specifications.md and implementations.md.
+Shape:
+
+- bhb serve --database-processes starts eight database processes, one per request slot, supervised by the server. The server's own process never runs bsqlite: it must not crash or stall, it runs threads, and BHB changes directory before opening a database.
+- Each database process is single-threaded, keeps its connections and serves one request at a time over a private Unix socket. One shared process would serialise all database work, and one request's open transaction could block the others.
+- The protocol is narrow: open a database by name, check a statement, run a statement and return its rows, change count and last insert id, begin, commit, roll back, and end the request, which rolls back anything left open. Rows are already read in full on execute, so each statement is one round trip.
+- A database process checks before each request that each database is still the same file, limits the size of a result, and is killed and restarted after a crash or when a call outlives its deadline. This gives the safety gap below a remedy: a runaway query can be stopped without touching other requests.
+- bhb run and bhb cgi keep opening databases themselves.
+
+Blood suggests a cleaner seam than PHP's extensions. Database access becomes an effect: the evaluator asks a database service, and the host provides either a local handler that calls bsqlite, as today, or a remote one that talks to a database process. The evaluator does not change between modes, and tests can provide a handler of their own. Linear values can make each request's session impossible to leave open.
+
+Costs: a protocol and supervision code, probably the largest addition since the web server. A killed database process may hold a transaction, so recovery after a forced kill needs its own test. The write-ahead log stays beside each database while the server runs, so copying a database out needs its -wal file too.
+
+Iterations:
+
+1. Move database access behind a service with a local handler. No behaviour changes, and every suite passes.
+2. Add the database processes, the remote handler and --database-processes, with tests for both modes: the suite under the option, a killed database process, a replaced database file and a runaway query.
+3. Measure Bloodbook over HTTP on the Mac in both modes against php -S, and record the figures in benchmarks.md.
+4. The owner decides. If the option wins it becomes the default and the old mode goes. Reused workers stay possible later if reads matter, and the two do not conflict.
+
+Development stays on the Mac for now.
 
 Relaxing SQLite's synchronous setting is not suggested. It can lose recent commits in a power failure, and on its own it leaves the cost of closing in place. bsqlite has no public option to skip the copy when closing.
 
 ### Safety gap
 
-A single query can use memory beyond BHB's limit: one cross join reached about 221 MiB against a limit of 128 MiB. Nothing inside the process can interrupt it, so it runs until the server's 30-second deadline. For development this is acceptable. Production needs a limit from the operating system or from bsqlite.
+A single query can use memory beyond BHB's limit: one cross join reached about 221 MiB against a limit of 128 MiB. Nothing inside the process can interrupt it, so it runs until the server's 30-second deadline. For development this is acceptable. Production needs a limit from the operating system or from bsqlite. With database processes, the server can kill the one running the query, and a memory limit on those processes would no longer affect the interpreter.
 
 ## 2. The next occasion on Linux
 
@@ -69,7 +84,7 @@ Everything built since the SQLite milestone has only run on macOS.
 ## 3. Worth deciding soon, built later
 
 - Sessions, cookies and CSRF protection. They are deferred, and they are what separates Bloodbook from an application more than one person can safely use. They also need a source of random tokens, which BHB does not have.
-- What the comparison with php-fpm means for web pages. php-fpm answers most Bloodbook pages 8 to 14 times as fast behind the same Apache. BHB holds no memory between requests and starts a new process for each one. Reusing processes would remove the 1.4 ms start, but it goes against the decision that each request runs in a process of its own, and would not be enough to win: without the start, the Bloodbook list would take about 1.9 ms, against 0.6 to 0.9 ms for php -S. Suggested: keep one process per request and do not compete on speed for web pages.
+- What the comparison with php-fpm means for web pages. php-fpm answers most Bloodbook pages 8 to 14 times as fast behind the same Apache. BHB holds no memory between requests and starts a new process for each one. Reusing processes would remove the 1.4 ms start, but it goes against the decision that each request runs in a process of its own, and would not be enough to win: without the start, the Bloodbook list would take about 1.9 ms, against 0.6 to 0.9 ms for php -S. Suggested: keep one process per request and do not compete on speed for web pages. Part 1's database processes take the write cost out of this without reusing request processes.
 
 ## 4. Likely direction: command-line scripts
 

@@ -13,7 +13,6 @@ priv fn socket_directory(root: std.os.DirFd, data: Option<std.sys.FileId>) -> st
 }
 
 priv fn remove_sockets(dir: str) needs { std.os.Libc } {
-    if dir.is_empty() { return }
     for i in 0..8 { std.os.unlink_bytes_quiet("$dir/$i") }
     std.os.rmdir_bytes(dir) ?? ()
 }
@@ -73,7 +72,6 @@ priv fn stop_database(move child: DatabaseChild) needs { std.sys.Process } {
 }
 
 priv fn supervise(settings: ServerSettings) needs { std.sys.Process, std.sys.Clock, std.os.Libc, Supervision } {
-    if settings.sockets.is_empty() { return }
     let children = Vec.new_linear<DatabaseChild>()
     defer Vec.drain_with(move children) { move child => stop_database(move child) }
     while !Supervision.stopping() {

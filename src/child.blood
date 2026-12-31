@@ -1,16 +1,13 @@
 namespace bhb
 
-priv fn run_page(fd: std.os.Fd, app: str, data: str, req: WebInput, mut names: Vec<str>, socket: str = "")
-    -> State needs { std.sys.Clock, std.sys.Random, std.sys.Fs, std.os.Libc, Directory } fails { Error, std.sys.IoError, std.os.Errno } {
-    let seed = std.crypto.SipKey.random()?
-    let (source, tree) = compile_entry(fd, app, data, seed, mut names)?
-    let st = if socket.is_empty() || !tree.has_database { run_program(source, tree, COLLECTION_INTERVAL, req)? }
-        else { remote_page(source, tree, req, socket)? }
+priv fn evaluate_page(source: [u8], tree: Program, req: WebInput)
+    -> State needs { std.sys.Clock, std.os.Libc, Database } fails { Error } {
+    let st = evaluate(source, tree, COLLECTION_INTERVAL, req)?
     if st.status < 200 { fail type_error(1, "an informational status requires a final response") }
     st
 }
 
-priv fn child() -> u8 needs { std.sys.Stdio, std.sys.Clock, std.sys.Fs, std.sys.Random, std.os.Libc, Directory }
+priv fn child() -> u8 needs { std.sys.Stdio, std.sys.Clock, std.sys.Fs, std.sys.Random, std.os.Libc }
     fails { std.sys.IoError, BadFrame } {
     let input = std.bytes.Bytes.new()
     while std.sys.Stdio.read_in(mut input)? > 0 {
@@ -23,7 +20,8 @@ priv fn child() -> u8 needs { std.sys.Stdio, std.sys.Clock, std.sys.Fs, std.sys.
         defer std.os.DirFd.close_quiet(move root)
         let fd = open_include(root, req.script, data_identity(root, data)?, 1, true)?
         defer std.sys.Fs.close_quiet(move fd)
-        run_page(fd, app, data, req, mut names, socket)?
+        let (source, tree) = compile_entry(fd, app, data, std.crypto.SipKey.random()?, mut names)?
+        remote_page(source, tree, req, socket)?
     } catch {
         Error { line, category, message, .. } => {
             let frame = encode_error(names[line >> 32], Error { line, category, message })

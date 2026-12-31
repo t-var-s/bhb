@@ -68,7 +68,10 @@ priv fn cgi_page(method: str) -> http.Response
     let content_type = std.sys.Env.var("CONTENT_TYPE") ?? ""
     if validate_input(method == "POST", content_type, query, req.body, mut req.form) is .Some(error) { return error }
     let names: Vec<str> = [script.clone()]
-    let st = run_page(fd, app, data, req, mut names) catch {
+    let st = try {
+        let (source, tree) = compile_entry(fd, app, data, std.crypto.SipKey.random()?, mut names)?
+        provide { LocalDatabase(tree.data, tree.seed) } { evaluate_page(source, tree, req)? }
+    } catch {
         Error { line, category, message, .. } => return developer_error(category, names[line >> 32], line & 0xffffffff, message),
         std.os.Errno { .. } | std.sys.IoError { .. } => return developer_error("worker-error", script, 1, "Request process failed"),
     }

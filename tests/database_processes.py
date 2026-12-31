@@ -90,8 +90,7 @@ def writer_admission(app, args):
 
 
 def exercise(app):
-    args = SimpleNamespace(bhb=Path(__file__).resolve().parents[1] / "build/bhb",
-                           database_processes=True, timeout=35)
+    args = SimpleNamespace(bhb=Path(__file__).resolve().parents[1] / "build/bhb", timeout=35)
     file = app / "data/sqlite/app.db"
     file.parent.mkdir(parents=True)
     writer_admission(app, args)
@@ -255,6 +254,8 @@ def exercise(app):
 
         pid = slots(proc)[0][0]
         os.kill(pid, signal.SIGSTOP)
+        (app / "plain.bhb").write_text("<?php echo 'ok';")
+        fetch("plain", b"ok")
         start = time.monotonic()
         body = fetch("read", None, 500)
         elapsed = time.monotonic() - start

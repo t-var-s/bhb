@@ -8,10 +8,11 @@ With Blood 0.0.26:
 
 - Cold start: BHB starts in about 1 ms, PHP in about 40 ms on the Mac and 19 ms on the Linux machine. BHB is 20 to 30 times as fast to start, in the same range as sh and Perl.
 - Escaped template rendering: on the Mac, BHB renders the 1,000-row table in about 0.45 ms, 8 to 15% ahead of PHP with OPcache, with or without the JIT. On Linux it is level with PHP without the JIT and about 7% behind the tracing JIT.
-- Bloodbook against php -S: PHP is faster on every dynamic page on both machines. One request at a time it is about 5 times as fast on most pages, twice as fast on search and up to 14 times on the form. With eight workers at concurrency 8 it is 3 to 6 times as fast, and 1.5 times on search. BHB starts a fresh process for every request, which PHP does not. BHB uses less memory than PHP with eight workers.
-- Writes: BHB is much slower than PHP. On macOS much of the gap comes from flush settings. On Linux PHP still writes about 16 times as fast, and BHB's concurrent writes get slower beyond two at a time. Both come mostly from bsqlite's writer admission, which checks the whole file at every open (see bsqlite without BHB).
-- On the Mac at eight clients, Bloodbook served 191 inserts/s with BHB, 1,074 with --database-processes and 2,294 with PHP-8. Checking the file in full before keeping a lightly checked writer raised the experimental server from 219 inserts/s and cut p95 from 192 to 13 ms. Damage in place can go unnoticed until the next full check. The earlier experiment measured 72 MiB idle after inserts against 5 MiB for BHB.
-- Behind Apache: php-fpm answers Bloodbook pages far faster than bhb cgi, about 8 to 14 times at concurrency 8 and 3 times on search. bhb cgi is 5 to 14 times as fast as php-cgi on the pages that only read, partly because of a pause in Apache. BHB holds no memory between requests, against 102 MiB for a static php-fpm pool of eight.
+- bhb serve now keeps SQLite connections in eight database processes and still starts a fresh interpreter for each dynamic request. On the Mac with eight clients, Bloodbook served 1,717 lists/s, up from 1,498 when each request opened its own database. PHP with eight workers served 4,962 lists/s.
+- With the same eight clients, Bloodbook rose from 191 to 1,074 inserts/s and from 195 to 964 updates/s. PHP-8 served 2,294 inserts/s and 2,910 updates/s. Opening and closing a writer in every request used to cost BHB a full file check and often a checkpoint with a full disk flush.
+- The first version with database processes managed only 219 inserts/s at eight clients. Checking the file in full before keeping a lightly checked writer raised that to 1,074 and cut p95 from 192 to 13 ms. Damage in place can go unnoticed until the next full check. The earlier experiment measured 72 MiB idle after inserts against 5 MiB when each request opened its own database.
+- The Linux figures are for the old server. PHP wrote about 16 times as fast there, and BHB's concurrent writes slowed down beyond two at a time, mostly because of bsqlite's full file check at every writer open (see bsqlite without BHB).
+- Behind Apache: php-fpm answers Bloodbook pages far faster than bhb cgi, about 8 to 14 times at concurrency 8 and 3 times on search. bhb cgi is 5 to 14 times as fast as php-cgi on the pages that only read, partly because of a pause in Apache. bhb cgi holds no memory between requests, against 102 MiB for a static php-fpm pool of eight.
 - bsqlite alone takes about 1.4 times as long as SQLite on the Bloodbook search, in v0.0.26 and v0.0.28 alike. A full scan over contacts takes twice as long only because revision has DEFAULT 0, which sends bsqlite down a slow path ([issue 13279](https://github.com/anomalyco/blood/issues/13279)). Without the DEFAULT, bsqlite scans faster than SQLite.
 - Command-line scripts: BHB wins while a script is short. Once running, PHP is 4 to 17 times as fast on the loops measured.
 
@@ -307,6 +308,8 @@ Two queries previously opened and closed four readers. Sharing one within a requ
 
 ### With database processes
 
+Plain bhb serve now keeps connections as BHB-DP did here, with the lighter writer checks measured in the next section.
+
 On the Mac, keeping connections made the largest difference with one client. BHB-DP served about seven times as many writes as BHB and about 30% more list and JSON requests. With eight clients it served 16% more inserts and 18% more updates, but the slowest writes took longer. PHP-8 still served every dynamic page faster than either BHB server at both loads. The new form runs no query and was slightly slower with BHB-DP, within the variation between rounds. BHB-DP beat PHP-8F on sequential writes and lost to it with eight clients.
 
 These runs used the Apple M4 on macOS 27.3.1, the release build at ba5cc21 with Blood 0.0.26 and PHP 8.6.1 on 2026-12-31. BHB-DP adds --database-processes to bhb serve. It keeps eight database processes and still starts an interpreter per dynamic request. PHP-1, PHP-8 and PHP-8F use the settings above, including CLI OPcache without JIT. Of the PHP servers only PHP-8F requests full checkpoint flushes. It still uses a weaker commit flush than bsqlite.
@@ -529,6 +532,8 @@ For startup, 30 pairs alternated launch order on the same prepared seed with war
 - BHB-DP announced the port in 15.30 ± 0.75 (14.43–16.32) ms and completed the first list in 18.87 ± 0.76 (18.01–20.11) ms from launch.
 
 ### With lightly checked writers in database processes
+
+Plain bhb serve now works as BHB-DP did here, and BHB in these results means the old server that opened databases in each request.
 
 At eight clients BHB-DP went from 219 to 1,074 inserts/s and from 221 to 964 updates/s. Insert p95 fell from 191.6 to 13.3 ms and update p95 from 165.4 to 21.9 ms. At two clients inserts rose from 223 to 555 per second and updates from 229 to 611. Both rates peaked at four clients, up from 217 to 1,141 inserts/s and from 225 to 1,040 updates/s. Sequential rates changed little, from 359 to 357 inserts/s and from 361 to 352 updates/s. The list went from 418 to 409 requests/s at one client and from 1,706 to 1,717 at eight. PHP-8 was still about twice as fast on inserts and three times as fast on updates at eight. PHP-8F also averaged more writes at eight, with more variation between rounds.
 

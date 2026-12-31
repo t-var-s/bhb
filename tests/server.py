@@ -21,8 +21,7 @@ def server_case(case):
 
 @contextlib.contextmanager
 def running_server(app, args):
-    options = ["--database-processes"] if args.database_processes else []
-    proc = subprocess.Popen([args.bhb, "serve", app, "--port", "0", *options], cwd=app.parent,
+    proc = subprocess.Popen([args.bhb, "serve", app, "--port", "0"], cwd=app.parent,
                             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                             stderr=subprocess.PIPE, start_new_session=True)
     try:
@@ -67,7 +66,9 @@ def check_response(response, expect):
     for key, value in expect.get("headers", {}).items():
         if headers.get(key.lower()) != value:
             return f"expected {key} {value!r}, received {headers!r}"
-    for text in expect.get("output_includes", []) + ([expect["error"]] if "error" in expect else []):
+    if "error" in expect and f'<pre>{expect["error"]} in '.encode() not in body:
+        return f"expected {expect['error']}, received {body[:300]!r}"
+    for text in expect.get("output_includes", []):
         if text.encode() not in body:
             return f"missing {text!r} in {body[:300]!r}"
     for text in expect.get("output_excludes", []):
@@ -106,6 +107,28 @@ def concurrent_requests(app, request_page, proc, kill, timeout):
         return check_response(slow.result(), expected) or check_response(request_page(path="/ok.bhb"), {"output": "ok"})
 
 
+def concurrent_writers(app, timeout, write):
+    path = app / "data/sqlite/app.db"
+    path.parent.mkdir()
+    with contextlib.closing(sqlite3.connect(path)) as db:
+        db.execute("CREATE TABLE t (v INTEGER)")
+    start = threading.Barrier(2, timeout=timeout)
+
+    def ready():
+        start.wait()
+        return write()
+
+    with concurrent.futures.ThreadPoolExecutor(2) as pool:
+        results = [pool.submit(ready) for _ in range(2)]
+        for result in results:
+            if problem := result.result():
+                return problem
+    with contextlib.closing(sqlite3.connect(path)) as db:
+        rows = db.execute("SELECT v FROM t").fetchall()
+        if rows != [(1,), (1,)]:
+            return f"expected two committed writes, received {rows!r}"
+
+
 def run_server_case(case, app, args, matches_time):
     name = case["id"]
     entry = app / "index.bhb"
@@ -114,26 +137,7 @@ def run_server_case(case, app, args, matches_time):
             return request(port, args.timeout, **kwargs)
 
         if name == "sqlite.concurrent_writers_both_succeed":
-            path = app / "data/sqlite/app.db"
-            path.parent.mkdir()
-            with contextlib.closing(sqlite3.connect(path)) as db:
-                db.execute("CREATE TABLE t (v INTEGER)")
-            start = threading.Barrier(2, timeout=args.timeout)
-
-            def write():
-                start.wait()
-                return fetch()
-
-            with concurrent.futures.ThreadPoolExecutor(2) as pool:
-                results = [pool.submit(write) for _ in range(2)]
-                for result in results:
-                    if problem := check_response(result.result(), case["expect"]):
-                        return problem
-            with contextlib.closing(sqlite3.connect(path)) as db:
-                rows = db.execute("SELECT v FROM t").fetchall()
-                if rows != [(1,), (1,)]:
-                    return f"expected two committed writes, received {rows!r}"
-            return None
+            return concurrent_writers(app, args.timeout, lambda: check_response(fetch(), case["expect"]))
         if name == "serve.listens_on_localhost_only":
             sockets = subprocess.run(["lsof", "-nP", "-a", "-p", str(proc.pid), "-iTCP", "-sTCP:LISTEN", "-Fn"],
                                      capture_output=True, timeout=args.timeout, check=True)

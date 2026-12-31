@@ -55,12 +55,18 @@ test "database results retain typed cells and reject damaged or mismatched frame
     assert budget.bytes == after.bytes && budget.writer_bytes == after.writer_bytes && budget.steps == after.steps
 }
 
-test "the worker frame bounds the optional private socket path" {
+priv fn worker_frame(socket: str) -> std.bytes.Bytes {
     let frame = std.bytes.Bytes.new()
     frame.push_u32_be(MAGIC)
-    for p in ["/app", "/data", "/tmp/bhb-1/0", "index.bhb", "GET"] { part(mut frame, p) }
+    for p in ["/app", "/data", socket.clone(), "index.bhb", "GET"] { part(mut frame, p) }
     word(mut frame, 0)
     for p in ["/", "", ""] { part(mut frame, p) }
+    frame
+}
+
+test "the worker frame requires a bounded absolute private socket path" {
+    for path in ["", "relative", "/tmp/a\x00b"] { assert (try decode_request(worker_frame(path))) is .Err(_) }
+    let frame = worker_frame("/tmp/bhb-1/0")
     let (_, _, socket, req) = decode_request(frame)?
     assert socket == "/tmp/bhb-1/0" && req.script == "index.bhb"
     for i in 0..frame.len() { assert (try decode_request(frame.view_range(0, i))) is .Err(_) }

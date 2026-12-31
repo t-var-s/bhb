@@ -66,14 +66,13 @@ priv fn route(settings: ServerSettings, req: http.Request, direct: bool) -> http
     let slot = Activity.enter()
     if slot >= 8 { return http.Response.text(503, "Server busy") }
     defer Activity.leave(slot)
-    let remote = !settings.sockets.is_empty()
-    let socket = if remote { "${settings.sockets}/$slot" } else { "" }
+    let socket = "${settings.sockets}/$slot"
     let restart = true
     let answer = send_job(settings, req, name, form, data.is_some(), socket, mut restart) catch {
         std.sys.IoError { kind: .TimedOut, .. } => developer_error("time-limit", name, 1, "Request exceeded 30 seconds"),
         BadFrame {} | std.sys.IoError { .. } => developer_error("worker-error", name, 1, "Request process failed"),
     }
-    if remote && restart {
+    if restart {
         Supervision.restart(slot)
         let _ = wait_ready(1u64 << slot)
     }
@@ -158,7 +157,7 @@ priv fn serve(settings: ServerSettings, port: u16)
             let supervisor = fork { supervise(settings) }
             defer supervisor.join_ok()
             defer Supervision.stop()
-            if !settings.sockets.is_empty() && !wait_ready(255) { fail std.sys.io(.TimedOut, settings.sockets) }
+            if !wait_ready(255) { fail std.sys.io(.TimedOut, settings.sockets) }
             let (server, handle) = http.BoundServer.bind(http.ServerConfig { port, config, max_conns: 128 })?
             defer handle.release()
             let task = fork { pool.run() }
@@ -177,11 +176,9 @@ priv fn server_command(args: Vec<str>) -> u8
     if args.len() < 2 || args[1].is_empty() { return report("bhb: expected application directory", 2) }
     let app = absolute_path(args[1]) ?? return report("bhb: cannot resolve application directory", 2)
     let data = std.path.join(app, "data")
-    let processes = false
     let port: u64 = 8080
     let i: u64 = 2
     while i < args.len() {
-        if args[i] == "--database-processes" { processes = true; i += 1; continue }
         if i + 1 == args.len() || args[i + 1].is_empty() { return report("bhb: missing option value", 2) }
         if args[i] == "--port" {
             port = std.num.parse_u64(args[i + 1]) ?? NONE
@@ -200,13 +197,13 @@ priv fn server_command(args: Vec<str>) -> u8
     let path = raw.to_str() ?? return report("bhb: invalid executable path", 2)
     let exe = if path.contains("/") { path.clone() } else { std.sys.which(path, .BinaryOnly) ?? path.clone() }
     let binary = absolute_path(exe) ?? return report("bhb: cannot resolve executable", 2)
-    let sockets = if processes {
-        socket_directory(root, id) catch { _ => return report("bhb: cannot create private socket directory outside application and data", 2) }
-    } else { "" }
+    let sockets = socket_directory(root, id) catch {
+        _ => return report("bhb: cannot create private socket directory outside application and data", 2)
+    }
     let settings = ServerSettings { binary, app, data, sockets }
     defer remove_sockets(settings.sockets)
     serve(settings, port.to_u16()) catch {
-        std.sys.IoError { kind: .TimedOut, .. } if processes => return report("bhb: database processes did not start", 2),
+        std.sys.IoError { kind: .TimedOut, .. } => return report("bhb: database processes did not start", 2),
         std.sys.IoError { kind, .. } => return report("bhb: cannot serve 127.0.0.1:$port ($kind), check whether the port is in use", 2),
         _ => return report("bhb: server configuration failed", 2),
     }

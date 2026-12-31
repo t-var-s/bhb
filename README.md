@@ -20,7 +20,7 @@ BHB is not PHP and does not yet run PHP files. It escapes HTML by default, stops
 - It renders HTML about as fast as PHP with OPcache.
 - PHP serves web pages several times faster when it stays running, as it does with php-fpm. BHB starts a new process for every request, and there is no bhb-fpm.
 - PHP is also faster at long loops and calculations, so BHB's fast start pays off in short scripts.
-- Database access is slower than in PHP, especially writes, since Blood's own SQLite is still fresh.
+- bhb serve keeps SQLite connections open in its own database processes. On the Mac with eight clients, PHP serves about twice as many Bloodbook inserts and three times as many updates per second.
 
 Every result and its conditions are in [references/benchmarks.md](references/benchmarks.md).
 
@@ -82,7 +82,9 @@ run renders one template to standard output. serve starts a web server for devel
 
 Ordinary files in the served directory are sent to the browser as they are, so only serve a directory meant for it. Keep private files in the data directory, which is never served. It is the folder named data inside the application, unless --data DIR says otherwise.
 
-Create the data directory before using files or SQLite. Databases go in its sqlite folder, which BHB creates on first use, so sqlite:app.db below means data/sqlite/app.db. This page creates a table on first use and lists the latest notes.
+Create the data directory before using files or SQLite. Databases go in its sqlite folder, which BHB creates on first use, so sqlite:app.db below means data/sqlite/app.db. bhb serve keeps connections open between requests. Stop the server before replacing or repairing a database file. Damage to a file can go unnoticed until the server restarts.
+
+This page creates a table on first use and lists the latest notes.
 
 ~~~php
 <?php
@@ -118,18 +120,20 @@ To compare the speed of both versions, see [references/benchmarks.md](references
 
 ## Test
 
-The tests need [uv](https://docs.astral.sh/uv/), lsof and pgrep. Server cases start and stop BHB on a free loopback port. The second command also needs PHP 8.3 or later with php-cgi: it checks the expectations themselves against the official PHP.
+The tests need [uv](https://docs.astral.sh/uv/), lsof and pgrep. Server cases start and stop BHB on a free loopback port. The first two commands check the same PDO cases through bhb run and bhb serve. The third checks the expectations against PHP itself and needs PHP 8.3 or later with php-cgi.
 
 ```sh
 uv run tests/run.py
+uv run tests/run.py --pdo-http
 uv run tests/run.py --target php
 bin/blood test
+uv run tests/database_processes.py
 uv run tests/generate.py --seed 1 --count 1000
 uv run tests/mutate.py --seconds 30
 uv run tests/file_access.py
 ```
 
-The last three go further. generate.py writes random programs with calls, loops and exceptions and compares BHB with PHP. mutate.py damages programs and checks that BHB never crashes. file_access.py swaps folders for links while scripts read and write, and checks that nothing outside the data folder is touched.
+database_processes.py checks isolation, recovery and shutdown on the Mac. generate.py writes random programs with calls, loops and exceptions and compares BHB with PHP. mutate.py damages programs and checks that BHB never crashes. file_access.py swaps folders for links while scripts read and write, and checks that nothing outside the data folder is touched.
 
 ## Where things are
 

@@ -53,8 +53,9 @@ priv fn unavailable(line: u64) -> Error {
     Error { line, category: "database-unavailable", message: "Database process failed" }
 }
 
-priv fn remote_call(fd: std.os.Fd, op: u64, conn: u64, text: str, write: bool, count: u64, params: Vec<SqlParameter>,
+priv fn remote_call(socket: Option<std.os.Fd>, op: u64, conn: u64, text: str, write: bool, count: u64, params: Vec<SqlParameter>,
     mut budget: DatabaseBudget, line: u64) -> DatabaseReply needs { std.os.Libc } fails { Error } {
+    let .Some(fd) = socket else { fail unavailable(line) }
     let frame = encode_call(op, conn, text, write, count, params, budget)
     let result = try {
         send_frame(fd, frame, budget.deadline)?
@@ -67,15 +68,21 @@ priv fn remote_call(fd: std.os.Fd, op: u64, conn: u64, text: str, write: bool, c
     result?
 }
 
-priv fn end_remote(move fd: std.os.Fd, ended: std.sync.Atomic<u64>, deadline: u64) needs { std.os.Libc } {
-    defer std.os.close_quiet(move fd)
+priv fn end_remote(move fd: Option<std.os.Fd>, ended: std.sync.Atomic<u64>, deadline: u64) needs { std.os.Libc } {
+    defer {
+        match move fd {
+            .Some(socket) => std.os.close_quiet(move socket),
+            .None => (),
+        }
+    }
+    if fd.is_none() { return }
     let budget = DatabaseBudget { bytes: 0, steps: 0, deadline }
     if (try remote_call(fd, SQL_END, 0, "", false, 0, [], mut budget, 1)) is .Ok(_) {
         ended.store(1, .Release)
     }
 }
 
-priv layer RemoteDatabase(move fd: std.os.Fd, ended: std.sync.Atomic<u64>, deadline: u64): Database needs { std.os.Libc } {
+priv layer RemoteDatabase(move fd: Option<std.os.Fd>, ended: std.sync.Atomic<u64>, deadline: u64): Database needs { std.os.Libc } {
     defer end_remote(move fd, ended, deadline)
 
     fn open(name: str, budget: DatabaseBudget, line: u64) -> u64 fails { Error } {
@@ -106,17 +113,19 @@ priv layer RemoteDatabase(move fd: std.os.Fd, ended: std.sync.Atomic<u64>, deadl
 priv fn remote_page(source: [u8], tree: Program, req: WebInput, socket: str)
     -> State needs { std.sys.Clock, std.os.Libc } fails { Error } {
     let deadline = std.perf.now_ns() + 24_000_000_000
-    let fd = std.os.unix_connect_nonblocking(socket) ?? fail unavailable(1)
+    let fd: Option<std.os.Fd> = if tree.has_database {
+        .Some(std.os.unix_connect_nonblocking(socket) ?? fail unavailable(1))
+    } else { .None }
     let ended = std.sync.Atomic.new<u64>(0)
     evaluate_remote(source, tree, req, move fd, ended, deadline)?
 }
 
-priv fn evaluate_remote(source: [u8], tree: Program, req: WebInput, move fd: std.os.Fd, ended: std.sync.Atomic<u64>, deadline: u64)
+priv fn evaluate_remote(source: [u8], tree: Program, req: WebInput, move fd: Option<std.os.Fd>, ended: std.sync.Atomic<u64>, deadline: u64)
     -> State needs { std.sys.Clock, std.os.Libc } fails { Error } {
     let result = provide { RemoteDatabase(move fd, ended, deadline) } {
-        try evaluate(source, tree, COLLECTION_INTERVAL, req)
+        try evaluate_page(source, tree, req)
     }
-    if ended.load(.Acquire) == 0 {
+    if tree.has_database && ended.load(.Acquire) == 0 {
         database_deadline(deadline, 1)?
         fail unavailable(1)
     }

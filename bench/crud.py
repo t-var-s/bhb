@@ -1,4 +1,4 @@
-"""Run Bloodbook against the local BHB server and two PHP development servers."""
+"""Run Bloodbook against the local BHB server and three PHP development servers."""
 import argparse
 import contextlib
 import csv
@@ -20,7 +20,7 @@ from urllib.parse import urlencode
 HERE = Path(__file__).resolve().parent
 APP = HERE / 'crud'
 DB = 'sqlite/bloodbook.db'
-SIDE = ('BHB', 'BHB-DP', 'PHP-1', 'PHP-8', 'PHP-8F')
+SIDE = ('BHB', 'PHP-1', 'PHP-8', 'PHP-8F')
 FORM = {'name': 'Inês O\'Neil & <Luz>', 'email': 'ines@example.org',
         'company': 'Café "North"', 'phone': '+351 234 567 890'}
 READS = {'CSS': '/style.css', 'list': '/', 'search': '/?q=Silva&sort=company',
@@ -89,15 +89,13 @@ def free_port():
 @contextlib.contextmanager
 def serve(folder, side, binary):
     public = folder / 'public'
-    shutil.copytree(APP / ('bhb' if side in ('BHB', 'BHB-DP') else 'php'), public)
+    shutil.copytree(APP / ('bhb' if side == 'BHB' else 'php'), public)
     seed(folder / 'data', 10000)
     env = os.environ.copy()
     env.pop('PHP_CLI_SERVER_WORKERS', None)
     env.pop('BLOODBOOK_FULL_FLUSH', None)
-    if side in ('BHB', 'BHB-DP'):
+    if side == 'BHB':
         cmd = [binary, 'serve', public, '--data', folder / 'data', '--port', '0']
-        if side == 'BHB-DP':
-            cmd.append('--database-processes')
     else:
         port = free_port()
         if side != 'PHP-1':
@@ -114,7 +112,7 @@ def serve(folder, side, binary):
     try:
         for _ in range(300):
             check(proc.poll() is None, f'{side} exited: {log.read_text()[-800:]}')
-            if side in ('BHB', 'BHB-DP'):
+            if side == 'BHB':
                 match = re.search(rb'127\.0\.0\.1:(\d+)', log.read_bytes())
                 if not match:
                     time.sleep(.01)
@@ -131,7 +129,10 @@ def serve(folder, side, binary):
         yield port, proc.pid, folder
     finally:
         with contextlib.suppress(ProcessLookupError):
-            os.killpg(proc.pid, signal.SIGTERM)
+            if side == 'BHB':
+                proc.terminate()
+            else:
+                os.killpg(proc.pid, signal.SIGTERM)
         try:
             proc.wait(timeout=3)
         except subprocess.TimeoutExpired:
@@ -152,7 +153,7 @@ echo json_encode($s ? array_keys($s['scripts']) : []);
 """)
 
 
-def verify(servers, uncached=('BHB', 'BHB-DP')):
+def verify(servers, uncached=('BHB',)):
     def compare(path, status=200, data=None, location=None):
         replies = [fetch(port, path, data) for port, _, _ in servers.values()]
         for side, reply in zip(servers, replies):

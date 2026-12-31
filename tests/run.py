@@ -4,6 +4,7 @@
 # ///
 
 import argparse
+import json
 import math
 import os
 import re
@@ -12,10 +13,11 @@ import subprocess
 import tempfile
 import time
 from pathlib import Path
+from urllib.parse import parse_qsl, urlsplit
 
 import yaml
 
-from server import run_server_case, server_case
+from server import concurrent_writers, run_server_case, server_case
 
 HERE = Path(__file__).resolve().parent
 CASES = HERE.parent / "references/tests.yaml"
@@ -180,12 +182,31 @@ def cgi_request(request, app, php=True):
 
 
 def via_server(case, args):
-    return server_case(case) or (args.database_processes and
-                                 (case["id"].startswith(("sqlite.", "errors.pdo_")) or
-                                  "new PDO(" in case.get("source", "")))
+    if case["id"].startswith(("sqlite.", "errors.pdo_")) or re.search(r"\bnew\s+PDO\s*\(", case.get("source", ""), re.I):
+        return args.pdo_http
+    return server_case(case)
 
 
-def invoke(case, app, args):
+def run_local(case, app, args, started):
+    entry = app / "index.bhb"
+    if "request" in case:
+        query = urlsplit(case["request"]["path"]).query
+        (app / "data/query.json").write_text(json.dumps(dict(parse_qsl(query, keep_blank_values=True))))
+        entry.write_text("<?php $_GET = json_parse(file_get_contents('query.json')); ?>" + case["source"])
+        case = case.copy()
+        del case["request"]
+
+    def run_once():
+        result = subprocess.run([args.bhb, "run", entry], cwd=app, input=b"",
+                                check=False, capture_output=True, timeout=args.timeout)
+        return compare(case, app, result, started)
+
+    if case["id"] == "sqlite.concurrent_writers_both_succeed":
+        return concurrent_writers(app, args.timeout, run_once)
+    return run_once()
+
+
+def invoke(case, app, args, started):
     entry = app / "index.bhb"
     data = app / "data"
     data.mkdir(parents=True)
@@ -204,12 +225,16 @@ def invoke(case, app, args):
         if case["id"].startswith("cgi."):
             request = case["request"]
             env, body = cgi_request(request, app, php=False)
-            return subprocess.run([args.bhb, "cgi", *request.get("args", [])], env=env, input=body,
-                                  cwd=app.parent, capture_output=True, timeout=args.timeout)
+            result = subprocess.run([args.bhb, "cgi", *request.get("args", [])], env=env, input=body,
+                                    cwd=app.parent, capture_output=True, timeout=args.timeout)
+            return compare(case, app, result, started)
         if via_server(case, args):
-            return run_server_case(case, app, args, matches_time)
-        return subprocess.run([args.bhb, "run", entry], cwd=app, input=b"",
-                              check=False, capture_output=True, timeout=args.timeout)
+            problem = run_server_case(case, app, args, matches_time)
+            if not problem and (rule := FILE_RULE.fullmatch(case.get("expect", {}).get("after", ""))):
+                if os.path.lexists(app / rule[1]) != (rule[2] == "exists"):
+                    return f"expected {rule[0]}"
+            return problem
+        return run_local(case, app, args, started)
 
     deadline = time.monotonic() + args.timeout
     templates = [p for p in app.rglob("*.bhb") if p.is_file() and re.search(rb"<\?(=|bhb)", p.read_bytes(), re.I)]
@@ -226,8 +251,9 @@ def invoke(case, app, args):
     else:
         env, body = None, b""
         command = ["php", *options, entry]
-    return subprocess.run(command, cwd=data, env=env, input=body, check=False, capture_output=True,
-                          timeout=deadline - time.monotonic())
+    result = subprocess.run(command, cwd=data, env=env, input=body, check=False, capture_output=True,
+                            timeout=deadline - time.monotonic())
+    return compare(case, app, result, started)
 
 
 def read_file(path):
@@ -307,16 +333,10 @@ def run_case(case, args):
         app = Path(directory).resolve() / "app"
         started = int(time.time())
         try:
-            result = invoke(case, app, args)
+            return invoke(case, app, args, started)
         except subprocess.TimeoutExpired as exc:
             return (f"expected {case['expect']!r}\n  actual   timeout after {args.timeout:g}s, "
                     f"exit unavailable, output {exc.stdout or b''!r}, stderr {exc.stderr or b''!r}")
-        if args.target == "bhb" and via_server(case, args):
-            if not result and (rule := FILE_RULE.fullmatch(case.get("expect", {}).get("after", ""))):
-                if os.path.lexists(app / rule[1]) != (rule[2] == "exists"):
-                    return f"expected {rule[0]}"
-            return result
-        return compare(case, app, result, started)
 
 
 def run(args):
@@ -367,7 +387,7 @@ def main():
     parser = argparse.ArgumentParser(description="Run BHB cases or check the PHP oracle.")
     parser.add_argument("--target", choices=("bhb", "php"), default="bhb")
     parser.add_argument("--bhb", type=Path, default=HERE.parent / "build/bhb")
-    parser.add_argument("--database-processes", action="store_true", help="run server and PDO cases over HTTP with database processes")
+    parser.add_argument("--pdo-http", action="store_true", help="run PDO cases through bhb serve instead of bhb run")
     parser.add_argument("--all", action="store_true", help="also try unimplemented BHB cases")
     parser.add_argument("--timeout", type=float, default=10, help="seconds per case (default 10)")
     parser.add_argument("-k", action="append", default=[], metavar="TEXT", help="match id substring")

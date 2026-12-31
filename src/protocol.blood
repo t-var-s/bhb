@@ -41,7 +41,7 @@ priv fn decode_request(raw: [u8]) -> (str, str, str, WebInput) fails { BadFrame 
     let app = read_text_part(raw, mut at, 4096)?
     let data = read_text_part(raw, mut at, 4096)?
     let socket = read_text_part(raw, mut at, std.os.UNIX_PATH_MAX)?
-    if !socket.is_empty() && (!socket.starts_with("/") || socket.contains("\x00")) { fail BadFrame {} }
+    if !socket.starts_with("/") || socket.contains("\x00") { fail BadFrame {} }
     let script = read_text_part(raw, mut at, 4096)?
     let method = read_text_part(raw, mut at, 16)?
     let form = read_word(raw, mut at)?

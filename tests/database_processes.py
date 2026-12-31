@@ -47,11 +47,54 @@ def integrity(file):
         assert db.execute("PRAGMA integrity_check").fetchall() == [("ok",)]
 
 
+def writer_admission(app, args):
+    source = app.parent / "operator.db"
+    seed(source, 5)
+    with contextlib.closing(sqlite3.connect(source)) as db:
+        db.execute("PRAGMA journal_mode=WAL")
+        root = db.execute("SELECT rootpage FROM sqlite_schema WHERE name='nums'").fetchone()[0]
+        offset = (root - 1) * db.execute("PRAGMA page_size").fetchone()[0]
+    good = source.read_bytes()
+    damaged = bytearray(good)
+    assert damaged[offset] in (5, 13)
+    damaged[offset] ^= 0x80
+    file = app / "data/sqlite/check.db"
+    replacement = file.with_name("replacement.db")
+    file.write_bytes(good)
+    (app / "check.bhb").write_text("<?php $db=new PDO('sqlite:check.db');"
+                                   "$db->prepare('UPDATE t SET v=v+1')->execute();echo 'ok';")
+
+    def update(port, refused=False):
+        status, body, _ = request(port, args.timeout, path="/check.bhb")
+        if refused:
+            assert status == 500 and b"database-error" in body and b"corrupt" in body, (status, body)
+        else:
+            assert (status, body) == (200, b"ok"), (status, body)
+
+    with running_server(app, args) as (_, port):
+        update(port)
+        replacement.write_bytes(damaged)
+        replacement.replace(file)
+        update(port, refused=True)
+        update(port, refused=True)
+    with running_server(app, args) as (_, port):
+        update(port, refused=True)
+        replacement.write_bytes(good)
+        replacement.replace(file)
+        update(port)
+        update(port)
+    integrity(file)
+    with contextlib.closing(sqlite3.connect(file)) as db:
+        assert db.execute("SELECT v FROM t").fetchone() == (7,)
+    print("pass full writer admission on replacement and restart", flush=True)
+
+
 def exercise(app):
     args = SimpleNamespace(bhb=Path(__file__).resolve().parents[1] / "build/bhb",
                            database_processes=True, timeout=35)
     file = app / "data/sqlite/app.db"
     file.parent.mkdir(parents=True)
+    writer_admission(app, args)
     seed(file, 5)
     pages = {
         "read": "$q=$db->prepare('SELECT sum(v) AS n FROM t');$q->execute();echo $q->fetch(PDO::FETCH_ASSOC)['n'];",

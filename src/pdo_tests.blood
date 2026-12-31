@@ -103,6 +103,19 @@ test "literal fields fall back to normal insertion for duplicates, numeric keys 
     }
 }
 
+test "writer admission belongs to one existing file in one directory" {
+    let dir = std.sys.FileId { dev: 1, low: 2 }
+    let file = std.sys.FileId { dev: 1, low: 3 }
+    let other = std.sys.FileId { dev: 2, low: 3 }
+    let checked = Location { parent: dir, file: .Some(file) }
+    let missing = Location { parent: dir, file: .None }
+    assert same_database(checked, checked)
+    assert !same_database(missing, missing)
+    assert !same_database(checked, missing)
+    assert !same_database(checked, Location { parent: other, file: .Some(file) })
+    assert !same_database(checked, Location { parent: dir, file: .Some(other) })
+}
+
 test "releasing the reader leaves writer indices and transactions intact" {
     provide { std.sys.Host, std.os.Libc, std.sys.FsSys, Directory } {
         let tree = compile_test("")?

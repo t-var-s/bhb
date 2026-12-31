@@ -1,0 +1,14 @@
+<?php
+function timeline($from, $to, $width) {
+    $span = $to - $from;
+    return [
+        'metric' => 'event_count',
+        'buckets' => min(800, $width),
+        'current' => [$from, $to],
+        'previous' => [$from - $span, $from],
+    ];
+}
+
+function rows($rows) {
+    return $rows;
+}

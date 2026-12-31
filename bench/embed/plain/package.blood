@@ -1,0 +1,6 @@
+Package {
+    name: "embed_plain"
+    entry: "embed_plain.main"
+    src: "src"
+    caps: [.Stdio, .Env, .Clock, .Fs, .Random]
+}

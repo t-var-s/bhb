@@ -74,7 +74,7 @@ echo $calls;
         assert replay == first
         let stop = invoke(script, "card", [Data.Map([Entry { key: .Text(std.bytes.of_str("title")), value: text("stop") }])])?
         assert stop.exited && stop.value == .Null && std.bytes.cmp(stop.output, "1") is .Equal
-        let page = run(script)?
+        let page = invoke(script, "", [])?
         assert std.bytes.cmp(page.output, "1") is .Equal && page.value == .Null
     }
 }
@@ -237,10 +237,12 @@ function save($names) {
         assert invoke(reader, "total", [])?.value == .Int(3)
         let outside = try invoke(reader, "escape", [])
         assert outside is .Err(d) && d.category == "path-outside-data-directory"
-        let denied = try invoke(reader, "save", [Data.List([text("Ana")])])
+        let denied = try invoke_with_database(reader, "save", [Data.List([text("Ana")])])
         assert denied is .Err(d) && d.category == "permission-denied"
         let writer = load(path, Options { grants: Grants { database: true } })?
-        let saved = invoke(writer, "save", [Data.List([text("Rui"), text("Ana")])])?
+        let unlinked = try invoke(writer, "save", [Data.List([text("Ana")])])
+        assert unlinked is .Err(d) && d.category == "permission-denied" && d.message.contains("invoke_with_database")
+        let saved = invoke_with_database(writer, "save", [Data.List([text("Rui"), text("Ana")])])?
         let ana = Data.Map([Entry { key: .Text(std.bytes.of_str("name")), value: text("Ana") }])
         let rui = Data.Map([Entry { key: .Text(std.bytes.of_str("name")), value: text("Rui") }])
         assert saved.value == Data.List([ana, rui])

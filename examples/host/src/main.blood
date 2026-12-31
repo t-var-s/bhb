@@ -163,7 +163,7 @@ priv fn serve_lines(command: Command) -> u8 needs { std.sys.Fs, std.sys.FsSys, s
             let reply = try {
                 let _ = bhb.refresh(mut script)?
                 let args = arguments(std.text.from_utf8(line) catch { std.Malformed { .. } => "" })?
-                outcome_data(bhb.invoke(script, command.function, args)?)
+                outcome_data(bhb.invoke_with_database(script, command.function, args)?)
             } catch { d => error_data(d) }
             print_json(reply) catch { d => return report(d) }
         }
@@ -180,10 +180,10 @@ priv fn bench(command: Command) -> u8 needs { std.sys.Fs, std.sys.FsSys, std.sys
         let started = std.perf.now_ns()
         let script = bhb.load(command.file, command.options)?
         let loaded = std.perf.now_ns()
-        let first = bhb.invoke(script, command.function, args.clone())?
+        let first = bhb.invoke_with_database(script, command.function, args.clone())?
         let warmed = std.perf.now_ns()
         let start = std.perf.now_ns()
-        for _ in 0..command.iterations { let _ = bhb.invoke(script, command.function, args.clone())? }
+        for _ in 0..command.iterations { let _ = bhb.invoke_with_database(script, command.function, args.clone())? }
         let per_call = (std.perf.now_ns() - start).to_f64() / command.iterations.to_f64() / 1000000.0
         let encoded = bhb.json(first.value)?
         "load ${std.text.fmt_f64_fixed((loaded - started).to_f64() / 1000000.0, 4)} ms, first call ${std.text.fmt_f64_fixed((warmed - loaded).to_f64() / 1000000.0, 4)} ms, ${std.text.fmt_f64_fixed(per_call, 4)} ms per call, ${command.iterations} iterations, ${encoded.len()} bytes of JSON\n"
@@ -206,7 +206,7 @@ priv fn run_command(command: Command) -> u8 needs { std.sys.Fs, std.sys.FsSys, s
             print_json(description_data(bhb.describe(script)))?
         } else {
             let args = arguments(command.args)?
-            print_json(outcome_data(bhb.invoke(script, command.function, args)?))?
+            print_json(outcome_data(bhb.invoke_with_database(script, command.function, args)?))?
         }
     } catch { d => return report(d) }
     0

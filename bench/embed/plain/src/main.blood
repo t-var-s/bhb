@@ -1,0 +1,35 @@
+namespace embed_plain
+
+// The timeline rule written directly in Blood: references/benchmarks.md, Embedding
+
+priv struct Timeline { metric: str, buckets: i64, current: [i64; 2], previous: [i64; 2] }
+
+priv fn timeline(from: i64, to: i64, width: i64) -> Timeline {
+    let span = to - from
+    Timeline { metric: "event_count", buckets: std.num.min(800, width), current: [from, to], previous: [from - span, from] }
+}
+
+priv fn encode(t: Timeline) -> str {
+    "{\"metric\":\"${t.metric}\",\"buckets\":${t.buckets},\"current\":[${t.current[0]},${t.current[1]}],\"previous\":[${t.previous[0]},${t.previous[1]}]}"
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        let args = std.os.args()
+        let iterations = if args.is_empty() { 0 } else { std.num.parse_u64(args[0]) ?? 0 }
+        let result = timeline(100, 120, 400)
+        if iterations > 0 {
+            let checksum: i64 = 0
+            let start = std.perf.now_ns()
+            for i in 0..iterations {
+                let t = timeline(100, 120 + (i % 7).to_i64(), 400)
+                checksum += t.previous[0] + t.buckets
+            }
+            let ms = (std.perf.now_ns() - start).to_f64() / iterations.to_f64() / 1000000.0
+            std.sys.Stdio.write_out("${std.text.fmt_f64_fixed(ms, 6)} ms per call, checksum $checksum\n") catch { std.sys.IoError { .. } => return 1 }
+            return 0
+        }
+        std.sys.Stdio.write_out("${encode(result)}\n") catch { std.sys.IoError { .. } => return 1 }
+    }
+    0
+}

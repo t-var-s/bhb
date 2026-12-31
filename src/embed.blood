@@ -176,8 +176,7 @@ pub fn describe(script: Script) -> Description {
     Description { files: script.names.clone(), functions: move functions, top_level: public_uses(script, uses_from(tree, script.inventory, [top])) }
 }
 
-/// Runs the file's top level, then calls the named function with the arguments. An empty name runs only the top level.
-pub fn invoke(script: Script, function: str, args: Vec<Data>) -> Outcome needs { std.sys.Fs, std.sys.Clock, std.os.Libc, Directory } fails { Diagnostic } {
+priv fn lookup_call(script: Script, function: str, args: Vec<Data>, database: bool) -> u64 fails { Diagnostic } {
     let tree = script.tree
     let roots: Vec<u64> = [tree.functions.len()]
     let id = NONE
@@ -191,27 +190,49 @@ pub fn invoke(script: Script, function: str, args: Vec<Data>) -> Outcome needs {
         check_call(fun, args.len(), tree.nodes[fun.skip].line) catch { e => fail diagnostic(script.names, e) }
         roots.push(id)
     }
-    let result = try {
-        check_uses(uses_from(tree, script.inventory, roots), script.permissions)?
+    let uses = uses_from(tree, script.inventory, roots)
+    if !database {
+        for u in uses {
+            if u.capability is .Database && script.permissions.database {
+                fail diagnostic(script.names, Error { line: u.line, category: "permission-denied", message: "${u.operation} needs bhb.invoke_with_database, which links SQLite support" })
+            }
+        }
+    }
+    check_uses(uses, script.permissions) catch { e => fail diagnostic(script.names, e) }
+    id
+}
+
+/// Runs the file's top level, then calls the named function with the arguments. An empty name runs only the top level.
+/// Scripts called this way cannot use SQLite, and the host does not link it.
+pub fn invoke(script: Script, function: str, args: Vec<Data>) -> Outcome needs { std.sys.Clock, std.os.Libc } fails { Diagnostic } {
+    let id = lookup_call(script, function, args, false)?
+    let permissions = script.permissions
+    permissions.database = false
+    try {
+        provide { DeniedDatabase } { run_call(script, permissions, id, args)? }
+    } catch {
+        Error { line, category, message, .. } => fail diagnostic(script.names, Error { line, category, message }),
+    }
+}
+
+/// Like invoke, and opens SQLite databases in the data folder when the grants include the database.
+pub fn invoke_with_database(script: Script, function: str, args: Vec<Data>) -> Outcome needs { std.sys.Fs, std.sys.Clock, std.os.Libc, Directory } fails { Diagnostic } {
+    let id = lookup_call(script, function, args, true)?
+    let tree = script.tree
+    try {
         if script.permissions.database {
-            provide { LocalDatabase(tree.data, tree.seed) } { run_call(script, id, args)? }
+            provide { LocalDatabase(tree.data, tree.seed) } { run_call(script, script.permissions, id, args)? }
         } else {
-            provide { DeniedDatabase } { run_call(script, id, args)? }
+            provide { DeniedDatabase } { run_call(script, script.permissions, id, args)? }
         }
     } catch {
         Error { line, category, message, .. } => fail diagnostic(script.names, Error { line, category, message }),
     }
-    result
 }
 
-/// Runs the file's top level only, as bhb run does, and collects its output.
-pub fn run(script: Script) -> Outcome needs { std.sys.Fs, std.sys.Clock, std.os.Libc, Directory } fails { Diagnostic } {
-    invoke(script, "", [])?
-}
-
-priv fn run_call(script: Script, function: u64, args: Vec<Data>) -> Outcome needs { std.sys.Clock, std.os.Libc, Database } fails { Error } {
+priv fn run_call(script: Script, permissions: Permissions, function: u64, args: Vec<Data>) -> Outcome needs { std.sys.Clock, std.os.Libc, Database } fails { Error } {
     let tree = script.tree
-    let st = fresh_state(tree, script.interval, script.permissions)
+    let st = fresh_state(tree, script.interval, permissions)
     resume(mut st, script.source, tree, script.interval, tree.entry)?
     let result = Value.Null
     if function != NONE && !st.exited {

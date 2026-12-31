@@ -1,0 +1,65 @@
+namespace embed_hosted
+
+// The timeline rule called through the embedding API: references/benchmarks.md, Embedding
+
+priv fn contacts(n: u64) -> bhb.Data {
+    let rows: Vec<bhb.Data> = []
+    for i in 0..n {
+        rows.push(.Map([
+            bhb.Entry { key: .Text(std.bytes.of_str("id")), value: .Int(i.to_i64() + 1) },
+            bhb.Entry { key: .Text(std.bytes.of_str("name")), value: bhb.text("Contact $i") },
+            bhb.Entry { key: .Text(std.bytes.of_str("company")), value: bhb.text("Company ${i % 97}") },
+            bhb.Entry { key: .Text(std.bytes.of_str("email")), value: bhb.text("contact$i@example.org") },
+            bhb.Entry { key: .Text(std.bytes.of_str("phone")), value: bhb.text("+351 900 ${100000 + i}") },
+        ]))
+    }
+    .List(move rows)
+}
+
+priv fn ms(ns: u64, n: u64) -> str { std.text.fmt_f64_fixed(ns.to_f64() / n.to_f64() / 1000000.0, 6) }
+
+priv fn measure(path: str, mode: str, iterations: u64) -> str needs { std.sys.Fs, std.sys.FsSys, std.sys.Random, std.sys.Clock, std.os.Libc } fails { bhb.Diagnostic } {
+    let t0 = std.perf.now_ns()
+    let script = bhb.load(path, bhb.Options {})?
+    let t1 = std.perf.now_ns()
+    let function = if mode == "timeline" { "timeline" } else { "rows" }
+    let size = if mode == "page" { 50 } else if mode == "report" { 10000 } else { 0 }
+    let args: Vec<bhb.Data> = if mode == "timeline" { [.Int(100), .Int(120), .Int(400)] } else { [contacts(size)] }
+    let first = bhb.invoke(script, function, args.clone())?
+    let t2 = std.perf.now_ns()
+    let start = std.perf.now_ns()
+    for _ in 0..iterations { let _ = bhb.invoke(script, function, args.clone())? }
+    let calls = std.perf.now_ns() - start
+    let start_clone = std.perf.now_ns()
+    for _ in 0..iterations { let copy = args.clone(); if copy.len() > 3 { return "unexpected" } }
+    let cloning = std.perf.now_ns() - start_clone
+    let start_json = std.perf.now_ns()
+    let bytes: u64 = 0
+    for _ in 0..iterations { bytes = bhb.json(first.value)?.len() }
+    let encoding = std.perf.now_ns() - start_json
+    "$mode: load ${ms(t1 - t0, 1)} ms, first call ${ms(t2 - t1, 1)} ms, ${ms(calls, iterations)} ms per call including ${ms(cloning, iterations)} ms to copy the arguments, ${ms(encoding, iterations)} ms per JSON encoding of $bytes bytes, $iterations iterations\n"
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.os.Libc, std.sys.FsSys } {
+        let args = std.os.args()
+        let path = if args.is_empty() { "bench/embed/timeline.bhb" } else { args[0].clone() }
+        let text = try {
+            if args.len() == 3 {
+                let iterations = std.num.parse_u64(args[2]) ?? 1
+                measure(path, args[1], iterations)?
+            } else {
+                let script = bhb.load(path, bhb.Options {})?
+                let outcome = bhb.invoke(script, "timeline", [.Int(100), .Int(120), .Int(400)])?
+                "${bhb.json(outcome.value)?}\n"
+            }
+        } catch {
+            d => {
+                std.sys.Stdio.write_err_bytes_no_sigpipe("${bhb.format_diagnostic(d)}\n") catch { std.sys.IoError { .. } => return 1 }
+                return 1
+            },
+        }
+        std.sys.Stdio.write_out(text) catch { std.sys.IoError { .. } => return 1 }
+    }
+    0
+}

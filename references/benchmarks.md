@@ -11,7 +11,7 @@ With Blood 0.0.26:
 - bhb serve now keeps SQLite connections in eight database processes and still starts a fresh interpreter for each dynamic request. On the Mac with eight clients, Bloodbook served 1,717 lists/s, up from 1,498 when each request opened its own database. PHP with eight workers served 4,962 lists/s.
 - With the same eight clients, Bloodbook rose from 191 to 1,074 inserts/s and from 195 to 964 updates/s. PHP-8 served 2,294 inserts/s and 2,910 updates/s. Opening and closing a writer in every request used to cost BHB a full file check and often a checkpoint with a full disk flush.
 - The first version with database processes managed only 219 inserts/s at eight clients. Checking the file in full before keeping a lightly checked writer raised that to 1,074 and cut p95 from 192 to 13 ms. Damage in place can go unnoticed until the next full check. The earlier experiment measured 72 MiB idle after inserts against 5 MiB when each request opened its own database.
-- The Linux figures are for the old server. PHP wrote about 16 times as fast there, and BHB's concurrent writes slowed down beyond two at a time, mostly because of bsqlite's full file check at every writer open (see bsqlite without BHB).
+- On the Linux machine, database processes serve lists and JSON 64 to 79% faster than the old server and write 4 to 6 times as fast, and concurrent writes no longer collapse. On its SSD, where each commit waits for the disk, BHB and PHP both write about 240 times a second one at a time, and PHP-8 leads by at most 1.4 times at eight clients. Without disk flushes PHP writes 4 to 9 times as fast. The earlier Linux write figures, where PHP wrote 16 times as fast, had their databases on a RAM disk.
 - Behind Apache: php-fpm answers Bloodbook pages far faster than bhb cgi, about 8 to 14 times at concurrency 8 and 3 times on search. bhb cgi is 5 to 14 times as fast as php-cgi on the pages that only read, partly because of a pause in Apache. bhb cgi holds no memory between requests, against 102 MiB for a static php-fpm pool of eight.
 - bsqlite alone takes about 1.4 times as long as SQLite on the Bloodbook search, in v0.0.26 and v0.0.28 alike. A full scan over contacts takes twice as long only because revision has DEFAULT 0, which sends bsqlite down a slow path ([issue 13279](https://github.com/anomalyco/blood/issues/13279)). Without the DEFAULT, bsqlite scans faster than SQLite.
 - Command-line scripts: BHB wins while a script is short. Once running, PHP is 4 to 17 times as fast on the loops measured.
@@ -19,7 +19,7 @@ With Blood 0.0.26:
 ## Machines
 
 - Mac: Apple M4 with macOS 27.3.1 and PHP 8.6.1 from Homebrew. Every result below is from this machine unless it says otherwise.
-- Linux: a fanless four-core x86-64 machine with Ubuntu 26.04 and PHP 8.5.4, reached over SSH and used only for disposable runs. It is slower than the Mac, so compare servers on the same machine, not machines with each other.
+- Linux: a fanless four-core x86-64 machine with Ubuntu 26.04 and PHP 8.5.4, reached over SSH and used only for disposable runs. It is slower than the Mac, so compare servers on the same machine, not machines with each other. Its /tmp is a RAM disk (tmpfs), so a benchmark that creates databases under TMPDIR measures no disk flushes unless TMPDIR points at the ext4 data SSD.
 
 ## Rules
 
@@ -154,7 +154,7 @@ Bloodbook is a contact directory with per-contact notes. The BHB and PHP applica
 
 ### Running it
 
-The benchmark needs uv, ApacheBench (ab), ps and PHP with PDO SQLite, OPcache and CLI server worker support. Build BHB in release mode first. The default run takes about a minute. It uses separate temporary databases and never touches the demo database.
+The benchmark needs uv, ApacheBench (ab), ps and PHP with PDO SQLite, OPcache and CLI server worker support. Build BHB in release mode first. The default run takes about a minute. It uses separate temporary databases under TMPDIR and never touches the demo database. Where /tmp is a RAM disk, as on many Linux systems, point TMPDIR at a real disk to include the cost of flushing.
 
 ~~~sh
 uv run bench/crud.py --verify
@@ -276,7 +276,7 @@ Rendering bench/table.bhb took 0.4082, 0.4071 and 0.4046 ms, against 0.536, 0.53
 
 ### Linux
 
-The same default run on a fanless four-core x86-64 machine with Ubuntu 26.04, Blood 0.0.26 and PHP 8.5.4. It took 60 seconds. Every body, redirect and write check passed, and so did every integrity check. The machine is slower than the M4 and has half the cores, so the comparison that matters is between servers, not between machines. PHP-8F is identical to PHP-8 here, because SQLite's full flush setting only changes anything on Apple systems. Means in requests per second for BHB, PHP-1 and PHP-8:
+The same default run on a fanless four-core x86-64 machine with Ubuntu 26.04, Blood 0.0.26 and PHP 8.5.4, with the old server that opened databases in each request. It took 60 seconds. Its databases were in /tmp, a RAM disk on this machine, so its write figures include no disk flushes (see Linux with database processes). Every body, redirect and write check passed, and so did every integrity check. The machine is slower than the M4 and has half the cores, so the comparison that matters is between servers, not between machines. PHP-8F is identical to PHP-8 here, because SQLite's full flush setting only changes anything on Apple systems. Means in requests per second for BHB, PHP-1 and PHP-8:
 
 - Static CSS at 1: 5,811, 7,646 and 6,538. At 8: 13,836, 14,706 and 11,519.
 - List at 1: 219, 1,024 and 975. At 8: 465, 1,128 and 2,253.
@@ -629,6 +629,45 @@ The immediate reset got cheaper at low load only. Timing the successful reset ca
 - At 8, 33.1 ± 1.7 (32.0–35.0) and 39.0 ± 1.1 (37.9–40.1).
 
 At eight clients the new build closed 18 writers in 336 inserts after failed resets. The old build closed only three in this run but 33 in 672 inserts in the earlier experiment. The failure count varies with timing. Clearing the id still protects lastInsertId when a deleted id is reused.
+
+### Linux with database processes
+
+The release build at 484b26e, where plain bhb serve keeps database processes, ran on the Linux machine with Blood 0.0.26 and PHP 8.5.4 on 2026-12-31. uv run bench/crud.py ran twice: once with TMPDIR on the ext4 data SSD and once in /tmp, which is a RAM disk (tmpfs) on this machine. A temporary driver then used the same serve, trial and integrity helpers to run 112 inserts and 112 updates at 1, 2, 4 and 8 clients for BHB, PHP-1 and PHP-8, three rotating rounds each, on both storages. Each default run took about 61 seconds. Every body, redirect and write check passed, as did every integrity, foreign key and count check. There were no request errors.
+
+The earlier Linux run above kept its databases on the RAM disk, because the benchmark creates them under TMPDIR and only the caches had been moved. A flush costs nothing there, so those write figures leave the disk out entirely. Its read figures do not depend on it.
+
+Reads on the SSD, in requests per second for BHB, PHP-1 and PHP-8, with the old server's BHB figure in brackets:
+
+- List at 1: 359 (219), 911 and 830. At 8: 800 (465), 971 and 2,085.
+- Search at 1: 81 (84), 142 and 135. At 8: 163 (159), 145 and 244.
+- Detail at 1: 417 (392), 1,729 and 1,563. At 8: 965 (945), 1,919 and 3,872.
+- Form at 1: 481 (561), 4,000 and 3,126. At 8: 1,136 (1,367), 4,753 and 7,644.
+- JSON list at 1: 370 (221), 983 and 933. At 8: 856 (477), 1,042 and 2,236.
+- Static CSS at 1: 6,199, 7,464 and 6,723. At 8: 11,450, 13,367 and 11,667.
+
+On the RAM disk, BHB's dynamic pages stayed within 3% of these. Peak sampled memory was 41 to 122 MiB for BHB, 28 MiB for PHP-1 and 131 to 148 MiB for PHP-8.
+
+Writes in requests per second at 1, 2, 4 and 8 clients, from the driver:
+
+- SSD
+  - BHB inserts 238, 340, 314 and 256. Updates 236, 359, 371 and 372.
+  - PHP-1 inserts 244, 248, 257 and 240. Updates 234, 245, 233 and 232.
+  - PHP-8 inserts 238, 398, 418 and 356. Updates 243, 400, 391 and 401.
+  - At 8, the median p95 was 87 ms for BHB inserts and 82 ms for updates, against 107 and 106 ms for PHP-8.
+- RAM disk
+  - BHB inserts 393, 514, 506 and 382. Updates 394, 497, 444 and 670.
+  - PHP-1 inserts 1,844, 1,995, 2,113 and 2,016. Updates 1,766, 1,877, 2,008 and 1,898.
+  - PHP-8 inserts 1,544, 2,187, 2,786 and 3,325. Updates 1,538, 1,995, 2,825 and 3,388.
+  - At 8, the median p95 was 53 ms for BHB inserts and 18 ms for updates, against 5.1 and 5.2 ms for PHP-8. BHB inserts at 8 ranged from 304 to 445 per round.
+  - The old server, measured alone on the same RAM disk, gave 70, 121, 87 and 85 inserts per second.
+
+What this shows:
+
+- Keeping connections raised the list and the JSON list by 64 to 79%. Detail and search barely changed. The form, which runs no query, got 14 to 17% slower, more than on the Mac. That is not explained.
+- Concurrent writes no longer collapse. On the RAM disk BHB writes 4 to 6 times as fast as the old server, and updates keep rising to 670 per second at eight clients. Inserts still fall by about a quarter from two or four clients to eight, with p95 at 53 ms. The cause is not measured. Candidates are four cores shared by eight clients, the request processes and the database processes, and the bsqlite writer backoff described under Writer admission.
+- On the SSD every commit waits for the disk, and that wait dominates. One at a time, BHB and PHP both write about 240 times a second. With more clients BHB beats PHP-1, which handles one request at a time, and PHP-8 leads BHB by 1.1 to 1.4 times at eight clients.
+- Without disk flushes, PHP writes 4 to 5 times as fast as BHB one at a time, against 16 times with the old server. At eight clients PHP-8 leads by 9 times on inserts and 5 times on updates.
+- PHP-8 still serves lists, details and JSON 2.6 to 4 times as fast as BHB at eight clients, the form 6.7 times and the search 1.5 times.
 
 ## 4. Behind Apache
 

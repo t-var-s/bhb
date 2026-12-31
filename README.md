@@ -18,7 +18,7 @@ BHB is not PHP and does not yet run PHP files. It escapes HTML by default, stops
 
 - BHB starts in about 1 ms, 20 to 30 times as fast as PHP, so short scripts finish quickly.
 - It renders HTML about as fast as PHP with OPcache.
-- Once running, PHP is faster. It is quicker at long loops and calculations, and its web server answers two to four times as many requests, whether they read or write a database. BHB starts a fresh process for every web request, which keeps requests isolated from each other.
+- Once running, PHP is faster. It is quicker at long loops and calculations, and its web server answers two to four times as many requests, whether they read or write a database. Where each commit waits for the disk, as on the Linux test machine, both write at about the same rate. BHB starts a fresh process for every web request, which keeps requests isolated from each other.
 - BHB's web server keeps database connections open between requests, so writes cost about as much as reads.
 
 Every result and its conditions are in [references/benchmarks.md](references/benchmarks.md).

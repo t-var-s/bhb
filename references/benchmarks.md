@@ -42,6 +42,12 @@ build/embed-hosted bench/embed/timeline.bhb page 20000
 build/embed-hosted bench/embed/timeline.bhb report 100
 ~~~
 
+[longrun.py](../bench/embed/longrun.py) drives build/bhb-host lines with one loaded script. It alternates successful calls with uncaught exceptions, samples resident memory ten times, checks that replaying the first input gives the first result, then edits the script 50 times and times the first call after each edit.
+
+~~~sh
+uv run bench/embed/longrun.py 200000
+~~~
+
 With a mode and an iteration count, embed_hosted times loading, the first call, later calls and JSON encoding of the first result separately. page passes 50 contacts with five text fields to a function that returns them, and report passes 10,000. invoke borrows its arguments, so the loop reuses them without copying.
 
 ### First measurements
@@ -53,7 +59,9 @@ Apple M4, macOS 27.3.1 arm64, Blood 0.0.26 release builds, three runs each with 
 - **Calls.** Loading and preparing timeline.bhb took about 0.07 ms and the first call about 0.008 ms. Later calls took 0.00054 ms each against about 0.000001 ms for the native function. Encoding the 78-byte result as JSON took 0.00014 ms.
 - **Values.** A page of 50 contacts took 0.040 ms per call and encoding the 5,512-byte result 0.0076 ms. The 10,000-contact report took 9.5 ms per call and its 1,165,636-byte JSON 1.5 ms.
 
-Conversion dominates larger exchanges at roughly 1 µs per five-field row, counting both directions. Only maps of up to four keys use a linear scan, so each five-key row also builds a hashed index. Dropping the phone field cut the report from 9.5 to 4.2 ms per call. Keep aggregation in SQLite or pass only the fields a rule reads until a real workload justifies a faster conversion. Edits and reloads, failures interleaved with successes and long runs are still unmeasured.
+- **Long runs.** 200,000 alternating calls took 13.8 µs per round trip including JSON over pipes. Resident memory stayed at 2,656 KiB at every sample, and the replay matched the first call, output included. The first call after an edit took a median of 0.22 ms and at most 0.29 ms, against 0.039 ms without an edit. An invalid edit answered syntax-error and the next valid edit loaded.
+
+Conversion dominates larger exchanges at roughly 1 µs per five-field row, counting both directions. Only maps of up to four keys use a linear scan, so each five-key row also builds a hashed index. Dropping the phone field cut the report from 9.5 to 4.2 ms per call. Keep aggregation in SQLite or pass only the fields a rule reads until a real workload justifies a faster conversion.
 
 ## Bloodbook and SQLite
 

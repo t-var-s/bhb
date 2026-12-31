@@ -31,7 +31,10 @@ FILE_RULE = re.compile(r"(data/\S+) (exists|does not exist)")
 UNIX_TIME = "the Unix time of the request, within 60 seconds"
 UTC_TIME = "UTC wall-clock time of the request, within 60 seconds"
 
-CASE_KEYS = "id status oracle oracle_php note source files request requests setup expect"
+CASE_KEYS = "id status oracle oracle_php note source files request requests setup expect embed"
+EMBED_KEYS = "function args grants data steps calls describe"
+CALL_KEYS = "args edit expect"
+EMBED_EXPECT = "value output exited error at uses"
 REQUEST_KEYS = "method path headers body"
 SUPPORTED = """output error status headers files_after after outside_file_unchanged
     output_matches output_includes output_excludes"""
@@ -75,6 +78,26 @@ def check_expect(name, expect):
             raise ValueError(f"{name}: {key} must be a list")
 
 
+def check_embed(name, case):
+    embed = case["embed"]
+    check_keys(name, embed, EMBED_KEYS)
+    check_paths(name, case.get("files", {}))
+    if "source" not in case:
+        raise ValueError(f"{name}: embed cases need a source")
+    steps = embed.get("calls", [{"args": embed.get("args", []), "expect": case.get("expect")}])
+    if "calls" in embed and ("expect" in case or "args" in embed):
+        raise ValueError(f"{name}: calls replace args and expect")
+    for step in steps:
+        check_keys(name, step, CALL_KEYS)
+        if "edit" in step:
+            check_paths(name, step["edit"])
+            continue
+        if not step.get("expect"):
+            raise ValueError(f"{name}: empty expect")
+        check_keys(name, step["expect"], EMBED_EXPECT)
+    embed["sequence"] = steps
+
+
 def load_cases():
     cases = {}
     suite = yaml.load(CASES.read_text(encoding="utf-8"), Loader=SuiteLoader)
@@ -89,6 +112,10 @@ def load_cases():
             raise ValueError(f"{name}: unknown oracle {case['oracle']!r}")
         if "oracle_php" in case and (case.get("oracle") != "php" or not re.fullmatch(r"\d+\.\d+", str(case["oracle_php"]))):
             raise ValueError(f"{name}: oracle_php needs oracle: php and a version like \"8.6\"")
+        if "embed" in case:
+            check_embed(name, case)
+            cases[name] = case
+            continue
         check_keys(name, case.get("request", {}), REQUEST_KEYS)
         for request in case.get("requests", []):
             check_keys(name, request, REQUEST_KEYS + " expect")
@@ -114,6 +141,8 @@ def needs_http(case):
 def skip_reason(case, target):
     name = case["id"]
     expect = case.get("expect", {})
+    if "embed" in case:
+        return "embedding has no PHP counterpart" if target == "php" else None
     if target == "bhb":
         if case["status"] == "deferred":
             return "deferred"
@@ -192,7 +221,7 @@ def php_request(request, app):
 
 
 def pdo_case(case):
-    return (case["id"].startswith(("sqlite.", "errors.pdo_"))
+    return "embed" not in case and (case["id"].startswith(("sqlite.", "errors.pdo_"))
             or re.search(r"\bnew\s+PDO\s*\(", case.get("source", ""), re.I) is not None)
 
 
@@ -230,6 +259,8 @@ def invoke(case, app, args, started):
         outside.write_bytes(b"original")
         (data / "link").symlink_to(outside)
 
+    if "embed" in case:
+        return run_embed(case, app, args)
     if args.target == "bhb":
         if args.pdo_http or (not pdo_case(case) and server_case(case)):
             problem = run_server_case(case, app, args, matches_time)
@@ -257,6 +288,96 @@ def invoke(case, app, args, started):
     result = subprocess.run(command, cwd=data, env=env, input=body, check=False, capture_output=True,
                             timeout=deadline - time.monotonic())
     return compare(case, app, result, started)
+
+
+def host_options(embed):
+    options = []
+    for grant in embed.get("grants", []):
+        options += ["--grant", str(grant)]
+    if "data" in embed:
+        options += ["--data", embed["data"]]
+    if "steps" in embed:
+        options += ["--steps", str(embed["steps"])]
+    return options
+
+
+def describe_uses(description):
+    found = {}
+    for scope, uses in [(f["name"], f["uses"]) for f in description["functions"]] + [("(top level)", description["top_level"])]:
+        lines = []
+        for use in uses:
+            text = f"{use['effect']} {use['operation']} {use['file']}:{use['line']}"
+            if use["function"] and use["function"] != scope:
+                text += f" in {use['function']}"
+            if use["conditional"]:
+                text += " (conditional)"
+            if use["granted"]:
+                text += " (granted)"
+            lines.append(text)
+        found[scope] = lines
+    return found
+
+
+def embed_reply(expect, reply):
+    actual = {}
+    if "error" in reply:
+        error = reply["error"]
+        actual["error"] = error["category"]
+        if "at" in expect:
+            actual["at"] = f"{error['file']}:{error['line']}"
+    else:
+        for key in ("value", "output", "exited"):
+            if key in expect:
+                actual[key] = reply[key]
+    wanted = {key: value for key, value in expect.items() if key != "uses"}
+    if actual != wanted:
+        return f"expected {wanted!r}\n  actual   {reply!r}"
+
+
+def run_embed(case, app, args):
+    embed = case["embed"]
+    entry = app / "index.bhb"
+    options = host_options(embed)
+    if embed.get("describe"):
+        result = subprocess.run([args.host, "describe", entry, *options], cwd=app, check=False,
+                                capture_output=True, timeout=args.timeout)
+        if result.returncode:
+            return f"describe failed: {result.stderr!r}"
+        found = describe_uses(json.loads(result.stdout))
+        wanted = case["expect"]["uses"]
+        actual = {scope: found.get(scope) for scope in wanted}
+        return None if actual == wanted else f"expected {wanted!r}\n  actual   {found!r}"
+    proc = subprocess.Popen([args.host, "lines", entry, embed["function"], *options], cwd=app,
+                            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    deadline = time.monotonic() + args.timeout
+    try:
+        for step in embed["sequence"]:
+            for name, content in step.get("edit", {}).items():
+                (app / name).write_bytes(content.encode())
+            if "edit" in step:
+                continue
+            try:
+                proc.stdin.write(json.dumps(step.get("args", [])).encode() + b"\n")
+                proc.stdin.flush()
+            except BrokenPipeError:
+                pass
+            line = proc.stdout.readline()
+            if not line:
+                proc.wait(timeout=max(0.1, deadline - time.monotonic()))
+                stderr = proc.stderr.read().decode(errors="replace").strip()
+                match = re.fullmatch(r"(.*?):(\d+): ([a-z-]+): .*", stderr)
+                if not match:
+                    return f"host stopped with status {proc.returncode}: {stderr!r}"
+                line = json.dumps({"error": {"file": match[1], "line": int(match[2]), "category": match[3]}}).encode()
+            if problem := embed_reply(step["expect"], json.loads(line)):
+                return problem
+            if time.monotonic() > deadline:
+                raise subprocess.TimeoutExpired(args.host, args.timeout)
+    finally:
+        proc.kill()
+        proc.wait()
+        for stream in (proc.stdin, proc.stdout, proc.stderr):
+            stream.close()
 
 
 def read_file(path):
@@ -365,6 +486,9 @@ def run(args):
             print(f"php-cgi {php_version('php-cgi')}")
     else:
         args.bhb = args.bhb.resolve()
+        args.host = args.host.resolve()
+        if any("embed" in case for case in cases.values()) and not shutil.which(str(args.host)):
+            raise ValueError(f"missing or non-executable embedding host: {args.host}")
         if not shutil.which(str(args.bhb)) and any(not skip_reason(case, "bhb") for case in cases.values()):
             raise ValueError(f"missing or non-executable BHB binary: {args.bhb}")
 
@@ -391,6 +515,8 @@ def main():
     parser = argparse.ArgumentParser(description="Run BHB cases or check the PHP oracle.")
     parser.add_argument("--target", choices=("bhb", "php"), default="bhb")
     parser.add_argument("--bhb", type=Path, default=HERE.parent / "build/bhb")
+    parser.add_argument("--host", type=Path, default=HERE.parent / "build/bhb-host",
+                        help="the example embedding host, for embed cases")
     parser.add_argument("--pdo-http", action="store_true", help="run only PDO cases, through bhb serve")
     parser.add_argument("--all", action="store_true", help="also try unimplemented BHB cases")
     parser.add_argument("--timeout", type=float, default=10, help="seconds per case (default 10)")

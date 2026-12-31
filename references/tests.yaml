@@ -2792,3 +2792,407 @@ tests:
     expect:
       output: ""
       after: standard error names undefined-variable, index.bhb and line 1, and the exit status is not zero
+
+  # Embedding (experimental). The host loads index.bhb, runs its top level, then calls embed.function with embed.args
+  # converted to BHB values. expect.value is the returned value as JSON, expect.output the collected output,
+  # expect.error the diagnostic category and expect.at its FILE:LINE. embed.calls makes several calls against one
+  # loaded script; an edit step rewrites files before the next call, which reloads the script first.
+  # embed.grants lists read-files, write-files, database, clock or clock=SECONDS; nothing is granted by default.
+  - id: embed.timeline_returns_array
+    status: open
+    source: |-
+      <?php
+      function timeline($from, $to, $width) {
+          $span = $to - $from;
+          return [
+              'metric' => 'event_count',
+              'buckets' => min(800, $width),
+              'current' => [$from, $to],
+              'previous' => [$from - $span, $from],
+          ];
+      }
+    embed:
+      function: timeline
+      calls:
+        - args: [100, 120, 400]
+          expect:
+            value: {metric: event_count, buckets: 400, current: [100, 120], previous: [80, 100]}
+            output: ""
+        - args: [100, 120, 1200]
+          expect:
+            value: {metric: event_count, buckets: 800, current: [100, 120], previous: [80, 100]}
+
+  - id: embed.function_case_and_defaults_follow_php
+    status: open
+    source: |-
+      <?php
+      function Feature($score, $min = 10) { return $score >= $min; }
+    embed:
+      function: FEATURE
+      calls:
+        - args: [12]
+          expect: {value: true}
+        - args: [12, 20]
+          expect: {value: false}
+        - args: []
+          expect: {error: argument-count, at: "index.bhb:2"}
+        - args: [1, 2, 3]
+          expect: {error: argument-count, at: "index.bhb:2"}
+
+  - id: embed.unknown_function_is_reported_at_the_call
+    status: open
+    source: |-
+      <?php function known() { return 1; }
+    embed:
+      function: unknown
+      args: []
+    expect:
+      error: unknown-function
+
+  - id: embed.values_cross_the_boundary_as_php_arrays
+    status: open
+    source: |-
+      <?php
+      function echo_back($value) {
+          $value['types'] = [is_int($value['7']), is_string($value['name']), is_array($value['list'])];
+          return $value;
+      }
+    embed:
+      function: echo_back
+      args: [{name: "Ana \"A\" é", "7": true, list: [1, 2.5, "x", null]}]
+    expect:
+      value: {name: "Ana \"A\" é", "7": true, list: [1, 2.5, "x", null], types: [false, true, true]}
+
+  - id: embed.arrays_with_gaps_return_as_maps
+    status: open
+    source: |-
+      <?php
+      function gaps() { $a = [10, 20, 30]; unset($a[1]); return ['gaps' => $a, 'list' => array_values($a)]; }
+    embed:
+      function: gaps
+      args: []
+    expect:
+      value: {gaps: {"0": 10, "2": 30}, list: [10, 30]}
+
+  - id: embed.output_is_collected_apart_from_the_value
+    status: open
+    source: |-
+      <?php
+      $loaded = 'top ';
+      echo $loaded;
+      function card($article) {
+          ?><h2><?= $article['title'] ?></h2><?php
+          return ['words' => count(explode(' ', $article['body']))];
+      }
+    embed:
+      function: card
+      args: [{title: "A & B", body: "one two three"}]
+    expect:
+      value: {words: 3}
+      output: "top <h2>A &amp; B</h2>"
+
+  - id: embed.each_call_starts_fresh_after_a_failure
+    status: open
+    source: |-
+      <?php
+      $calls = ($calls ?? 0) + 1;
+      function title($article) {
+          if ($article['title'] === '') { throw new ValueError('missing title'); }
+          return $article['title'];
+      }
+      echo $calls;
+    embed:
+      function: title
+      calls:
+        - args: [{title: "First"}]
+          expect: {value: First, output: "1"}
+        - args: [{title: ""}]
+          expect: {error: uncaught-exception, at: "index.bhb:4"}
+        - args: [{title: "First"}]
+          expect: {value: First, output: "1"}
+
+  - id: embed.exit_ends_the_call
+    status: open
+    source: |-
+      <?php
+      function stop() { echo 'before'; exit; echo 'after'; }
+    embed:
+      function: stop
+      args: []
+    expect:
+      value: null
+      output: before
+      exited: true
+
+  - id: embed.handles_cannot_return_to_the_host
+    status: open
+    source: |-
+      <?php
+      function failure() { return new RuntimeException('kept inside'); }
+    embed:
+      function: failure
+      args: []
+    expect:
+      error: type-error
+
+  - id: embed.invoice_renders_from_supplied_data_and_includes
+    status: open
+    files:
+      parts/money.bhb: |-
+        <?php
+        function money($cents) { return number_format($cents / 100, 2); }
+    source: |-
+      <?php
+      include_once 'parts/money.bhb';
+      function invoice($invoice) {
+          $total = 0;
+          ?><h1>Invoice <?= $invoice['number'] ?></h1>
+      <?php foreach ($invoice['items'] as $item): $line = $item['quantity'] * $item['cents']; $total += $line; ?>
+      <p><?= $item['name'] ?> × <?= $item['quantity'] ?> = <?= money($line) ?></p>
+      <?php endforeach; ?>
+      <p>Total <?= money($total) ?></p>
+      <?php
+          return ['total' => $total, 'lines' => count($invoice['items'])];
+      }
+    embed:
+      function: invoice
+      args: [{number: "2026-7", items: [{name: "Tea <green>", quantity: 2, cents: 350}, {name: "Cake", quantity: 1, cents: 1200}]}]
+    expect:
+      value: {total: 1900, lines: 2}
+      output: "<h1>Invoice 2026-7</h1>\n<p>Tea &lt;green&gt; × 2 = 7.00</p>\n<p>Cake × 1 = 12.00</p>\n<p>Total 19.00</p>\n"
+
+  - id: embed.report_reads_a_granted_file
+    status: open
+    files:
+      data/events.json: '[{"type": "view"}, {"type": "edit"}, {"type": "view"}]'
+    source: |-
+      <?php
+      function counts() {
+          $counts = [];
+          foreach (json_parse(file_get_contents('events.json')) as $event) {
+              $counts[$event['type']] = ($counts[$event['type']] ?? 0) + 1;
+          }
+          return $counts;
+      }
+    embed:
+      function: counts
+      args: []
+      grants: [read-files]
+    expect:
+      value: {view: 2, edit: 1}
+
+  - id: embed.ungranted_access_is_refused_before_running
+    status: open
+    files:
+      data/events.json: '[]'
+    source: |-
+      <?php
+      function counts() {
+          echo 'started';
+          return json_parse(file_get_contents('events.json'));
+      }
+    embed:
+      function: counts
+      args: []
+    expect:
+      error: permission-denied
+      at: "index.bhb:4"
+
+  - id: embed.access_through_includes_and_helpers_is_refused
+    status: open
+    files:
+      helpers.bhb: |-
+        <?php
+        function stamp() { return date('Y-m-d'); }
+    source: |-
+      <?php
+      require_once 'helpers.bhb';
+      function today() { return stamp(); }
+    embed:
+      function: today
+      args: []
+    expect:
+      error: permission-denied
+      at: "helpers.bhb:2"
+
+  - id: embed.database_needs_a_grant
+    status: open
+    source: |-
+      <?php
+      function save($names) {
+          $db = new PDO('sqlite:app.db');
+          $db->prepare('CREATE TABLE IF NOT EXISTS people (name TEXT)')->execute();
+          foreach ($names as $name) { $db->prepare('INSERT INTO people (name) VALUES (?)')->execute([$name]); }
+          $all = $db->prepare('SELECT name FROM people ORDER BY name');
+          $all->execute();
+          return $all->fetchAll(PDO::FETCH_ASSOC);
+      }
+    embed:
+      function: save
+      args: [[Rui, Ana]]
+    expect:
+      error: permission-denied
+      at: "index.bhb:3"
+
+  - id: embed.granted_database_stays_in_the_data_folder
+    status: open
+    source: |-
+      <?php
+      function save($names) {
+          $db = new PDO('sqlite:app.db');
+          $db->prepare('CREATE TABLE IF NOT EXISTS people (name TEXT)')->execute();
+          foreach ($names as $name) { $db->prepare('INSERT INTO people (name) VALUES (?)')->execute([$name]); }
+          $all = $db->prepare('SELECT name FROM people ORDER BY name');
+          $all->execute();
+          return $all->fetchAll(PDO::FETCH_ASSOC);
+      }
+    embed:
+      function: save
+      grants: [database]
+      calls:
+        - args: [[Rui, Ana]]
+          expect:
+            value: [{name: Ana}, {name: Rui}]
+        - args: [[Bea]]
+          expect:
+            value: [{name: Ana}, {name: Bea}, {name: Rui}]
+
+  - id: embed.clock_reads_depend_on_the_grant
+    status: open
+    source: |-
+      <?php
+      function label($timestamp) { return date('Y-m-d H:i', $timestamp); }
+    embed:
+      function: label
+      calls:
+        - args: [86400]
+          expect: {value: "1970-01-02 00:00"}
+        - args: [null]
+          expect: {error: permission-denied, at: "index.bhb:2"}
+
+  - id: embed.fixed_clock_is_visible_to_the_script
+    status: open
+    source: |-
+      <?php
+      function now() { return [time(), date('Y-m-d H:i')]; }
+    embed:
+      function: now
+      args: []
+      grants: [clock=1767225600]
+    expect:
+      value: [1767225600, "2026-01-01 00:00"]
+
+  - id: embed.describe_reports_reachable_operations
+    status: open
+    files:
+      helpers.bhb: |-
+        <?php
+        function stamp() { return date('Y-m-d'); }
+        function label($t) { return date('Y-m-d', $t); }
+    source: |-
+      <?php
+      require_once 'helpers.bhb';
+      function pure($n) { return $n * 2; }
+      function today() { return stamp(); }
+      function day($t) { return label($t); }
+      function contacts() { if (false) { $db = new PDO('sqlite:app.db'); } return file_get_contents('x'); }
+      function form() { return $_GET['q'] ?? ''; }
+    embed:
+      describe: true
+      grants: [read-files]
+    expect:
+      uses:
+        pure: []
+        today: ["clock date helpers.bhb:2 in stamp"]
+        day: ["clock date helpers.bhb:3 in label (conditional)"]
+        contacts: ["database new PDO index.bhb:6", "read-files file_get_contents index.bhb:6 (granted)"]
+        form: ["request $_GET index.bhb:7"]
+        (top level): []
+
+  - id: embed.steps_are_limited_per_call
+    status: open
+    source: |-
+      <?php
+      function work($spin) { while ($spin) {} return 'done'; }
+    embed:
+      function: work
+      steps: 10000
+      calls:
+        - args: [true]
+          expect: {error: step-limit}
+        - args: [false]
+          expect: {value: done}
+
+  - id: embed.edits_take_effect_on_the_next_call
+    status: open
+    files:
+      rule.bhb: |-
+        <?php
+        function search_plan($fields) {
+            $q = $fields['q'] ?? '';
+            $sort = $fields['sort'] ?? 'name';
+            $page = $fields['page'] ?? '1';
+            if (is_array($q) || is_array($sort) || is_array($page)) { return null; }
+            $q = str_trim($q);
+            if (!array_contains(['name', 'company', 'recent'], $sort)) { $sort = 'name'; }
+            if ($page === '' || str_length($page) > 7 || str_trim($page, '0123456789') !== '' || $page < 1) { $page = '1'; }
+            return ['term' => $q, 'sort' => $sort, 'page' => $page + 0];
+        }
+    source: |-
+      <?php require_once 'rule.bhb';
+    embed:
+      function: search_plan
+      calls:
+        - args: [{q: " Ana "}]
+          expect: {value: {term: Ana, sort: name, page: 1}}
+        - args: [{q: "", sort: "bogus", page: "0"}]
+          expect: {value: {term: "", sort: name, page: 1}}
+        - args: [{q: "x", page: ["2"]}]
+          expect: {value: null}
+        - edit:
+            rule.bhb: |-
+              <?php
+              function search_plan($fields) {
+                  $q = $fields['q'] ?? '';
+                  $sort = $fields['sort'] ?? '';
+                  $page = $fields['page'] ?? '1';
+                  if (is_array($q) || is_array($sort) || is_array($page)) { return null; }
+                  $q = str_trim($q);
+                  if ($sort === '') { $sort = $q === '' ? 'name' : 'company'; }
+                  if (!array_contains(['name', 'company', 'recent'], $sort)) { $sort = 'name'; }
+                  if ($page === '' || str_length($page) > 7 || str_trim($page, '0123456789') !== '' || $page < 1) { $page = '1'; }
+                  return ['term' => $q, 'sort' => $sort, 'page' => $page + 0];
+              }
+        - args: [{q: " Ana "}]
+          expect: {value: {term: Ana, sort: company, page: 1}}
+        - args: [{page: "3"}]
+          expect: {value: {term: "", sort: name, page: 3}}
+        - edit:
+            rule.bhb: |-
+              <?php
+              function search_plan($fields) { return [ }
+        - args: [{q: "Ana"}]
+          expect: {error: syntax-error, at: "rule.bhb:2"}
+        - edit:
+            rule.bhb: |-
+              <?php
+              function search_plan($fields) { return ['term' => $fields['q'], 'sort' => 'recent', 'page' => 1]; }
+        - args: [{q: "Ana"}]
+          expect: {value: {term: Ana, sort: recent, page: 1}}
+
+  - id: embed.proposals_return_without_changing_anything
+    status: open
+    source: |-
+      <?php
+      function archive_proposal($contacts, $before) {
+          $archive = [];
+          foreach ($contacts as $contact) {
+              if ($contact['updated'] < $before) { $archive[] = ['id' => $contact['id'], 'revision' => $contact['revision']]; }
+          }
+          return ['archive' => $archive, 'keep' => count($contacts) - count($archive)];
+      }
+    embed:
+      function: archive_proposal
+      args: [[{id: 1, revision: 3, updated: 100}, {id: 2, revision: 1, updated: 300}, {id: 3, revision: 7, updated: 50}], 200]
+    expect:
+      value: {archive: [{id: 1, revision: 3}, {id: 3, revision: 7}], keep: 1}

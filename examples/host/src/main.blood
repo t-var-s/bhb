@@ -13,7 +13,7 @@ priv struct Command {
     iterations: u64 = 0,
 }
 
-priv const USAGE: str = "usage: bhb-host describe FILE | call FILE FUNCTION [ARGS] | lines FILE FUNCTION | bench FILE FUNCTION [ARGS] --iterations N, with options --grant read-files|write-files|database|clock|clock=SECONDS, --root DIR, --data DIR, --steps N"
+priv const USAGE: str = "usage: bhb-host describe FILE | call FILE FUNCTION [ARGS] | lines FILE FUNCTION | bench FILE FUNCTION [ARGS] --iterations N, with options --grant read-files|write-files|clock|clock=SECONDS, --root DIR, --data DIR, --steps N"
 
 priv fn parse_command(args: Vec<str>) -> Command fails { Usage } {
     if args.is_empty() { fail Usage { message: USAGE } }
@@ -60,7 +60,6 @@ priv fn grant(grants: bhb.Grants, name: str) -> bhb.Grants fails { Usage } {
     let g = grants
     if name == "read-files" { g.read_files = true }
     else if name == "write-files" { g.write_files = true }
-    else if name == "database" { g.database = true }
     else if name == "clock" { g.time = .System }
     else if name.starts_with("clock=") {
         let seconds = std.num.parse_i64(name[6..]) ?? fail Usage { message: "bhb-host: clock=SECONDS needs a whole number" }
@@ -142,7 +141,7 @@ priv fn print_json(data: bhb.Data) needs { std.sys.Stdio } fails { bhb.Diagnosti
     }
 }
 
-priv fn serve_lines(command: Command) -> u8 needs { std.sys.Fs, std.sys.FsSys, std.sys.Random, std.sys.Clock, std.sys.Stdio, std.os.Libc, bhb.Directory } {
+priv fn serve_lines(command: Command) -> u8 needs { std.sys.Fs, std.sys.FsSys, std.sys.Random, std.sys.Clock, std.sys.Stdio, std.os.Libc } {
     let script = bhb.load(command.file, command.options) catch { d => return report(d) }
     let pending = std.bytes.Bytes.new()
     let chunk = std.bytes.Bytes.new()
@@ -169,7 +168,7 @@ priv fn serve_lines(command: Command) -> u8 needs { std.sys.Fs, std.sys.FsSys, s
                     std.Malformed { .. } => fail bhb.Diagnostic { file: "", line: 0, category: "usage", message: "arguments must be UTF-8 JSON" }
                 }
                 let args = arguments(text)?
-                outcome_data(bhb.invoke_with_database(script, command.function, args)?)
+                outcome_data(bhb.invoke(script, command.function, args)?)
             } catch { d => error_data(d) }
             let encoded = bhb.json(reply) catch { d => bhb.json(error_data(d)) ?? "{\"error\":{\"category\":\"json-syntax\"}}" }
             std.sys.Stdio.write_out_no_sigpipe("$encoded\n") catch { std.sys.IoError { .. } => return 2 }
@@ -181,16 +180,16 @@ priv fn serve_lines(command: Command) -> u8 needs { std.sys.Fs, std.sys.FsSys, s
     0
 }
 
-priv fn bench(command: Command) -> u8 needs { std.sys.Fs, std.sys.FsSys, std.sys.Random, std.sys.Clock, std.sys.Stdio, std.os.Libc, bhb.Directory } {
+priv fn bench(command: Command) -> u8 needs { std.sys.Fs, std.sys.FsSys, std.sys.Random, std.sys.Clock, std.sys.Stdio, std.os.Libc } {
     let report_text = try {
         let args = arguments(command.args)?
         let started = std.perf.now_ns()
         let script = bhb.load(command.file, command.options)?
         let loaded = std.perf.now_ns()
-        let first = bhb.invoke_with_database(script, command.function, args)?
+        let first = bhb.invoke(script, command.function, args)?
         let warmed = std.perf.now_ns()
         let start = std.perf.now_ns()
-        for _ in 0..command.iterations { let _ = bhb.invoke_with_database(script, command.function, args)? }
+        for _ in 0..command.iterations { let _ = bhb.invoke(script, command.function, args)? }
         let per_call = (std.perf.now_ns() - start).to_f64() / command.iterations.to_f64() / 1000000.0
         let encoded = bhb.json(first.value)?
         "load ${std.text.fmt_f64_fixed((loaded - started).to_f64() / 1000000.0, 4)} ms, first call ${std.text.fmt_f64_fixed((warmed - loaded).to_f64() / 1000000.0, 4)} ms, ${std.text.fmt_f64_fixed(per_call, 4)} ms per call, ${command.iterations} iterations, ${encoded.len()} bytes of JSON\n"
@@ -204,7 +203,7 @@ priv fn report(d: bhb.Diagnostic) -> u8 needs { std.sys.Stdio } {
     1
 }
 
-priv fn run_command(command: Command) -> u8 needs { std.sys.Fs, std.sys.FsSys, std.sys.Random, std.sys.Clock, std.sys.Stdio, std.os.Libc, bhb.Directory } {
+priv fn run_command(command: Command) -> u8 needs { std.sys.Fs, std.sys.FsSys, std.sys.Random, std.sys.Clock, std.sys.Stdio, std.os.Libc } {
     if command.verb == "lines" { return serve_lines(command) }
     if command.verb == "bench" { return bench(command) }
     try {
@@ -213,14 +212,14 @@ priv fn run_command(command: Command) -> u8 needs { std.sys.Fs, std.sys.FsSys, s
             print_json(description_data(bhb.describe(script)))?
         } else {
             let args = arguments(command.args)?
-            print_json(outcome_data(bhb.invoke_with_database(script, command.function, args)?))?
+            print_json(outcome_data(bhb.invoke(script, command.function, args)?))?
         }
     } catch { d => return report(d) }
     0
 }
 
 pub fn main() -> u8 {
-    provide { std.sys.Host, std.os.Libc, std.sys.FsSys, bhb.Directory } {
+    provide { std.sys.Host, std.os.Libc, std.sys.FsSys } {
         let command = parse_command(std.os.args()) catch {
             Usage { message } => {
                 std.sys.Stdio.write_err_bytes_no_sigpipe("$message\n") catch { std.sys.IoError { .. } => return 2 }

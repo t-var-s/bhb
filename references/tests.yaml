@@ -5,7 +5,7 @@ conventions:
   source: BHB source of the entry file. Literal blocks strip the final newline.
   files: extra files in the application directory, by relative path. data/ is the configured data directory.
   request: the HTTP request. Absent means a plain GET of the entry file with no input.
-  embed: the experimental embedding interface loads the entry file and calls embed.function with embed.args. embed.grants lists read-files, write-files, database, clock or clock=SECONDS, and nothing is granted by default. embed.steps lowers the step limit. embed.calls makes several calls against one loaded script, and an edit step rewrites files before the next call, which reloads the script first. embed.describe asks for the reachable operations of each function instead of calling one. expect.value is the returned value as JSON, expect.output the collected output, expect.exited whether the script called exit, expect.error the diagnostic category, expect.at its FILE:LINE and expect.uses the reported operations of each function as "EFFECT OPERATION FILE:LINE", followed by "in FUNCTION" when a callee performs it and by (conditional) or (granted).
+  embed: the experimental embedding interface loads the entry file and calls embed.function with embed.args. embed.grants lists read-files, write-files, clock or clock=SECONDS, and nothing is granted by default. Embedded scripts never get a database. embed.steps lowers the step limit. embed.calls makes several calls against one loaded script, and an edit step rewrites files before the next call, which reloads the script first. embed.describe asks for the reachable operations of each function instead of calling one. expect.value is the returned value as JSON, expect.output the collected output, expect.exited whether the script called exit, expect.error the diagnostic category, expect.at its FILE:LINE and expect.uses the reported operations of each function as "EFFECT OPERATION FILE:LINE", followed by "in FUNCTION" when a callee performs it and by (conditional) or (granted).
   expect.output: the exact response body.
   expect.error: the request fails with this BHB error category, the process keeps running, and the next request is served normally.
   oracle: php means the same source must give the same output under the official php command, after the harness prepends tests/polyfill.php, sets date.timezone to UTC, and rewrites each <?bhb tag to <?php and each <?= expr ?> to <?= html_escape(expr) ?>. Use this comparison for shared semantics. BHB-specific behavior has independent expectations.
@@ -3013,7 +3013,8 @@ tests:
       error: permission-denied
       at: "helpers.bhb:2"
 
-  - id: embed.database_needs_a_grant
+  - id: embed.database_is_never_available
+    note: the host runs queries itself and passes rows to the script, or acts on what the script returns
     status: open
     source: |-
       <?php
@@ -3031,29 +3032,6 @@ tests:
     expect:
       error: permission-denied
       at: "index.bhb:3"
-
-  - id: embed.granted_database_stays_in_the_data_folder
-    status: open
-    source: |-
-      <?php
-      function save($names) {
-          $db = new PDO('sqlite:app.db');
-          $db->prepare('CREATE TABLE IF NOT EXISTS people (name TEXT)')->execute();
-          foreach ($names as $name) { $db->prepare('INSERT INTO people (name) VALUES (?)')->execute([$name]); }
-          $all = $db->prepare('SELECT name FROM people ORDER BY name');
-          $all->execute();
-          return $all->fetchAll(PDO::FETCH_ASSOC);
-      }
-    embed:
-      function: save
-      grants: [database]
-      calls:
-        - args: [[Rui, Ana]]
-          expect:
-            value: [{name: Ana}, {name: Rui}]
-        - args: [[Bea]]
-          expect:
-            value: [{name: Ana}, {name: Bea}, {name: Rui}]
 
   - id: embed.clock_reads_depend_on_the_grant
     status: open
@@ -3129,23 +3107,6 @@ tests:
       grants: [clock=1767225600]
     expect:
       value: [1767225600, "2026-01-01 00:00"]
-
-  - id: embed.sqlite_sees_the_script_clock
-    status: open
-    source: |-
-      <?php
-      function now() {
-          $db = new PDO('sqlite:app.db');
-          $q = $db->prepare("SELECT strftime('%s', 'now') AS t, date('now') AS d");
-          $q->execute();
-          return $q->fetchAll(PDO::FETCH_ASSOC)[0];
-      }
-    embed:
-      function: now
-      args: []
-      grants: [database, clock=1767225600]
-    expect:
-      value: {t: "1767225600", d: "2026-01-01"}
 
   - id: embed.describe_reports_reachable_operations
     status: open

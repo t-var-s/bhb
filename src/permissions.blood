@@ -18,6 +18,10 @@ priv fn denied(line: u64, operation: str, capability: str) -> Error {
     Error { line, category: "permission-denied", message: "$operation needs $capability, which the host did not grant" }
 }
 
+priv fn database_refused(line: u64, operation: str) -> Error {
+    Error { line, category: "permission-denied", message: "$operation is not available to embedded scripts; let the host run the query and pass the rows" }
+}
+
 priv fn script_time(st: State, line: u64) -> i64 needs { std.sys.Clock } fails { Error } {
     match st.permissions.clock {
         .System => unix_time(),

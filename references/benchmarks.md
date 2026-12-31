@@ -54,7 +54,7 @@ With a mode and an iteration count, embed_hosted times loading, the first call, 
 
 Apple M4, macOS 27.3.1 arm64, Blood 0.0.26 release builds, three runs each with consistent results.
 
-- **Size.** embed_plain is 219,432 bytes and embed_hosted 799,257 bytes. A version of the host that also linked SQLite through invoke_with_database was 5,121,209 bytes. The example host, which links SQLite, is 5,137,781 bytes and the CLI 5,753,056 bytes.
+- **Size.** embed_plain is 219,432 bytes and embed_hosted 799,257 bytes. A version of the host that linked SQLite for the since removed invoke_with_database was 5,121,209 bytes. Without it the example host is 832,421 bytes. The CLI is 5,753,056 bytes.
 - **Startup.** hyperfine measured 1.1 ms and 1.5 MiB peak memory for embed_plain, and 1.2 ms and 2.1 MiB for embed_hosted including loading, preparing and calling the rule. The version with SQLite linked took 1.3 ms and 2.6 MiB.
 - **Calls.** Loading and preparing timeline.bhb took about 0.07 ms and the first call about 0.008 ms. Later calls took 0.00054 ms each against about 0.000001 ms for the native function. Encoding the 78-byte result as JSON took 0.00014 ms.
 - **Values.** A page of 50 contacts took 0.040 ms per call and encoding the 5,512-byte result 0.0076 ms. The 10,000-contact report took 9.5 ms per call and its 1,165,636-byte JSON 1.5 ms.

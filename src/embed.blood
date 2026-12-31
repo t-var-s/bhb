@@ -22,14 +22,13 @@ pub enum TimeSource { Denied, System, Fixed(i64) }
 pub struct Grants {
     pub read_files: bool = false,
     pub write_files: bool = false,
-    pub database: bool = false,
     pub time: TimeSource = .Denied,
 }
 
 pub struct Options {
     /// The application folder that includes stay inside. Empty means the script's folder; otherwise the script path is relative to it.
     pub root: str = "",
-    /// The data folder for file functions and SQLite, relative to the application folder unless absolute.
+    /// The data folder for file functions, relative to the application folder unless absolute.
     pub data: str = "data",
     pub grants: Grants = Grants {},
     /// Execution steps per call, at most 20 million.
@@ -85,7 +84,7 @@ priv fn permissions_for(options: Options) -> Permissions {
     Permissions {
         read_files: g.read_files,
         write_files: g.write_files,
-        database: g.database,
+        database: false,
         clock: match g.time { .Denied => ClockSource.Denied, .System => ClockSource.System, .Fixed(s) => ClockSource.Fixed(s) },
         request: false,
         steps: std.num.min(options.steps, STEP_LIMIT),
@@ -193,7 +192,7 @@ pub fn describe(script: Script) -> Description {
     Description { files: script.names.clone(), functions: move functions, top_level: public_uses(script, uses_from(tree, script.inventory, [top])) }
 }
 
-priv fn lookup_call(script: Script, function: str, args: Vec<Data>, database: bool) -> u64 fails { Diagnostic } {
+priv fn lookup_call(script: Script, function: str, args: Vec<Data>) -> u64 fails { Diagnostic } {
     let tree = script.tree
     let roots: Vec<u64> = [tree.functions.len()]
     let id = NONE
@@ -208,53 +207,19 @@ priv fn lookup_call(script: Script, function: str, args: Vec<Data>, database: bo
         roots.push(id)
     }
     let uses = uses_from(tree, script.inventory, roots)
-    if !database {
-        for u in uses {
-            if u.capability is .Database && script.permissions.database {
-                fail diagnostic(script.names, Error { line: u.line, category: "permission-denied", message: "${u.operation} needs bhb.invoke_with_database, which links SQLite support" })
-            }
-        }
-    }
     check_uses(uses, script.permissions) catch { e => fail diagnostic(script.names, e) }
     id
 }
 
 /// Runs the file's top level, then calls the named function with the arguments. An empty name runs only the top level.
-/// Scripts called this way cannot use SQLite, and the host does not link it.
+/// Embedded scripts cannot use SQLite. The host runs queries and passes the rows, or acts on what the script returns.
 pub fn invoke(script: Script, function: str, args: Vec<Data>) -> Outcome needs { std.sys.Clock, std.os.Libc } fails { Diagnostic } {
-    let id = lookup_call(script, function, args, false)?
-    let permissions = script.permissions
-    permissions.database = false
+    let id = lookup_call(script, function, args)?
     try {
-        provide { DeniedDatabase } { run_call(script, permissions, id, args)? }
+        provide { DeniedDatabase } { run_call(script, script.permissions, id, args)? }
     } catch {
         Error { line, category, message, .. } => fail diagnostic(script.names, Error { line, category, message }),
     }
-}
-
-/// Like invoke, and opens SQLite databases in the data folder when the grants include the database.
-pub fn invoke_with_database(script: Script, function: str, args: Vec<Data>) -> Outcome needs { std.sys.Fs, std.sys.Clock, std.os.Libc, Directory } fails { Diagnostic } {
-    let id = lookup_call(script, function, args, true)?
-    let tree = script.tree
-    let working = std.os.DirFd.open_dir(".") catch {
-        std.os.Errno { .. } => fail host_error(script.names[0], "internal-error", "cannot open the working directory")
-    }
-    defer restore_directory(move working)
-    try {
-        if script.permissions.database {
-            provide { LocalDatabase(tree.data, tree.seed) } { run_call(script, script.permissions, id, args)? }
-        } else {
-            provide { DeniedDatabase } { run_call(script, script.permissions, id, args)? }
-        }
-    } catch {
-        Error { line, category, message, .. } => fail diagnostic(script.names, Error { line, category, message }),
-    }
-}
-
-// SQLite changes directory into the database folder: references/implementations.md, Package and services
-priv fn restore_directory(move working: std.os.DirFd) needs { std.os.Libc, Directory } {
-    let _ = Directory.enter(working.raw_fd()) catch { std.os.Errno { .. } => -1 }
-    std.os.DirFd.close_quiet(move working)
 }
 
 priv fn run_call(script: Script, permissions: Permissions, function: u64, args: Vec<Data>) -> Outcome needs { std.sys.Clock, std.os.Libc, Database } fails { Error } {
@@ -365,11 +330,11 @@ priv fn host_data(st: State, value: Value, depth: u64, mut budget: u64) -> Data 
 }
 
 priv layer DeniedDatabase: Database {
-    fn open(name: str, budget: DatabaseBudget, line: u64) -> u64 fails { Error } { fail denied(line, "PDO", "database access") }
-    fn check(conn: u64, sql: str, write: bool, count: u64, mut budget: DatabaseBudget, line: u64) fails { Error } { fail denied(line, "PDO", "database access") }
-    fn execute(conn: u64, sql: str, write: bool, params: Vec<SqlParameter>, mut budget: DatabaseBudget, line: u64) -> SqlRows fails { Error } { fail denied(line, "PDO", "database access") }
-    fn transaction(conn: u64, action: Transaction, mut budget: DatabaseBudget, line: u64) fails { Error } { fail denied(line, "PDO", "database access") }
-    fn last_insert_id(conn: u64, budget: DatabaseBudget, line: u64) -> i64 fails { Error } { fail denied(line, "PDO", "database access") }
+    fn open(name: str, budget: DatabaseBudget, line: u64) -> u64 fails { Error } { fail database_refused(line, "PDO") }
+    fn check(conn: u64, sql: str, write: bool, count: u64, mut budget: DatabaseBudget, line: u64) fails { Error } { fail database_refused(line, "PDO") }
+    fn execute(conn: u64, sql: str, write: bool, params: Vec<SqlParameter>, mut budget: DatabaseBudget, line: u64) -> SqlRows fails { Error } { fail database_refused(line, "PDO") }
+    fn transaction(conn: u64, action: Transaction, mut budget: DatabaseBudget, line: u64) fails { Error } { fail database_refused(line, "PDO") }
+    fn last_insert_id(conn: u64, budget: DatabaseBudget, line: u64) -> i64 fails { Error } { fail database_refused(line, "PDO") }
 }
 
 /// Encodes a value as JSON, as json_encode does without flags.

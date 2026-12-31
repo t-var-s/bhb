@@ -139,6 +139,7 @@ priv fn granted(p: Permissions, c: Capability) -> bool {
 priv fn check_uses(uses: Vec<ScriptUse>, p: Permissions) fails { Error } {
     for u in uses {
         if u.conditional || granted(p, u.capability) { continue }
+        if u.capability is .Database { fail database_refused(u.line, u.operation) }
         fail denied(u.line, u.operation, capability_name(u.capability))
     }
 }

@@ -214,7 +214,7 @@ function churn($rows, $label) {
     }
 }
 
-test "granted files and databases stay inside the data folder" {
+test "granted files stay inside the data folder and databases stay with the host" {
     provide { std.sys.Host, std.os.Libc, std.sys.FsSys, Directory } {
         let dir = std.r#test.TempDir.with_prefix("bhb-embed")?
         defer std.r#test.TempDir.close_quiet(move dir)
@@ -237,16 +237,10 @@ function save($names) {
         assert invoke(reader, "total", [])?.value == .Int(3)
         let outside = try invoke(reader, "escape", [])
         assert outside is .Err(d) && d.category == "path-outside-data-directory"
-        let denied = try invoke_with_database(reader, "save", [Data.List([text("Ana")])])
-        assert denied is .Err(d) && d.category == "permission-denied"
-        let writer = load(path, Options { grants: Grants { database: true } })?
-        let unlinked = try invoke(writer, "save", [Data.List([text("Ana")])])
-        assert unlinked is .Err(d) && d.category == "permission-denied" && d.message.contains("invoke_with_database")
-        let saved = invoke_with_database(writer, "save", [Data.List([text("Rui"), text("Ana")])])?
-        let ana = Data.Map([Entry { key: .Text(std.bytes.of_str("name")), value: text("Ana") }])
-        let rui = Data.Map([Entry { key: .Text(std.bytes.of_str("name")), value: text("Rui") }])
-        assert saved.value == Data.List([ana, rui])
-        assert std.sys.Fs.exists(std.path.join(dir.path(), "data/sqlite/app.db"))?
+        let everything = load(path, Options { grants: Grants { read_files: true, write_files: true, time: .System } })?
+        let denied = try invoke(everything, "save", [Data.List([text("Ana")])])
+        assert denied is .Err(d) && d.category == "permission-denied" && d.line == 5 && d.message.contains("not available to embedded scripts")
+        assert !std.sys.Fs.exists(std.path.join(dir.path(), "data/sqlite"))?
     }
 }
 
@@ -278,29 +272,5 @@ function valid($v) { return short($v); }
         assert outside is .Err(d) && d.category == "path-outside-application-directory"
         let data = try load("data/page.bhb", Options { root: dir.path() })
         assert data is .Err(d) && d.category == "include-from-data-directory"
-    }
-}
-
-test "database calls keep the host's working directory and the script's clock" {
-    provide { std.sys.Host, std.os.Libc, std.sys.FsSys, Directory } {
-        let dir = std.r#test.TempDir.with_prefix("bhb-embed")?
-        defer std.r#test.TempDir.close_quiet(move dir)
-        std.sys.Fs.make_dir_all(std.path.join(dir.path(), "data"))?
-        let path = fixture(dir, "clock.bhb", r#"<?php
-function now() {
-    $db = new PDO('sqlite:app.db');
-    $q = $db->prepare("SELECT strftime('%s', 'now') AS t");
-    $q->execute();
-    return $q->fetchAll(PDO::FETCH_ASSOC)[0]['t'];
-}
-"#)?
-        let before = std.sys.cwd()?
-        let fixed = load(path, Options { grants: Grants { database: true, time: .Fixed(86400) } })?
-        assert invoke_with_database(fixed, "now", [])?.value == text("86400")
-        assert std.sys.cwd()? == before
-        assert !refresh(mut fixed)?
-        let denied = load(path, Options { grants: Grants { database: true } })?
-        assert invoke_with_database(denied, "now", [])?.value == text("0")
-        assert std.sys.cwd()? == before
     }
 }

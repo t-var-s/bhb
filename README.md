@@ -16,11 +16,10 @@ BHB is not PHP and does not yet run PHP files. It escapes HTML by default, stops
 
 ## Performance
 
-- BHB starts in about 1 ms, 20 to 30 times as fast as PHP.
+- BHB starts in about 1 ms, 20 to 30 times as fast as PHP, so short scripts finish quickly.
 - It renders HTML about as fast as PHP with OPcache.
-- PHP serves web pages several times faster when it stays running, as it does with php-fpm. BHB starts a new process for every request, and there is no bhb-fpm.
-- PHP is also faster at long loops and calculations, so BHB's fast start pays off in short scripts.
-- bhb serve keeps SQLite connections open in its own database processes. On the Mac with eight clients, PHP serves about twice as many Bloodbook inserts and three times as many updates per second.
+- Once running, PHP is faster. It is quicker at long loops and calculations, and its web server answers two to four times as many requests, whether they read or write a database. BHB starts a fresh process for every web request, which keeps requests isolated from each other.
+- BHB's web server keeps database connections open between requests, so writes cost about as much as reads.
 
 Every result and its conditions are in [references/benchmarks.md](references/benchmarks.md).
 

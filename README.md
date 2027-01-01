@@ -4,9 +4,9 @@
 
 BHB is a small PHP-inspired scripting language written in [Blood](https://github.com/anomalyco/blood). It makes the behavior of a Blood application editable while it runs. You or a coding agent can write a function in a BHB file, and the application supplies its inputs, controls access to its services and decides what to do with the result. No rebuild or restart required.
 
-A BHB function can make a decision, transform data or render a template. Start with a pure function. Give it ordinary values and use the result directly in Blood. The [embedding interface](#call-it-from-blood) is experimental.
+Imagine changing how an application ranks search results, validates a form or renders an invoice just by editing a file. BHB favors pure functions that receive ordinary values and return decisions, transformed data or rendered documents. The [embedding interface](#call-it-from-blood) is experimental.
 
-**One file can answer a request.** After [building BHB](#build), you can test a rule from the command line or try a page in the local development server. [Bloodbook](#try-bloodbook) shows both an embedded application and standalone pages backed by SQLite.
+BHB also preserves one of PHP's simplest ideas. **One file can answer a request.** Run it from the command line, open it in a browser with the local development server or [call it directly from Blood](#call-it-from-blood).
 
 ## One file, one request
 

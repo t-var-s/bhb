@@ -89,6 +89,18 @@ For a specific server regression, add --measure in place of --verify. This stops
 
 For a suspected bsqlite issue, isolate the query or transaction from the server. Check which Blood version the [standalone driver](../bench/sqlite/run.py) uses before comparing results. See the [upstream issue workflow](implementations.md#reporting-issues-upstream).
 
+### Bloodbook concurrency on 2027-01-01
+
+At eight clients the current build sustained 13% more inserts and 20% more updates than the pre-upgrade build. Both builds on Blood 0.0.30 beat the old build in every longer write round. The upgrade alone accounted for most of the gain. Read throughput changed less and varied between runs.
+
+The [full results](bloodbook-2027-01-01.csv) compare release builds of 2e67d43 (Blood 0.0.26), 36024e3 (upgrade to 0.0.30) and 29b5eff (subsequent BHB fixes) on an Apple M4 running macOS 27.3.1. All used the internal APFS SSD, WAL and per-commit flushes, now explicit with synchronous=FULL. Each server started with 10,000 contacts and 20,000 notes. PHP 8.6.1 provided the expected responses and stopped before timing. ApacheBench opened a new loopback connection per request. Updates targeted contact 42. Writes required a 303 without following it.
+
+- Full ran uv run bench/crud.py --measure for each build in order. Each workload ran three times at one and eight clients, with 80 searches, 112 writes or 320 other requests per round. At eight clients updates rose from 1,070 to 1,353 per second. Inserts varied widely, from 850 to 1,099 on the old build and 864 to 1,154 on the current one.
+- Trials repeated the [December 31 write comparison](benchmark-history.md#with-lightly-checked-writers-in-database-processes) using the driver's helpers. Three rounds started fresh servers and rotated the first build. Each ran lists, inserts and updates at one and eight clients, then inserts and updates at two and four. At eight clients the archived BHB-DP build averaged 1,074 inserts and 964 updates per second, the rebuilt pre-upgrade version 1,027 and 967, and the current build 1,247 and 1,379.
+- Sustained used six fresh rotating rounds of 1,120 inserts then 1,120 updates at eight clients. Inserts averaged 1,099, 1,256 and 1,241 per second in build order, with p95 of 22.0, 13.5 and 14.6 ms. Updates averaged 1,206, 1,433 and 1,444 per second with p95 of 13.7, 9.0 and 9.5 ms.
+
+All 82,656 timed requests passed, including 52,416 writes. Integrity, foreign keys, contact counts and revisions matched throughout. The CSV gives mean rates, sample standard deviations, ranges, medians of round percentiles and peak sampled process-tree RSS. Only the rotating runs recorded p99 and maximum latency.
+
 ## Historical measurements
 
 The [archive](benchmark-history.md) preserves the measurements, methods and earlier goals. The [Bloodbook runs](benchmark-history.md#3-bloodbook-over-http) explain why the server keeps database connections while isolating requests. The [Apache comparison](benchmark-history.md#4-behind-apache) tested a deployment path we retired. The [standalone database results](benchmark-history.md#5-bsqlite-without-bhb) distinguish engine costs from interpreter costs.

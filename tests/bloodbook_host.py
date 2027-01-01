@@ -78,6 +78,14 @@ def check_edits(port, folder, rule):
           "a preview shows exactly the proposed changes")
     check(contact(port, 7) == before, "a preview changes nothing")
     proposal = shown["proposal"]
+    for revision in (-1, 2**63 - 1):
+        check(apply(port, 7, dict(proposal, revision=revision))[0] == 422 and contact(port, 7) == before,
+              f"revision {revision} is refused without changing the contact")
+    check(apply(port, 7, dict(proposal, revision=2**63 - 2))[0] == 409 and contact(port, 7) == before,
+          "the largest incrementable revision still goes through the stale check")
+    check(call(port, "/contacts/7/apply", json.dumps(proposal).encode(),
+               {"Host": "localhost.example", "X-Bloodbook-Role": "editor"})[0] == 400 and contact(port, 7) == before,
+          "the host rejects a foreign Host before applying a change")
     check(apply(port, 7, proposal, role="viewer")[0] == 403 and contact(port, 7) == before, "a viewer cannot apply a proposal")
     status, reply = apply(port, 7, proposal)
     after = contact(port, 7)
@@ -186,6 +194,22 @@ def main():
         with server([HOST, folder / "data/sqlite/bloodbook.db", folder / "rules", "--port", str(host_port)], host_port, host_log), \
                 server([BHB, "serve", ROOT / "bench/crud/bhb", "--data", folder / "data", "--port", str(bhb_port)],
                        bhb_port, subprocess.DEVNULL):
+            check(call(host_port, "/api/", headers={"Host": f"LOCALHOST:{host_port}"})[0] == 200,
+                  "the host accepts localhost with a port")
+            check(call(host_port, "/api/", headers={"Host": "127.0.0.1.example"})[0] == 400,
+                  "the host refuses a foreign name")
+            fields = b"q=x&" * 999 + b"q=Ana"
+            check(call(host_port, "/api/?" + fields.decode()) == fetch(host_port, "?q=Ana"),
+                  "the last of 1000 repeated search fields wins")
+            check(call(host_port, "/api/?" + fields.decode() + "&q=y")[0] == 400,
+                  "repeated search fields count toward the limit")
+            card = contact(host_port, 7)
+            fields = {f"x{i}": "v" for i in range(996)}
+            fields.update(form(card, company="Orbit Labs"))
+            check(preview(host_port, 7, fields)[0] == 200, "a preview accepts 1000 fields")
+            fields["extra"] = "v"
+            check(preview(host_port, 7, fields)[0] == 400 and contact(host_port, 7) == card,
+                  "a preview refuses 1001 fields and leaves the host serving")
             for query in QUERIES:
                 check(fetch(host_port, query) == fetch(bhb_port, query), f"/api/{query} matches Bloodbook")
 

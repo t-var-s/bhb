@@ -23,7 +23,7 @@ fi
 
 reported=$("$compiler" --version)
 case "$reported" in
-  *"$version"*) ;;
+  "blood $version"|"blood $version ("*")") ;;
   *) echo "bin/blood: expected Blood $version, found: $reported" >&2; exit 1 ;;
 esac
 

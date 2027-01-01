@@ -2725,6 +2725,54 @@ tests:
     expect:
       listening_addresses: [127.0.0.1]
 
+  - id: serve.requires_local_host
+    status: decided
+    files:
+      index.bhb: "<?php echo $_SERVER['HTTP_HOST'];"
+      style.css: "body{}"
+    requests:
+      - path: /
+        headers: {Host: localhost}
+        expect: {status: 200, output: localhost}
+      - path: /
+        headers: {Host: "LocalHost:8080"}
+        expect: {status: 200, output: "LocalHost:8080"}
+      - path: /
+        headers: {Host: "127.0.0.1"}
+        expect: {status: 200, output: "127.0.0.1"}
+      - path: /
+        headers: {Host: "localhost.example:8080"}
+        expect: {status: 400}
+      - path: /style.css
+        headers: {Host: "example.org"}
+        expect: {status: 400}
+      - path: /
+        headers: {Host: "127.0.0.1:8080.example"}
+        expect: {status: 400}
+      - path: /
+        headers: {Host: "localhost:65536"}
+        expect: {status: 400}
+      - path: /
+        headers: {Host: ""}
+        expect: {status: 400}
+
+  - id: serve.refuses_script_backups
+    status: decided
+    files:
+      page.bhb~: "source"
+      page.BHB.bak: "source"
+      page.bhb.orig: "source"
+      page.bhb.css: "style"
+    requests:
+      - path: /page.bhb%7E
+        expect: {status: 404, output_excludes: [source]}
+      - path: /page.BHB.bak
+        expect: {status: 404, output_excludes: [source]}
+      - path: /page.bhb.orig
+        expect: {status: 404, output_excludes: [source]}
+      - path: /page.bhb.css
+        expect: {status: 200, output: style}
+
   - id: serve.maps_paths_to_files
     status: decided
     files:

@@ -2,8 +2,21 @@ namespace bhb
 
 pub const BODY_LIMIT: u64 = 8_388_608
 pub const HEAD_LIMIT: u64 = 65_536
-priv const FIELD_LIMIT: u64 = 1000
+pub const FIELD_LIMIT: u64 = 1000
 priv const FIELD_DEPTH: u64 = 64
+
+pub fn local_host(authority: str) -> bool {
+    let colon = authority.find(":") ?? authority.len()
+    let host = authority[..colon]
+    if host != "127.0.0.1" && !std.text.eq_ignore_ascii_case(host, "localhost") { return false }
+    if colon == authority.len() { return true }
+    let port = authority[colon + 1..]
+    for i in 0..port.len() {
+        if !std.text.is_ascii_digit(port.byte(i)) { return false }
+    }
+    let n = std.num.parse_u64(port) ?? 0
+    n > 0 && n <= 65535
+}
 
 pub struct WebInput {
     method: str = "",

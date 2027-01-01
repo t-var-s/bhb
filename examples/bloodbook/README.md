@@ -17,6 +17,8 @@ uv run bench/crud.py --seed bench/crud/data --rows 150
 build/bloodbook-host bench/crud/data/sqlite/bloodbook.db examples/bloodbook/rules
 ```
 
+Use localhost or 127.0.0.1 as the host. Search queries and preview forms accept up to 1,000 fields, counting repeated names. Excess fields give 400.
+
 The second argument is the folder with search.bhb and edit.bhb. Use --port N for another port than 8080 and Ctrl-C to stop. Edits change the sample database, so seed a fresh folder when you want to start over.
 
 ### Search
@@ -72,7 +74,7 @@ The role header stands in for real authentication, which this demo does not have
 **Apply.** The client sends a proposal as JSON. The host checks it again without rerunning the rule. The client is responsible for submitting what the user reviewed. This demo keeps no record of previews and accepts a valid proposal without one. A revision check detects a later edit to the contact. It cannot establish approval.
 
 - Only the editor role may apply. Anyone else gets 403.
-- The proposal must name the contact in the URL, change only name, company, email or phone, keep each value UTF-8 within 160 bytes and keep a name, and add at most five nonempty notes of up to 500 bytes. Otherwise 422.
+- The proposal must give a revision from 0 to 9223372036854775806, name the contact in the URL, change only name, company, email or phone, keep each value UTF-8 within 160 bytes and keep a name, and add at most five nonempty notes of up to 500 bytes. Otherwise 422.
 - Within one write transaction the host checks the revision, updates the fields, increments the revision and inserts the notes. If any statement fails, nothing is kept.
 - Each note must have a unique body for that contact. The rule receives no note history, so a valid preview can still conflict at apply time. For example, a rule that adds "Company changed from A to B." will repeat the note if the company changes from A to B, back to A and then to B again. Apply returns 409 with error duplicate-note and rolls back the fields, revision and any new notes. Revise the note and preview again.
 - A revision mismatch normally returns 409 stale with the current revision. If the revision is exactly one higher and every proposed value and note is already present, the host answers 200 with already_applied and makes no changes. It infers this from the resulting state. It has no history of individual requests.

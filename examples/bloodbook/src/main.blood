@@ -57,6 +57,16 @@ priv fn unavailable(e: bsqlite.Error) -> http.Response needs { std.sys.Stdio } {
 }
 
 priv fn request_fields(raw_bytes: [u8]) -> Option<bhb.Data> {
+    let count = 0u64
+    let at = 0u64
+    while at < raw_bytes.len() {
+        let end = std.bytes.find_byte(raw_bytes, at, raw_bytes.len(), '&')
+        if end > at {
+            count += 1
+            if count > bhb.FIELD_LIMIT { return .None }
+        }
+        at = end + 1
+    }
     let raw = std.text.from_utf8_slice(raw_bytes) catch { std.Malformed { .. } => return .None }
     let pairs = http.parse_query_pairs(raw) catch {
         http.QueryError.MalformedQuery { .. } | http.QueryError.MissingField { .. } | http.QueryError.DuplicateField { .. } | http.QueryError.InvalidField { .. } => return .None
@@ -66,15 +76,7 @@ priv fn request_fields(raw_bytes: [u8]) -> Option<bhb.Data> {
         let (name, value) = pair
         let open = name.find("[") ?? std.u64.MAX
         if open != std.u64.MAX && (name.find_from("]", open) ?? std.u64.MAX) != std.u64.MAX { return .None }
-        let k = key(name)
-        let replaced = false
-        for e in mut entries {
-            if e.key == k {
-                e.value = bhb.text(value)
-                replaced = true
-            }
-        }
-        if !replaced { entries.push(bhb.Entry { key: k, value: bhb.text(value) }) }
+        entries.push(bhb.Entry { key: key(name), value: bhb.text(value) })
     }
     .Some(.Map(move entries))
 }
@@ -103,6 +105,7 @@ priv fn validate_proposal(data: bhb.Data, id: i64) -> Proposal fails { Refused }
     let .Some(.Int(proposed_id)) = bhb.value_at(data, "id") else { fail Refused { message: "id must be an integer" } }
     if proposed_id != id { fail Refused { message: "the proposal is for contact $proposed_id, not $id" } }
     let .Some(.Int(revision)) = bhb.value_at(data, "revision") else { fail Refused { message: "revision must be an integer" } }
+    if revision < 0 || revision == std.i64.MAX { fail Refused { message: "revision must be nonnegative and leave room for the next revision" } }
     let changes: Vec<Change> = []
     let given = bhb.value_at(data, "changes") ?? .Null
     if given is .Map(entries) {
@@ -377,6 +380,7 @@ priv layer Bloodbook(folder: str, database: str, k: std.crypto.SipKey): http.App
     }
 
     fn handle(mut req: http.Request) -> http.Response {
+        if !bhb.local_host(req.header("Host") ?? "") { return plain(400, "Invalid Host") }
         if http.unmatched_response(req) is .Some(reply) { return reply }
         state.with { mut rules =>
             match req.route_id {

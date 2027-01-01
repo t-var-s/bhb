@@ -45,13 +45,18 @@ priv fn web_stat(fd: std.os.Fd) -> std.sys.Stat needs { std.sys.Fs } fails { Err
 priv fn route(settings: ServerSettings, req: http.Request, direct: bool) -> http.Response
     needs { std.sys.Fs, std.os.Libc, std.sys.Process, Activity, Supervision, std.sys.Clock } fails { Error, std.os.Errno, std.sys.IoError } {
     let name = web_path(req.path())?
+    let lower = std.text.ascii_lower_str(name)
+    if lower.ends_with(".bhb~") || lower.ends_with(".bhb.bak") || lower.ends_with(".bhb.orig") ||
+        lower.ends_with(".bhb.old") || lower.ends_with(".bhb.save") || lower.ends_with(".bhb.swp") {
+        return http.Response.text(404, "Not found")
+    }
     let root = std.os.DirFd.open_dir(settings.app)?
     defer std.os.DirFd.close_quiet(move root)
     let data = data_identity(root, settings.data)?
     let fd = open_include(root, name, data, 1, true)?
     defer std.sys.Fs.close_quiet(move fd)
     let stat = web_stat(fd)?
-    if !std.text.ascii_lower_str(name).ends_with(".bhb") {
+    if !lower.ends_with(".bhb") {
         if !(req.method() is .Get | .Head) { return http.Response.text(405, "Method not allowed") }
         if stat.len > BODY_LIMIT { return http.Response.text(413, "Static file exceeds 8 MiB") }
         let mime = std.mime.from_path(name) ?? "application/octet-stream"
@@ -116,6 +121,7 @@ priv fn answer_request(settings: ServerSettings, req: http.Request, direct: bool
 
 priv layer Routes(settings: ServerSettings): http.Exchange needs { std.sys.Process, std.sys.Fs, std.os.Libc, std.sys.Stdio, Activity, Supervision, std.sys.Clock } {
     fn check_head(meta: http.RequestMeta, req: http.Request) -> http.ExchangeHeadVerdict {
+        if !local_host(req.header("Host") ?? "") { return .Reply(http.Response.text(400, "Invalid Host")) }
         if Activity.full() && req.method() is .Get | .Head {
             let path = web_path(req.path()) ?? ""
             if !std.text.ascii_lower_str(path).ends_with(".bhb") {

@@ -120,7 +120,9 @@ build/bhb serve DIRECTORY
 
 run renders one template to standard output. serve starts a web server for development on http://127.0.0.1:8080, where / and /dir/ use index.bhb. Save a change and reload the page to see it. Use --port N to choose another port, and Ctrl-C to stop.
 
-Ordinary files in the served directory are sent to the browser as they are, so only serve a directory meant for it. Keep private files in the data directory, which is never served. It is the folder named data inside the application, unless --data DIR says otherwise.
+Both development servers accept only localhost and 127.0.0.1 in the Host header, with an optional port. Websites can still send requests to local servers. Use disposable data and stop the servers when you finish.
+
+Ordinary files in the served directory are sent to the browser as they are. BHB blocks common script backups such as index.bhb~ and index.bhb.bak. Keep all backups outside the served directory. Keep private files in the data directory, which is never served. It is the folder named data inside the application, unless --data DIR says otherwise.
 
 A page can mix code and HTML. The short output tag escapes the name in this example.
 

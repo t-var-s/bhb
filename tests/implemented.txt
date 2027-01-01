@@ -97,6 +97,8 @@ isolation.slow_request_does_not_block_others
 isolation.crashed_request_leaves_server_running
 limits.parser_never_crashes_the_process
 serve.listens_on_localhost_only
+serve.requires_local_host
+serve.refuses_script_backups
 serve.maps_paths_to_files
 serve.edits_take_effect_without_restart
 serve.error_page_shows_details

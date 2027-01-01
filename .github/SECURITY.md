@@ -35,6 +35,6 @@ A script's description of what it needs does not grant permission. The host enfo
 
 ## Known limits
 
-- bhb serve and Bloodbook are for local development. They lack authentication, sessions and CSRF protection. Keep them off the public internet. The Bloodbook host simulates an editor with a request header. It checks submitted proposals against the current revision but does not verify that anyone previewed or approved them.
+- bhb serve and Bloodbook are for local development. They restrict the Host header to localhost or 127.0.0.1. A web page can still send a request directly to a loopback address. Both servers lack authentication, sessions and CSRF protection. Keep them off the public internet. The Bloodbook host simulates an editor with a request header. It checks submitted proposals against the current revision but does not verify that anyone previewed or approved them.
 - HTML escaping does not validate URLs or cover inline scripts, styles or unquoted attributes. Raw echo deliberately leaves output unchanged.
 - A single SQLite query can exceed the interpreter's memory estimate. Keep the data directory private and stop the server before replacing or repairing a database. [Reused connections](../references/implementations.md#database-processes) can miss damage to an open file.

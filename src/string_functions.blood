@@ -24,7 +24,7 @@ priv fn trim_bounds(bytes: [u8], mask: [u8], fun: Builtin, line: u64) -> (u64, u
 priv fn split_by(mut st: State, text: u64, sep: u64, line: u64) -> Value fails { Error } {
     let size = st.strings[text].len()
     let width = st.strings[sep].len()
-    if width == 0 { fail type_error(line, "str_split_by requires a nonempty separator") }
+    if width == 0 { fail Error { line, category: "value-error", message: "str_split_by requires a nonempty separator" } }
     let id = new_array(mut st, line)?
     let start: u64 = 0
     loop {
@@ -67,7 +67,7 @@ priv fn string_call(mut st: State, fun: Builtin, args: Vec<u64>, line: u64) -> V
         .Starts => return .Boolean(m <= n && std.bytes.cmp(st.strings[text].view_range(0, m), st.strings[other]) is .Equal),
         .Ends => return .Boolean(m <= n && std.bytes.cmp(st.strings[text].view_range(n - m, n), st.strings[other]) is .Equal),
         .Trim | .TrimStart | .TrimEnd => {
-            let mask: [u8] = if args.len() == 1 { b" \t\n\r\x0b\x00" } else { st.strings[other].view_of() }
+            let mask: [u8] = if args.len() == 1 { b" \t\n\r\x0b\x0c\x00" } else { st.strings[other].view_of() }
             let (start, end) = trim_bounds(st.strings[text], mask, fun, line)?
             return copy_text(mut st, text, start, end, line)?
         },

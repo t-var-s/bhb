@@ -118,11 +118,12 @@ priv fn order(mut st: State, left: Value, right: Value, strict: bool, line: u64)
 }
 
 priv fn comparison(mut st: State, op: Operator, a: Value, b: Value, line: u64) -> Value fails { Error } {
-    let n = order(mut st, a, b, op is .Same | .Different, line)?
+    let n = if op is .Gt | .Ge { order(mut st, b, a, false, line)? }
+        else { order(mut st, a, b, op is .Same | .Different, line)? }
     if op is .Compare { return .Numeric(.Integer(if n == 2 { 1 } else { n })) }
     .Boolean(match op {
         .Eq | .Same => n == 0, .Ne | .Different => n != 0,
-        .Lt => n < 0, .Le => n <= 0, .Gt => n == 1, .Ge => n == 0 || n == 1,
+        .Lt | .Gt => n < 0, .Le | .Ge => n <= 0,
         _ => false,
     })
 }

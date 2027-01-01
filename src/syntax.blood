@@ -148,6 +148,14 @@ priv fn variable(mut tree: Program, mut slots: std.SecureMap<str, u64>, move nam
 }
 
 priv fn binary(mut tree: Program, line: u64, op: Operator, left: u64, right: u64) -> u64 fails { Error } {
+    let a = tree.nodes[left].op
+    let b = tree.nodes[right].op
+    if op is .Add && a is .NewArray && b is .NewArray {
+        fail unsupported(line, "joining arrays with +, use array_merge", false)
+    }
+    if op is .BitOr && a is .Literal(.Text) && b is .Literal(.Text) {
+        fail unsupported(line, "bitwise OR of two strings, use integers", false)
+    }
     let depth = 1 + std.num.max(tree.nodes[left].depth, tree.nodes[right].depth)
     add_node(mut tree, line, .Binary { op, left, right }, depth)?
 }

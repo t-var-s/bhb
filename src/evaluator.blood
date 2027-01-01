@@ -75,6 +75,7 @@ priv fn combine(mut st: State, op: Operator, a: Value, b: Value, line: u64) -> V
         .And | .Or => .Boolean(truth(st, b)),
         .Xor => .Boolean(truth(st, a) != truth(st, b)),
         .Coalesce => b,
+        .BitOr if a is .Text && b is .Text => fail unsupported(line, "bitwise OR of two strings, use integers", false),
         .BitOr => .Numeric(.Integer(exact_integer(numeric(st, a, line)?, line)? | exact_integer(numeric(st, b, line)?, line)?)),
         _ => comparison(mut st, op, a, b, line)?,
     }
@@ -217,6 +218,7 @@ priv fn dispatch(mut st: State, source: [u8], tree: Program, interval: u64, entr
             },
             .Invoke { function, args, start } => {
                 pc = enter_function(mut st, tree, node.dest, tree.functions[function], tree.calls[args], start)?
+                if st.used >= st.collect_at { collect(mut st, tree, pc, interval, line)? }
                 continue
             },
             .Default(slot) => {

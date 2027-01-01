@@ -7,9 +7,9 @@ function str_slice(string $s, int $start, ?int $length = null): string { return 
 function str_replace_all(string $s, string $search, string $replace): string { return str_replace($search, $replace, $s); }
 function str_lower(string $s): string { return strtolower($s); }
 function str_upper(string $s): string { return strtoupper($s); }
-function str_trim(string $s, string $characters = " \n\r\t\v\0"): string { return trim($s, $characters); }
-function str_trim_start(string $s, string $characters = " \n\r\t\v\0"): string { return ltrim($s, $characters); }
-function str_trim_end(string $s, string $characters = " \n\r\t\v\0"): string { return rtrim($s, $characters); }
+function str_trim(string $s, ?string $characters = null): string { return $characters === null ? trim($s) : trim($s, $characters); }
+function str_trim_start(string $s, ?string $characters = null): string { return $characters === null ? ltrim($s) : ltrim($s, $characters); }
+function str_trim_end(string $s, ?string $characters = null): string { return $characters === null ? rtrim($s) : rtrim($s, $characters); }
 function str_split_by(string $s, string $separator): array { return explode($separator, $s); }
 
 function html_escape(mixed $value): string { return htmlspecialchars((string) $value, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8'); }

@@ -1,5 +1,9 @@
 namespace bhb
 
+priv fn check_json_flags(flags: i64, line: u64) fails { Error } {
+    if flags & 1472 != flags { fail unsupported(line, "these json_encode flags", false) }
+}
+
 priv fn hex_unit(mut out: std.bytes.Bytes, code: u64) {
     out.push_str("\\u")
     for i in 0..4 {
@@ -96,7 +100,7 @@ priv fn indent(mut out: std.bytes.Bytes, depth: u64) {
 
 priv fn encode(mut st: State, first: Value, args: Vec<u64>, mut out: std.bytes.Bytes, line: u64) fails { Error } {
     let flags: i64 = if args.len() < 2 { 0 } else { integer_arg(st, st.regs[args[1]], line)? }
-    if flags & 1472 != flags { fail unsupported(line, "these json_encode flags", false) }
+    check_json_flags(flags, line)?
     let pretty = flags & 128 != 0
     let stack: Vec<JsonFrame> = []
     let value = first

@@ -84,11 +84,13 @@ priv fn rounded(mut st: State, fun: Builtin, args: Vec<u64>, line: u64) -> Value
     let value = st.regs[args[0]]
     if value is .Null { fail type_error(line, "${canonical(fun)} expects a number") }
     for id in args { step(mut st, joined_size(st, st.regs[id]) / 128, line)? }
-    let x = as_float(numeric(st, value, line)?)
+    let number = numeric(st, value, line)?
+    let x = as_float(number)
     let places = if args.len() == 2 { integer_arg(st, st.regs[args[1]], line)? } else { 0i64 }
     .Numeric(.Float(match fun {
         .Floor => x.floor(),
         .Ceil => x.ceil(),
+        .Round if number is .Integer && places >= 0 => x,
         _ => round_half_up(x, places),
     }))
 }

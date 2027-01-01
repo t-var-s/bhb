@@ -10,10 +10,10 @@ priv fn range_size(mut st: State, last: u64, chars: bool, line: u64) -> u64 fail
 
 priv fn integer_range(mut st: State, a: i64, b: i64, stride: i64, chars: bool, line: u64) -> Value fails { Error } {
     let down = a > b
-    if stride == std.i64.MIN || stride == 0 || a < b && stride < 0 { fail type_error(line, "invalid range step") }
+    if stride == std.i64.MIN || stride == 0 || a < b && stride < 0 { fail Error { line, category: "value-error", message: "invalid range step" } }
     let width = if stride < 0 { 0u64.wrapping_sub(stride.to_u64()) } else { stride.to_u64() }
     let distance = if down { a.to_u64().wrapping_sub(b.to_u64()) } else { b.to_u64().wrapping_sub(a.to_u64()) }
-    if width > distance && distance != 0 { fail type_error(line, "range step exceeds span") }
+    if width > distance && distance != 0 { fail Error { line, category: "value-error", message: "range step exceeds span" } }
     let n = range_size(mut st, distance / width, chars, line)?
     let out = new_array(mut st, line)?
     let x = a.to_u64()
@@ -48,12 +48,12 @@ priv fn make_range(mut st: State, args: Vec<u64>, line: u64) -> Value fails { Er
     let delta = as_float(stride)
     if (a.to_bits() >> 52) & 2047 == 2047 || (b.to_bits() >> 52) & 2047 == 2047 ||
         (delta.to_bits() >> 52) & 2047 == 2047 || stride is .Integer(i) && i == std.i64.MIN {
-        fail type_error(line, "invalid range step or endpoints")
+        fail Error { line, category: "value-error", message: "invalid range step or endpoints" }
     }
     let width = if delta < 0.0 { -delta } else { delta }
     let span = if a > b { a - b } else { b - a }
     if width == 0.0 || a < b && delta < 0.0 || span != 0.0 && width > span {
-        fail type_error(line, "invalid range step or endpoints")
+        fail Error { line, category: "value-error", message: "invalid range step or endpoints" }
     }
     let last = span / width
     if last >= MEMORY_LIMIT.to_f64() { check_memory(MEMORY_LIMIT + 1, line)? }

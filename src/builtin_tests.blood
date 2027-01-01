@@ -6,7 +6,7 @@ test "binary strings, masks, split, replace and PHP argument order" {
         check_template(r#"<?php echo implode('|',explode(':',':a::')),str_replace('aa','b','aaa'),str_replace_all('aaa','','b');"#, "|a||baaaa")?
         check_template(r#"<?php echo strlen(123),substr(1234,'2'),str_ends_with(false,''),str_starts_with('a','');"#, "33411")?
         check_error(r#"<?php echo trim('a','z..a');"#, "type-error")
-        check_error(r#"<?php echo str_split_by('a','');"#, "type-error")
+        check_error(r#"<?php echo str_split_by('a','');"#, "value-error")
         check_error(r#"<?php echo strlen(null);"#, "type-error")
     }
 }
@@ -25,8 +25,8 @@ test "range checks size before allocation and retains endpoint types" {
         check_template(r#"<?php echo json_encode([range('e','a',2),range('1','2',0.5),range(5,1,-2)]);"#, r#"[["e","c","a"],[1,1.5,2],[5,3,1]]"#)?
         check_error(r#"<?php range(PHP_INT_MIN,PHP_INT_MAX);"#, "memory-limit")
         check_error(r#"<?php range(0,1,1e-300);"#, "memory-limit")
-        check_error("<?php range(1,1,1e999);", "type-error")
-        check_error(r#"<?php range(2,1,PHP_INT_MIN);"#, "type-error")
+        check_error("<?php range(1,1,1e999);", "value-error")
+        check_error(r#"<?php range(2,1,PHP_INT_MIN);"#, "value-error")
     }
 }
 

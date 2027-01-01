@@ -54,8 +54,14 @@ arrays.foreach_by_value_does_not_modify
 arrays.missing_key_is_an_error
 arrays.null_coalescing_on_missing_key
 semantics.loose_comparisons_php8
+semantics.bitwise_integer_or
+semantics.bitwise_string_literals_refused
+semantics.bitwise_string_values_refused
 semantics.strict_comparison
 semantics.string_interpolation
+strings.prefix_suffix_and_empty
+strings.trim_form_feed
+strings.round_large_integers
 strings.number_format
 json.list_versus_object
 json.escaping_defaults_and_flags
@@ -71,6 +77,8 @@ template.include_once_runs_once
 template.include_from_data_directory_refused
 arrays.integer_like_string_keys_normalize
 arrays.append_after_highest_int_key
+arrays.merge_and_slice
+arrays.comparison_uses_right_key_order_for_greater
 arrays.sorted_returns_new_array
 arrays.contains_and_has_key_take_array_first
 semantics.binary_safe_strings
@@ -186,6 +194,7 @@ functions.duplicate_parameter_refused
 functions.this_parameter_refused
 functions.superglobal_parameter_refused
 functions.other_superglobal_parameter_refused
+limits.recursion_reclaims_temporary_arrays
 limits.deep_recursion_hits_depth_limit
 helpers.type_checks
 helpers.extremes
@@ -214,6 +223,10 @@ dates.unreachable_invalid_literal
 dates.invalid_dynamic_format
 dates.unused_dynamic_format
 dates.fractional_timestamp_refused
+errors.time_extra_argument
+errors.time_extra_argument_unreachable
+errors.request_body_extra_argument
+errors.request_body_extra_argument_unreachable
 errors.unsupported_feature_refused_before_running
 names.unlink_alias_deletes
 files.round_trip
@@ -278,6 +291,12 @@ errors.exit_skips_finally
 errors.fatal_skips_finally
 errors.limit_skips_finally
 errors.include_failure_is_fatal
+errors.array_literals_refused_before_writing
+errors.json_flags_refused_before_writing
+errors.format_precision_refused_before_writing
+errors.computed_flags_checked_at_call
+errors.computed_precision_checked_at_call
+errors.split_and_range_values
 errors.unsupported_is_fatal
 errors.unhandled_message
 errors.modulo_message

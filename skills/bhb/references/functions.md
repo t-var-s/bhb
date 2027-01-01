@@ -1,6 +1,6 @@
 # BHB function reference
 
-Prefer these names in new code. Brackets in the signatures indicate optional trailing arguments. Use positional arguments. Other PHP functions and extra arguments may fail during parsing.
+Prefer these names in new code. Brackets in the signatures indicate optional trailing arguments. Use positional arguments. BHB rejects extra arguments while parsing, even in unreachable code. Both time and request_body take no arguments.
 
 ## Strings and HTML
 
@@ -21,7 +21,7 @@ html_escape(s)
 url_encode(s)
 ~~~
 
-Lengths and slices count bytes. Case conversion is ASCII. Use url_encode on a URL component. Use html_escape for HTML text built as a string and sent through raw echo.
+Lengths and slices count bytes. Default trimming removes form feeds as in PHP 8.6. An empty separator in str_split_by or explode raises ValueError. Case conversion is ASCII. Use url_encode on a URL component. Use html_escape for HTML text built as a string and sent through raw echo.
 
 This template displays the name literally, including the angle brackets. The link encodes only the query value.
 
@@ -48,7 +48,7 @@ array_sorted_by_key(a)
 range(start, end[, step])
 ~~~
 
-array_contains takes the collection first and compares strictly. PHP's in_array takes the value first and compares loosely. array_sorted returns a reindexed array of values. array_sorted_by_key keeps keys. Use foreach for filtering and mapping. isset, unset and empty are language constructs.
+array_contains takes the collection first and compares strictly. PHP's in_array takes the value first and compares loosely. array_sorted returns a reindexed array of values. array_sorted_by_key keeps keys. Use array_merge to combine arrays. Adding arrays with + is unsupported. An invalid range step raises ValueError. Use foreach for filtering and mapping. isset, unset and empty are language constructs.
 
 ## Numbers and types
 
@@ -69,7 +69,7 @@ number_format(number[, decimals[, decimal_separator[, thousands_separator]]])
 var_dump(value, ...)
 ~~~
 
-int_parse accepts an integer or signed decimal text in the 64-bit range. Catch ValueError for invalid text. var_dump writes to the response.
+int_parse accepts an integer or signed decimal text in the 64-bit range. Catch ValueError for invalid text. number_format accepts precision from -18 to 18. var_dump writes to the response.
 
 ## JSON, HTTP and time
 
@@ -83,7 +83,7 @@ time()
 date(format[, timestamp])
 ~~~
 
-json_parse decodes objects as associative arrays. Combine JSON_PRETTY_PRINT, JSON_UNESCAPED_SLASHES, JSON_UNESCAPED_UNICODE and JSON_PRESERVE_ZERO_FRACTION with |. Invalid JSON raises JsonException. request_body returns the raw body. Use exit without an argument to finish the response. Dates are UTC. Supported format letters are d D j l N m M n F Y y H G h g A a i s U.
+json_parse decodes objects as associative arrays. Combine JSON_PRETTY_PRINT, JSON_UNESCAPED_SLASHES, JSON_UNESCAPED_UNICODE and JSON_PRESERVE_ZERO_FRACTION with |. Use integer flags. BHB refuses | on two strings. Invalid JSON raises JsonException. request_body returns the raw body. Use exit without an argument to finish the response. Dates are UTC. Supported format letters are d D j l N m M n F Y y H G h g A a i s U.
 
 ## Files and SQLite
 

@@ -1,5 +1,9 @@
 namespace bhb
 
+priv fn check_precision(decimals: i64, line: u64) fails { Error } {
+    if decimals > 18 || decimals < -18 { fail unsupported(line, "number_format precision beyond 18 places", false) }
+}
+
 priv fn integer_digits(i: i64, decimals: i64) -> str {
     let magnitude = if i < 0 { (-(i + 1)).to_u64() + 1 } else { i.to_u64() }
     let digits = ""
@@ -26,7 +30,7 @@ priv fn format_number(mut st: State, args: Vec<u64>, mut out: std.bytes.Bytes, l
     let number = numeric(st, st.regs[args[0]], line)?
     let x = as_float(number)
     let decimals: i64 = if args.len() < 2 { 0 } else { exact_integer(numeric(st, st.regs[args[1]], line)?, line)? }
-    if decimals > 18 || decimals < -18 { fail unsupported(line, "number_format precision beyond 18 places", false) }
+    check_precision(decimals, line)?
     let places = std.num.max(0, decimals).to_u64()
     let magnitude = if x == 0.0 { 0.0 } else if x < 0.0 { -x } else { x }
     if x.is_nan() {

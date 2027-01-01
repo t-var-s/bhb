@@ -6,6 +6,7 @@
 """Compare seeded, warning-free programs with PHP and both BHB collection modes."""
 
 import argparse
+import json
 import random
 import subprocess
 import tempfile
@@ -34,6 +35,18 @@ def expression(rng, leaf, depth):
         f"($k === 0 ? {inner} : piece({other}))",
         f"($missing[$k] ?? {inner})",
     ])
+
+
+def value_checks(rng):
+    values = [rng.randint(-1000, 1000) for _ in range(rng.randint(2, 8))]
+    x, y = values[:2]
+    integer = rng.randint(-9_000_000_000, 9_000_000_000)
+    decimal = rng.randint(-100000, 100000) / 1000
+    places = rng.randint(-2, 3)
+    return f"""$numbers = json_parse('{json.dumps(values)}');
+$a = ['x' => {x}, 'y' => {y}]; $b = ['y' => {x}, 'x' => {y}];
+echo json_encode([array_sorted($numbers), $a > $b, $a >= $b, $a <=> $b,
+    round({integer}, 6), round({decimal}, {places}), number_format({decimal}, {places})]);"""
 
 
 def program(rng):
@@ -66,6 +79,7 @@ def program(rng):
         "try { throw new Exception('inner'); } catch (Exception $inner) { echo $inner->getMessage(); }",
     ])
     return f"""<?php
+{value_checks(rng)}
 $rows = [{items}]; $s = 's'; $k = 0; $v = $rows[0];
 try {{
     echo {outer};

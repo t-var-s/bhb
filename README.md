@@ -87,7 +87,7 @@ For work on the interpreter itself, [AGENTS.md](AGENTS.md) explains how to use t
 
 Review scripts and includes before trusting them, including changes written by an agent. BHB reports ordinary script errors to the host. A Blood trap can end the host process. See the [security policy](.github/SECURITY.md) and [known gaps in Blood's memory checks](references/blood.md#risks-accepted-by-choosing-blood).
 
-BHB uses .bhb files and accepts <?php tags, familiar syntax and many of PHP's function names. It escapes HTML by default, stops on mistakes PHP only warns about, and names its functions consistently. Existing PHP applications won't run as they are. Unsupported code is refused during parsing.
+BHB uses .bhb files and accepts <?php tags, familiar syntax and many of PHP's function names. It escapes HTML by default, stops on mistakes PHP only warns about, and names its functions consistently. Existing PHP applications won't run as they are. BHB checks syntax, calls and literal includes before running any code. Some errors depend on values known only at runtime. For example, adding two variables fails if both hold arrays. A failure discards buffered output but leaves earlier file writes and committed database changes in place.
 
 Command-line scripts can read files in the data folder but can't receive arguments or read standard input. The web server has no sessions, logins or CSRF protection yet.
 

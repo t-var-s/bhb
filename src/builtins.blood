@@ -110,14 +110,41 @@ priv fn max_args(fun: Builtin) -> u64 {
     }
 }
 
+priv fn integer_option(tree: Program, root: u64) -> Option<i64> {
+    let pending: Vec<u64> = [root]
+    let value = 0i64
+    while (try pending.pop()) is .Ok(id) {
+        match tree.nodes[id].op {
+            .Literal(.Numeric(.Integer(n))) => value = value | n,
+            .Unary { op, child } if op is .Negative | .Positive => {
+                let .Literal(.Numeric(.Integer(n))) = tree.nodes[child].op else { return .None }
+                if op is .Negative && n == std.i64.MIN { return .None }
+                value = value | (if op is .Negative { -n } else { n })
+            },
+            .Binary { op: .BitOr, left, right } => {
+                pending.push(left)
+                pending.push(right)
+            },
+            _ => return .None,
+        }
+    }
+    .Some(value)
+}
+
 priv fn finish_call(mut tree: Program, function: Builtin, move frame: Frame, line: u64) -> u64 fails { Error } {
     let ids = move frame.ends
     if function is .Decode && (ids.len() != 2 || !(tree.nodes[ids[1]].op is .Literal(.Boolean(true)))) {
         fail unsupported(line, "json_decode without literal true, use json_parse instead", false)
     }
+    if ids.len() > max_args(function) { fail unsupported(line, "extra arguments to ${canonical(function)}", false) }
     if ids.len() < min_args(function) { fail type_error(line, "missing argument to ${canonical(function)}") }
-    if function is .WriteFile && ids.len() == 3 && tree.nodes[ids[2]].op is .Literal(.Numeric(.Integer(flags))) {
-        let _ = append_flag(flags, line)?
+    if function is .WriteFile | .Json | .Format {
+        let index = if function is .WriteFile { 2u64 } else { 1u64 }
+        if ids.len() > index && integer_option(tree, ids[index]) is .Some(n) {
+            if function is .WriteFile { let _ = append_flag(n, line)? }
+            else if function is .Json { check_json_flags(n, line)? }
+            else { check_precision(n, line)? }
+        }
     }
     if function is .Date && tree.nodes[ids[0]].op is .Literal(.Text { id, .. }) {
         check_date_format(tree.literals[id], line)?

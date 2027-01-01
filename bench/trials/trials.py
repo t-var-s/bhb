@@ -25,22 +25,13 @@ SEARCHES = ["", "?page=2", "?q=Ana", "?q=Ana&sort=name", "?q=Ana&sort=company", 
 
 WORKSPACE = """Workspace {
     members: ["bhb", "app"]
-    toolchain: "0.0.26"
+    toolchain: "VERSION"
     grants: [
-        Grant { via: ["http", "schedule"], caps: [.Clock] }
-        Grant { via: ["http", "tls"], caps: [.Fs] }
-        Grant { via: ["http", "tls.io"], caps: [.Fs, .Net] }
+        Grant { source: .Blood, via: ["http", "schedule"], caps: [.Clock] }
+        Grant { source: .Blood, via: ["http", "tls"], caps: [.Fs] }
+        Grant { source: .Blood, via: ["http", "tls.io"], caps: [.Fs, .Net] }
     ]
 }
-"""
-
-
-def blood_wrapper():
-    return f"""#!/bin/sh
-export BLOOD_TOOLCHAIN=local BLOOD_OFFLINE=1 BLOOD_CACHE_DIR="${{BHB_CACHE_DIR:-$HOME/.cache/bhb}}/blood"
-export BLOOD_PKG_OFFICIAL_REPO="{ROOT}/vendor/blood.git"
-unset BLOOD_PKG_CACHE BLOOD_STD_STORE BLOOD_DB
-exec "{ROOT}/toolchain/v0.0.26/blood" "$@"
 """
 
 
@@ -95,10 +86,11 @@ def setup(trial, folder, port):
     if trial == "short-terms-blood":
         shutil.copytree(ROOT / "src", folder / "bhb", ignore=shutil.ignore_patterns("*_tests.blood"))
         shutil.copy2(ROOT / "package.lock", folder / "package.lock")
-        (folder / "workspace.blood").write_text(WORKSPACE)
+        version = subprocess.check_output([ROOT / "bin/blood", "--version"], text=True).split()[1]
+        (folder / "workspace.blood").write_text(WORKSPACE.replace("VERSION", version))
         manifest = folder / "app/package.blood"
         manifest.write_text(manifest.read_text().replace('path: "../../src"', 'path: "../bhb"'))
-        (folder / "blood").write_text(blood_wrapper())
+        (folder / "blood").write_text(f'#!/bin/sh\nexec "{ROOT}/bin/blood" "$@"\n')
         (folder / "blood").chmod(0o755)
     subprocess.run(["uv", "run", ROOT / "bench/crud.py", "--seed", folder / "data", "--rows", "2000"], check=True,
                    stdout=subprocess.DEVNULL)

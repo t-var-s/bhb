@@ -31,9 +31,13 @@ priv fn run_query(mut db: bsqlite.Database, sql: str, count: u64, params: Vec<Sq
     rows
 }
 
-priv fn reserve_string(mut budget: DatabaseBudget, len: u64, line: u64) fails { Error } {
+priv fn copy_sql_bytes(mut budget: DatabaseBudget, bytes: [u8], line: u64) -> Vec<u8> fails { Error } {
+    let len = bytes.len()
     reserve_bytes(mut budget, len + 48, line)?
     reserve_steps(mut budget, len / 128, line)?
+    let copy = bytes.to_vec()
+    reserve_bytes(mut budget, copy.cap() - len, line)?
+    copy
 }
 
 priv fn read_rows(mut db: bsqlite.Database, mut stmt: bsqlite.Statement, params: Vec<SqlParameter>,
@@ -53,8 +57,7 @@ priv fn read_rows(mut db: bsqlite.Database, mut stmt: bsqlite.Statement, params:
         if count == 0 {
             for i in 0..n {
                 let name = stmt.column_name(i.to_u32()) catch { e => fail database_error(db, e, line) }
-                reserve_string(mut budget, name.len(), 1)?
-                rows.columns.push(name.to_vec())
+                rows.columns.push(copy_sql_bytes(mut budget, name, line)?)
             }
             row_bytes = sql_row_bytes(rows.columns, seed)
         }
@@ -65,10 +68,7 @@ priv fn read_rows(mut db: bsqlite.Database, mut stmt: bsqlite.Statement, params:
                 .Null => .Null,
                 .Int(x) => .Integer(x),
                 .Real(x) => .Float(x),
-                .Text(b) | .Blob(b) => {
-                    reserve_string(mut budget, b.len(), line)?
-                    .Bytes(b.view_of().to_vec())
-                },
+                .Text(b) | .Blob(b) => .Bytes(copy_sql_bytes(mut budget, b.view_of(), line)?),
             })
         }
         count += 1

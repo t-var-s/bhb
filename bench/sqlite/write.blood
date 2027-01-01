@@ -20,7 +20,7 @@ priv fn writer(path: str, key: std.crypto.SipKey, mut t: Times) -> bsqlite.Datab
         errdefer bsqlite.Database.close(move db)
         db.set_busy_timeout(std.time.millis(5000))
         db.set_clock_wall_ns(std.sys.Clock.wall().ns)
-        let _ = db.exec("PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON")?
+        let _ = db.exec("PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; PRAGMA foreign_keys=ON")?
         return move db
     }
 }

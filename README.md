@@ -93,7 +93,7 @@ Command-line scripts can read files in the data folder but can't receive argumen
 
 ## Build
 
-You don't need Blood installed. The setup script downloads the version BHB uses. You need macOS on Apple Silicon, or Linux on x86-64 or arm64, with Clang 16 or later (Xcode's command line tools are enough on macOS), curl and git. BHB is developed on macOS and has also been tested on Linux x86-64.
+You don't need Blood installed. The setup script downloads the version BHB uses. You need curl, git and a supported compiler. Use Apple Clang 17 or later on Apple Silicon, Clang 18 or later on Linux arm64, or Clang 16 or later on Linux x86-64. BHB is developed on macOS and has also been tested on Linux x86-64.
 
 ```sh
 bin/setup --source
@@ -102,7 +102,14 @@ bin/blood build --release -o build/bhb
 build/bhb run bench/hello.bhb
 ```
 
-This downloads the pinned Blood compiler, checks its SHA-256 and builds BHB with it. Everything stays inside the project, except for a cache in ~/.cache/bhb. Set BHB_CACHE_DIR to move it to another folder outside the checkout. The tests and benchmarks also use uv's cache and the system's temporary folder, which UV_CACHE_DIR and TMPDIR move. The details are in [references/implementations.md](references/implementations.md).
+If you already have the previous release in vendor/blood, update its clean source checkout before running those steps.
+
+~~~sh
+git -C vendor/blood.git fetch --depth=1 --no-tags https://github.com/anomalyco/blood refs/tags/v0.0.30:refs/tags/v0.0.30
+git -C vendor/blood switch --detach v0.0.30
+~~~
+
+The setup script downloads the pinned Blood compiler, checks its SHA-256 and builds BHB with it. Everything stays inside the project, except for a cache in ~/.cache/bhb. Set BHB_CACHE_DIR to move it to another folder outside the checkout. The tests and benchmarks also use uv's cache and the system's temporary folder, which UV_CACHE_DIR and TMPDIR move. The details are in [references/implementations.md](references/implementations.md).
 
 ## Use BHB
 

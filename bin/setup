@@ -41,7 +41,7 @@ cache="toolchain/archives/v$version"
 release="$repository/releases/download/$tag"
 
 command -v clang >/dev/null 2>&1 ||
-  echo "bin/setup: warning: building requires clang 16 or later (Apple clang versions differ)" >&2
+  echo "bin/setup: warning: building requires Apple Clang 17+ or Clang 18+ on arm64, Clang 16+ on x86-64" >&2
 
 download() {
   curl -q -fsSL -A '' -o "$stage/$1" "$release/$1"

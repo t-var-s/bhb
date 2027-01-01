@@ -1,12 +1,12 @@
 # BHB implementations
 
-Technical decisions and candidates that follow from specifications.md. The interpreter, experimental embedding interface, command line, development server and test tools share a pinned Blood release. Facts about Blood refer to commit a3db1a9d42d7fd0599e1c2976e04a060fa50b4a7 of https://github.com/anomalyco/blood (2026-12-29) or to release v0.0.26. They come from reading, except where this file says measured. They are collected in blood.md.
+Technical decisions and candidates that follow from specifications.md. The interpreter, experimental embedding interface, command line, development server and test tools share a pinned Blood release. Facts about Blood refer to commit a3db1a9d42d7fd0599e1c2976e04a060fa50b4a7 of https://github.com/anomalyco/blood (2026-12-29) or to the releases recorded in blood.md. They come from reading, except where this file says measured. They are collected in blood.md.
 
 ## Toolchain
 
 - Implementation language: Blood.
-- Pin one exact Blood compiler release (v0.0.26 at the time of writing) and upgrade only through the process under "Keeping up with Blood". Blood has no backward compatibility before 1.0, and in its first public week it removed or changed thousands of public API items.
-- Blood requires Clang 16 or later, or libLLVM 18 or later, and a prebuilt Blood compiler from Anomaly. It targets macOS arm64 and Linux x86-64 and arm64; Windows is experimental.
+- Pin one exact Blood compiler release (v0.0.30 at the time of writing) and upgrade only through the process under "Keeping up with Blood". Blood has no backward compatibility before 1.0, and in its first public week it removed or changed thousands of public API items.
+- Use the [build requirements](../README.md#build) for the pinned compiler. It targets macOS arm64 and Linux x86-64 and arm64; Windows is experimental.
 - The toolchain lives inside the project; see "Project-level toolchain" below.
 
 ## Keeping up with Blood
@@ -20,9 +20,9 @@ Blood has its own version manager (a toolchain pin in workspace.blood, compilers
 Layout (toolchain/ and vendor/ are git-ignored; bin/setup rebuilds toolchain/ on a fresh checkout, and bin/setup --source also rebuilds vendor/):
 
 - toolchain.yaml (committed): the pinned version, the release tag's commit SHA, and the SHA-256 of every release asset BHB uses, copied at pin time rather than trusted from the release on each download.
-- workspace.blood (committed): toolchain: "0.0.26", the same version as toolchain.yaml.
+- workspace.blood (committed): toolchain: "0.0.30", the same version as toolchain.yaml.
 - package.lock (committed): Blood's lock of pkg/http and its four dependencies, built against the pinned tag.
-- toolchain/v0.0.26/: the extracted release archive for this machine (about 133 MiB for macOS arm64). It includes the compiler, the precompiled std, and share/ with that release's UPGRADE.md, api-diff.txt, rewrite migrations and agent skill.
+- toolchain/v0.0.30/: the extracted release archive for this machine (about 222 MiB for macOS arm64). It includes the compiler, the precompiled std, and share/ with that release's UPGRADE.md, api-diff.txt, rewrite migrations and agent skill.
 - toolchain/archives/: the downloaded archives themselves, kept so the toolchain can be rebuilt offline if a release ever disappears.
 - vendor/blood.git: a bare clone of anomalyco/blood holding at least the pinned release tag. Release tags are cut on a production branch and are not on dev, so bin/setup --source fetches the tag explicitly.
 - vendor/blood/: a worktree of the pinned tag from that clone, for reading std, packages, docs and the language guide at exactly the pinned version. Its AGENTS.md and CLAUDE.md are written for people changing Blood itself and do not apply to BHB.
@@ -38,13 +38,13 @@ The wrapper script bin/blood is the only way the project runs Blood. It:
 
 The test harness, the benchmarks and any coding agent call bin/blood, never a blood found on PATH.
 
-Agents working on BHB read the language guide and skill from vendor/blood (docs/guide, skills/blood) and toolchain/v0.0.26/share, never from the live GitHub repository or from memory. Blood's documentation changes with every release, and models know essentially no Blood.
+Agents working on BHB read the language guide and skill from vendor/blood (docs/guide, skills/blood) and toolchain/v0.0.30/share, never from the live GitHub repository or from memory. Blood's documentation changes with every release, and models know essentially no Blood.
 
-Host requirement: Clang 16 or later. This machine has Apple clang 21.
+The macOS checks use Apple Clang 21.
 
 Checked on macOS arm64: the release archive runs from the project directory with these settings, bsqlite installs from the bare clone at the pinned commit, and nothing is written to ~/.blood or ~/.cache/blood. The archive's SHA-256 matches the release. No build provenance is published for it, so the hash proves only that the file is the one Anomaly released.
 
-Also checked on Ubuntu 26.04 x86-64 with Clang 21.1.8: bin/setup --source, the first package fetch and a release build worked unchanged. The build took 80 seconds on a fanless four-core machine. That machine's home folder is meant for configuration only, so runs there set BHB_CACHE_DIR to a folder on its data drive. The cache held 294 MiB after one release build.
+The v0.0.26 setup was also checked on Ubuntu 26.04 x86-64 with Clang 21.1.8: bin/setup --source, the first package fetch and a release build worked unchanged. The build took 80 seconds on a fanless four-core machine. That machine's home folder is meant for configuration only, so runs there set BHB_CACHE_DIR to a folder on its data drive. The cache held 294 MiB after one release build.
 
 ### Reporting issues upstream
 
@@ -70,7 +70,7 @@ Blood refuses outside pull requests, so a bug BHB cannot work around might stay 
 
 1. Run the [invocation checks](benchmarks.md#invocation-checks) on the current release build to capture a baseline. Fetch the new release tag into vendor/blood.git, download the release archive, check its SHA-256 against the release's SHA256SUMS.txt, then record the hashes and the tag's commit in toolchain.yaml and update workspace.blood. This step alone runs with network access.
 2. Read UPGRADE.md and api-diff.txt of every release since the pinned one (shipped in each archive's share/), especially the Breaking sections, and note the items that touch modules BHB uses.
-3. Run bin/blood pkg update, then bin/blood rewrite with the migrations those releases ship.
+3. Run BHB_UPGRADE=1 bin/blood pkg update against the local clone, then bin/blood rewrite with the migrations those releases ship.
 4. Fix what remains by hand, inside the host adapter modules wherever possible (see below).
 5. Rebuild in release mode. Run bin/blood check, bin/blood lint and all [correctness checks](../README.md#test), including the rebuilt timeline and Bloodbook hosts, the focused HTTP pass for PDO, recovery, Bloodbook verification, PHP reference cases and both fuzzers. Resolve failures and account for any skipped cases before landing the upgrade.
 6. Record the release's api-diff counts for the modules BHB uses. Those counts are the evidence for the predictability criteria in specifications.md.
@@ -209,7 +209,7 @@ We kept the separate development server for templates, request isolation and the
 
 ### Package and services
 
-- Two workspace packages share the bhb namespace. The bhb package in src/ holds the interpreter and the embedding interface. Its manifest declares .Clock, .Stdio, .Fs and .Random, depends only on bsqlite and declares the fchdir symbol. The bhb.cli package at the project root holds the command line, the local server and its database processes in cli/, and alone depends on http and declares .Net, .Process, .Env and .Scheduler. Blood approves grants only in the root manifest and checks them against the root package's capabilities, so the package that needs http has to be the root.
+- Two workspace packages share the bhb namespace. The bhb package in src/ holds the interpreter and the embedding interface. Its manifest declares .Clock, .Stdio, .Fs and .Random, depends only on bsqlite and declares the fchdir symbol. The root manifest names cli/main.blood as the entry because v0.0.30 rejects bhb.main as ambiguous in this workspace. The bhb.cli package at the project root holds the command line, the local server and its database processes in cli/, and alone depends on http and declares .Net, .Process, .Env and .Scheduler. Blood approves grants only in the root manifest and checks them against the root package's capabilities, so the package that needs http has to be the root.
 - A host depends on bhb with Dep { name: "bhb", source: .Path { path: ".../src" }, caps: [.Clock, .Stdio, .Fs, .Random], allow_ffi: true }. Its own caps add .Env when its main provides std.sys.Host. bsqlite declares .Stdio, so the library cannot drop it.
 - Blood lets one package see another's items only when they are pub. The CLI and server use 36 interpreter items that are therefore pub: Program, State, Error, DatabaseError, WebInput, the Database service with Sessions, LocalDatabase, DatabaseBudget, SqlParameter, SqlRows and Transaction, compile_entry, evaluate, run_program, render, execute, absolute_path, the include walk (open_include, data_identity, check_app_root, forbidden_path), field parsing (fields, unquote_bytes, valid_header), escape_html, type_error, sql_error, database_deadline, compile_test, and the constants NONE, MEMORY_LIMIT, STEP_LIMIT, BODY_LIMIT, HEAD_LIMIT and COLLECTION_INTERVAL. They are not part of the embedding interface and may change without notice. A host should use only the items in src/embed.blood. Directory, BHB's extern service for fchdir, is public because Blood lets only main and tests provide an extern service and the CLI's main lives in the other package.
 - header() validates names and values in the interpreter with the token and field-value rules of pkg/http, so the library does not depend on http.
@@ -317,7 +317,7 @@ The evaluator asks Blood's Database service to open a PDO name, check SQL and it
 - prepare checks the source flag before opening the database. A missing flag gives sql-not-from-source and suggests binding values. The SQL scanner skips strings and comments and reads quoted identifiers as a unit. Each ? gets one position. Each distinct :name gets one position in order of appearance. Repeated names use one value. A keyed execute argument accepts name and :name. A list uses zero-based positions. The prepared engine parameter count must agree. Numbered positions and other placeholder forms are refused. SQL nesting is capped at 128 parentheses. Scripts cannot change connection settings through PRAGMA or attach databases.
 - prepare refuses calls to changes(), total_changes() and last_insert_rowid() with unsupported-feature and points to rowCount and lastInsertId. The scanner recognizes function names regardless of case, quoting, whitespace or comments before the opening parenthesis. The names remain available as table and column names. When a PDO takes a database, BHB also checks stored SQL in sqlite_schema for these calls, since a view or trigger created outside BHB can read the same counters. Both handlers refuse a database with such a definition.
 - PHP 8.6.1 and BHB bind every non-null parameter as text. True becomes "1" and false becomes "". SQLite then applies column affinity. Invalid UTF-8 parameters fail with database-error. Result integers and floats stay numeric, NULL becomes null and text and blobs become untrusted byte strings. Later columns overwrite earlier ones of the same name.
-- Every open has a five-second busy timeout and retries busy opens every two milliseconds for up to five seconds. Foreign keys are on. Writers use WAL, converting an existing rollback-journal file on the first writable open. Read-only use leaves the journal mode alone. No synchronous setting is changed. beginTransaction uses BEGIN IMMEDIATE so concurrent readers that intend to write acquire their turn before reading. BHB sets UTC wall time before each execution.
+- Every open has a five-second busy timeout and retries busy opens every two milliseconds for up to five seconds. Foreign keys are on. Writers use WAL, converting an existing rollback-journal file on the first writable open. Read-only use leaves the journal mode alone. Writers explicitly set synchronous=FULL to preserve the per-commit WAL flush after the macOS default changed in Blood v0.0.29. The Bloodbook host does the same. Each new PDO connection to the engine gets a separate random seed for SQL random() and randomblob(). beginTransaction uses BEGIN IMMEDIATE so concurrent readers that intend to write acquire their turn before reading. BHB sets UTC wall time before each execution.
 - PDOException carries the string code 23000 for a constraint failure and HY000 otherwise. The bsqlite error identifies the constraint kind, including FOREIGN KEY, NOT NULL, CHECK and UNIQUE, without the offending column. A failed prepare releases the provisional statement. A failed execution cancels the native statement and leaves the connection, transaction and prepared query available where SQLite allows it. An open transaction still rolls back on request cleanup.
 
 ### Database paths
@@ -437,7 +437,7 @@ Throwaway programs built with Blood v0.0.26 on an Apple M4 with macOS. They were
 - Keep tracking [index ordering during search](https://github.com/anomalyco/blood/issues/6598#issuecomment-8237592749) and [scans of columns with defaults](https://github.com/anomalyco/blood/issues/13279) using the [standalone results](benchmark-history.md#5-bsqlite-without-bhb). The latter affected a sum over revision outside the directory's normal queries. If [repeated validation under the write lock](https://github.com/anomalyco/blood/issues/2393#issuecomment-8258910078) becomes cheaper, compare fully checked writers again before simplifying the server.
 - [Linux measurements](benchmark-history.md#linux-with-database-processes) traced slower concurrent writes to the full file check at every open. Database processes improved writes four to six times on the same RAM disk. A decline from four clients to eight alone does not justify a writer scheduler. Prioritize data integrity, rollback and recovery. Investigate lock duration and time waiting for locks when a real workload stalls.
 - PHP allows omitted parameters, generally leaving unbound slots NULL. BHB requires every slot, refuses extras and accepts only UTF-8 text inputs. FETCH_BOTH, arbitrary PRAGMAs, user-defined exceptions and session storage remain outside this subset.
-- Fetches currently buffer all rows during execute, including when a caller will read only one. Use LIMIT for bounded pages. An unbounded 200,000-row list stopped with memory-limit. Cross joins of that table with itself returned database-error within a second and the next HTTP request succeeded. The engine can allocate substantial temporary storage before yielding even one row. A projected cross join reached about 221 MiB RSS, beyond the evaluator's 128 MiB estimate. There is no public bsqlite interrupt hook or per-query memory budget. A single engine call can only be stopped externally by the server deadline. Consider an OS limit or an engine budget before production.
+- The row reader checks lengths before copying and charges any spare byte capacity after allocation, matching the evaluator. Fetches currently buffer all rows during execute, including when a caller will read only one. Use LIMIT for bounded pages. An unbounded 200,000-row list stopped with memory-limit. Cross joins of that table with itself returned database-error within a second and the next HTTP request succeeded. The engine can allocate substantial temporary storage before yielding even one row. A projected cross join reached about 221 MiB RSS, beyond the evaluator's 128 MiB estimate. There is no public bsqlite interrupt hook or per-query memory budget. A single engine call can only be stopped externally by the server deadline. Consider an OS limit or an engine budget before production.
 - The configured data directory must be private and stable. The descriptor walk and identity checks do not protect against a local user adding a hard link after admission. The public API exposes no database descriptor to compare directly. Check for a descriptor-based open at future Blood upgrades.
 - bsqlite has gaps including recursive CTEs, RIGHT, FULL and NATURAL joins, REGEXP and some correlated subqueries. Error detail can be as short as "not found". Keep full admission on ordinary writers. Only database processes use a lighter writer after a full check of the same file, with the risks described under Database processes. Readers never run the walk, so wrong rows from a damaged file are already possible on reads.
 
@@ -445,7 +445,7 @@ Throwaway programs built with Blood v0.0.26 on an Apple M4 with macOS. They were
 
 An idle external SQLite connection reduced the Bloodbook insert mean from 17.859 to 5.142 ms. The query stage fell from 4.826 to 0.651 ms and final close from 8.341 to 0.017 ms. This was an experiment only. A second sqlite3 process could insert while the connection was idle, but changing journal mode to DELETE failed with database is locked until the idle connection closed. The WAL and shared memory files also stayed present. A developer replacing only the main file could leave the wrong sidecars beside it.
 
-bhb serve now keeps its own connections open without changing the flush settings. The Mac comparisons, including idle memory, are in [Bloodbook over HTTP](benchmark-history.md#3-bloodbook-over-http).
+bhb serve now keeps its own connections open with the same per-commit flush. The Mac comparisons, including idle memory, are in [Bloodbook over HTTP](benchmark-history.md#3-bloodbook-over-http).
 
 ### Local web server
 

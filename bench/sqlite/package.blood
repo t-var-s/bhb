@@ -3,5 +3,5 @@ Package {
     entry: "measure.main"
     src: "src"
     caps: [.Env, .Clock, .Stdio, .Fs, .Random]
-    deps: [Dep { name: "bsqlite", source: .Blood, caps: [.Clock, .Fs, .Stdio] }]
+    deps: [Dep { name: "bsqlite", source: .Blood, caps: [.Clock, .Fs, .Random, .Stdio] }]
 }

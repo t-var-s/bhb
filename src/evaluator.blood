@@ -142,12 +142,12 @@ priv fn output(mut st: State, v: Value, escaped: bool, line: u64) fails { Error 
     append_text(mut st.output, st.strings, v, line)?
 }
 
-pub fn execute(source: [u8], tree: Program) -> State needs { std.sys.Fs, std.sys.Clock, std.os.Libc, Directory } fails { Error } {
+pub fn execute(source: [u8], tree: Program) -> State needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.os.Libc, Directory } fails { Error } {
     run_program(source, tree, COLLECTION_INTERVAL)?
 }
 
 pub fn run_program(source: [u8], tree: Program, interval: u64, req: WebInput = WebInput {})
-    -> State needs { std.sys.Fs, std.sys.Clock, std.os.Libc, Directory } fails { Error } {
+    -> State needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.os.Libc, Directory } fails { Error } {
     provide { LocalDatabase(tree.data, tree.seed) } {
         evaluate(source, tree, interval, req)?
     }
@@ -422,7 +422,7 @@ priv fn dispatch(mut st: State, source: [u8], tree: Program, interval: u64, entr
     }
 }
 
-pub fn render(source: [u8], tree: Program) -> std.bytes.Bytes needs { std.sys.Fs, std.sys.Clock, std.os.Libc, Directory } fails { Error } {
+pub fn render(source: [u8], tree: Program) -> std.bytes.Bytes needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.os.Libc, Directory } fails { Error } {
     let st = execute(source, tree)?
     move st.output
 }

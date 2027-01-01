@@ -104,6 +104,7 @@ serve.data_files_not_served
 serve.data_files_not_served_under_other_spellings
 serve.source_never_sent_as_text
 run.prints_body_only
+sqlite.random_functions
 sqlite.crud_round_trip
 sqlite.database_folder_created
 sqlite.transaction_rollback

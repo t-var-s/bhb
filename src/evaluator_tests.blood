@@ -9,7 +9,7 @@ pub fn compile_test(source: [u8]) -> Program fails { Error } {
     tree
 }
 
-priv fn check_template(source: [u8], expected: str) needs { std.sys.Fs, std.sys.Clock, std.os.Libc, Directory } fails { Error } {
+priv fn check_template(source: [u8], expected: str) needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.os.Libc, Directory } fails { Error } {
     let tree = compile_test(source)?
     for _ in 0..2 {
         let bytes = render(source, tree)?
@@ -113,7 +113,7 @@ test "array append refuses overflow and unreachable calls still fail parsing" {
     }
 }
 
-priv fn check_collection(move source: str, expected: str, partial: str = "") needs { std.sys.Fs, std.sys.Clock, std.os.Libc, Directory } fails { Error } {
+priv fn check_collection(move source: str, expected: str, partial: str = "") needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.os.Libc, Directory } fails { Error } {
     let tree = if partial.is_empty() { compile_test(source)? } else {
         let seed: [u8; 16] = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]
         let key = std.crypto.SipKey.from_bytes(seed)
@@ -138,7 +138,7 @@ priv fn check_collection(move source: str, expected: str, partial: str = "") nee
     assert std.bytes.cmp(render(source, tree)?, expected) is .Equal
 }
 
-priv fn check_error(source: [u8], category: str) needs { std.sys.Fs, std.sys.Clock, std.os.Libc, Directory } {
+priv fn check_error(source: [u8], category: str) needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.os.Libc, Directory } {
     let result = try {
         let tree = compile_test(source)?
         let _ = render(source, tree)?

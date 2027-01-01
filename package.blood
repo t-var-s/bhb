@@ -1,13 +1,13 @@
 Package {
     name: "bhb.cli"
-    entry: "bhb.main"
+    entry: "cli/main.blood"
     src: "cli"
     caps: [.Scheduler, .Env, .Clock, .Stdio, .Net, .Process, .Fs, .Random]
     ffi: Ffi {}
     grants: [
-        Grant { via: ["http", "schedule"], caps: [.Clock] }
-        Grant { via: ["http", "tls"], caps: [.Fs] }
-        Grant { via: ["http", "tls.io"], caps: [.Fs, .Net] }
+        Grant { source: .Blood, via: ["http", "schedule"], caps: [.Clock] }
+        Grant { source: .Blood, via: ["http", "tls"], caps: [.Fs] }
+        Grant { source: .Blood, via: ["http", "tls.io"], caps: [.Fs, .Net] }
     ]
     deps: [
         Dep { name: "bhb", source: .Path { path: "src" }, caps: [.Clock, .Stdio, .Fs, .Random], allow_ffi: true }

@@ -15,7 +15,12 @@ priv fn run(mut db: bsqlite.Database, mut stmt: bsqlite.Statement) -> (u64, i64)
 
 priv fn measure(mut db: bsqlite.Database, sql: str, params: [bsqlite.OwnedVal], n: u64)
     needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { bsqlite.Error, std.sys.IoError } {
-    if (try db.write_tsv_params("EXPLAIN QUERY PLAN $sql", params, false, 1)) is .Err(e) {
+    let plan = try db.query_params("EXPLAIN QUERY PLAN $sql", params)
+    if plan is .Ok(rows) {
+        for i in 0..rows.rows.len() {
+            if rows.cell(i, 3) is .Some(.Text(detail)) { std.sys.Stdio.write_out(detail)?; std.sys.Stdio.write_out("\n")? }
+        }
+    } else if plan is .Err(e) {
         let rows = db.query_params(sql, params)?
         let path = match rows.outcome.plan {
             .IndexScan => "IndexScan",

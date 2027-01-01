@@ -1,14 +1,14 @@
-version: 0.0.26
+version: 0.0.30
 repository: https://github.com/anomalyco/blood
-tag: v0.0.26
-commit: 5e39bf1df33b6f948a10ad29dc8060682bf0233d
+tag: v0.0.30
+commit: c28f09053cb2fdabfd3bd6ee6aa8222ad3614309
 assets:
   macos-arm64:
-    file: blood-0.0.26-macos-arm64.tar.gz
-    sha256: d057a989731a975d68da322a5cee546b72dff5a0553ae9a7df0bf3cdbe2bf028
+    file: blood-0.0.30-macos-arm64.tar.gz
+    sha256: 302e8fa1c7cdf15822870f8c4577eb7fd1f4796f06beedba6f545f2ac55007ed
   linux-arm64:
-    file: blood-0.0.26-linux-arm64.tar.gz
-    sha256: 5dfb7513c951b806aa32caf6c2bfedefd07e509571634624f5f27062ad219870
+    file: blood-0.0.30-linux-arm64.tar.gz
+    sha256: db755c912a1de54152ba1cb7bebcc0cf7266356416df4f29e650df3bae96a387
   linux-x86_64:
-    file: blood-0.0.26-linux-x86_64.tar.gz
-    sha256: 48d8559540831112ae35d5699db990eec5176566eee8e3ac29505fd34e62c1e6
+    file: blood-0.0.30-linux-x86_64.tar.gz
+    sha256: 634709a5df3dcea0b6922ad6d48c426cfe92987f1457c4a13e678ab4915cf1ab

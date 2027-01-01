@@ -18,6 +18,14 @@ The [driver](../bench/invocation.py) checks the hello and timeline results again
 
 On a Blood upgrade, use the same fixtures, driver, PHP configuration and idle machine for both builds. Record versions, sample counts, mean, standard deviation, range and memory. Repeat suspicious changes before attributing them to Blood. Investigate sustained memory growth or a reproducible regression that matters to a real workload.
 
+### Blood upgrade on 2027-01-01
+
+Apple M4, macOS 27.3.1 arm64, PHP CLI 8.6.1. The release executable shrank from 5,753,056 bytes with Blood 0.0.26 to 5,237,136 with 0.0.30. Each pair below gives the old build first.
+
+- Cold start over 50 runs averaged 1.9989 ms (SD 0.0786, range 1.7789–2.1359) and 2.0729 ms (SD 0.1186, range 1.9147–2.4790). PHP also varied from 38.2061 ms (SD 0.4368, range 37.2433–39.2151) to 40.8422 ms (SD 0.5203, range 40.0781–42.7635).
+- Five rounds of 100,000 timeline calls averaged 0.0005 ms in both builds (SD below 0.0001, ranges 0.0005–0.0006 and 0.0005–0.0005). Peak RSS was 2.77 and 2.50 MiB respectively at both 100,000 and 1,000,000 calls.
+- Five rounds of 300 table renders averaged 0.4843 ms (SD 0.0480, range 0.3988–0.5122) and 0.4169 ms (SD 0.0165, range 0.3993–0.4387). Peak RSS at 300 and 3,000 calls was 4.25 and 4.23 MiB before the upgrade, 3.94 and 3.92 MiB after. An earlier increase in peak RSS during a concurrent build did not recur in two separate runs.
+
 ### First run after retiring CGI
 
 Apple M4, macOS 27.3.1 arm64, Blood 0.0.26 release build, PHP CLI 8.6.1. The BHB executable was 5,753,056 bytes.

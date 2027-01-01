@@ -344,6 +344,7 @@ priv fn apply(req: http.Request, id: i64, database: str, k: std.crypto.SipKey) -
     let applied = try {
         let db = bsqlite.Database.open_rw_with_key(database, k)?
         defer bsqlite.Database.close(move db)
+        let _ = db.exec("PRAGMA synchronous=FULL")?
         apply_proposal(mut db, proposal)?
     } catch {
         bsqlite.Error.Constraint => return error_reply(409, "conflict", "the change conflicts with existing data and was rolled back"),

@@ -4,7 +4,7 @@ Distilled on 2026-12-29 from an examination of https://github.com/anomalyco/bloo
 
 ## What it is
 
-- A pre-alpha systems language by Anomaly (the makers of opencode), MIT-licensed, public since 2026-12-22. The compiler front end is self-hosted; code generation needs Clang 16 or later, or libLLVM 18 or later.
+- A pre-alpha systems language by Anomaly (the makers of opencode), MIT-licensed, public since 2026-12-22. The compiler front end is self-hosted; see the [current build requirements](../README.md#build).
 - Real and large: about 3.7 million lines of Blood, half of them tests, with a standard library, HTTP, a SQLite implementation (bsqlite), a Lua interpreter and many command-line tools.
 - Memory safety comes from compile-time ownership, with no garbage collector. Access to files, network, processes and so on is declared as capabilities and checked statically.
 - Runs on macOS arm64 and Linux x86-64 and arm64. Windows is experimental.
@@ -27,6 +27,17 @@ Distilled on 2026-12-29 from an examination of https://github.com/anomalyco/bloo
 - Every build descends from a compiler binary that was never public. Linux binaries are unsigned and macOS binaries are signed ad hoc only.
 - There is no language specification beyond the ownership rules, and coding models know essentially no Blood. Agents must read the guide of the pinned version.
 - TLS and cryptography are labeled pre-alpha and unaudited by Anomaly.
+
+## Upgrade to v0.0.30 on 2027-01-01
+
+[Blood v0.0.30](https://github.com/anomalyco/blood/releases/tag/v0.0.30) fixes [a borrowed local outliving its backing storage](https://github.com/anomalyco/blood/security/advisories/GHSA-q6xh-4cr9-gqgc). This restarts the 30-day observation period. The new checker accepted BHB. Arm64 requires newer Clang for stack probes.
+
+Counts below are removals, changes and additions in the published api-diff for each whole namespace, including submodules. These conservative counts include APIs BHB does not call.
+
+- v0.0.27 — std 1/11/21, http 26/64/3, bsqlite 1/4/5. Grants now name the source. bsqlite needs Random and explicit seeding for SQL random functions.
+- v0.0.28 — all three 0/0/0.
+- v0.0.29 — std 3/31/160, http 0/19/2, bsqlite 0/6/0. The standalone scan benchmark now reads EXPLAIN rows through query_params because write_tsv_params changed its descriptor type. The macOS WAL default changed to NORMAL. BHB keeps per-commit flushes with FULL.
+- v0.0.30 — all three 0/0/0.
 
 ## Facts the design depends on, at v0.0.26
 

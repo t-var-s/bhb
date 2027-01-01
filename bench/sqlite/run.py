@@ -61,13 +61,12 @@ def release(folder):
 
 def build(folder, version):
     folder.mkdir()
-    if version == '0.0.26' and not (ROOT / 'vendor/blood.git').is_dir():
+    if version != '0.0.28' and not (ROOT / 'vendor/blood.git').is_dir():
         raise RuntimeError('run bin/setup --source first')
     manifest = (HERE / 'package.blood').read_text()
     compiler = ROOT / 'bin/blood'
     if version == '0.0.28':
         compiler = release(folder)
-        manifest = manifest.replace('.Fs, .Stdio', '.Fs, .Random, .Stdio')
     (folder / 'package.blood').write_text(manifest)
     (folder / 'src').mkdir()
     for name in ('write.blood', 'scan.blood'):
@@ -235,7 +234,8 @@ def main():
         parser.error('counts must be positive')
     with tempfile.TemporaryDirectory(prefix='agent-bsqlite-') as tmp:
         folder = Path(tmp)
-        binaries = {v: build(folder / v, v) for v in ('0.0.26', '0.0.28')}
+        pinned = subprocess.check_output([ROOT / 'bin/blood', '--version'], text=True).split()[1]
+        binaries = {v: build(folder / v, v) for v in (pinned, '0.0.28')}
         benchmark(folder, binaries, args.inserts, args.runs)
 
 

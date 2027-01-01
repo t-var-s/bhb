@@ -2233,6 +2233,17 @@ tests:
         data/dir/in: "old"
 
   # SQLite through the PDO subset
+  - id: sqlite.random_functions
+    status: decided
+    oracle: php
+    source: |-
+      <?php $db = new PDO('sqlite:app.db');
+      $q = $db->prepare('SELECT typeof(random()) AS kind, length(randomblob(8)) AS n');
+      $q->execute();
+      echo json_encode($q->fetch(PDO::FETCH_ASSOC));
+    expect:
+      output: '{"kind":"integer","n":8}'
+
   - id: sqlite.crud_round_trip
     status: decided
     oracle: php
